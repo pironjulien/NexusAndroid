@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-01
+
 ### Fixed
 - Outward gestures: a button whose text and description both name the action ("Post" / "Post", "Reply" / "Reply",
   "Dial" / "Dial"), or the "Answer" end of a swipe whose other end carries text, was judged on the two texts glued
@@ -1833,7 +1835,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.28.0...v1.0.0
 [0.28.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.26.0...v0.27.0
