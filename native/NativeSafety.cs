@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 
 namespace NexusAndroid;
 
-public static class NativeSafety
+public static partial class NativeSafety
 {
     // Boundary filter (host, connection, step, timer): every failure is reported or contained, except the fatal ones
     // the process cannot recover from, which must still bring it down.
@@ -20,6 +20,9 @@ public static class NativeSafety
     public sealed class EmergencyStop(string message) : InvalidOperationException(message);
     /// <summary>The user had the phone in hand for the whole wait, so nothing was sent: journaled as "différé".</summary>
     public sealed class UserActive(string message) : InvalidOperationException(message);
+    /// <summary>The ADB link dropped while a command that changes the phone was being sent: it may or may not have
+    /// arrived. Reported as "?" (unknown effect), never as a plain failure, so nothing is redone blindly.</summary>
+    public sealed class LinkLost(string message, Exception inner) : IOException(message, inner);
     public static readonly AsyncLocal<string?> Session = new();
     public static readonly AsyncLocal<CancellationToken> Cancellation = new();
     private static readonly ConcurrentDictionary<string, (string Session, string Action, DateTimeOffset Until)> Accords = new();
@@ -143,6 +146,127 @@ public static class NativeSafety
         }
         return text;
     }
+    // Bank cards (Luhn key) and IBANs (country length, mod 97 key): masked everywhere, with no keyword. Candidate scan:
+    // every start is tried and the union of the valid windows is masked. Card: its real groupings only (4-4-4-4 followed
+    // or not by 1 to 3 digits, 4-6-5, 4-6-4, 4-4-5, 4-3-3-3, or one block of 15 to 19 digits: 13 and 14 glued digits are
+    // EAN-13 and SIRET) and a card's first digit (2 to 6), or a calendar, a draw or a table of numbers would pass for a
+    // card one time in ten. Between groups: one or two of space, no-break spaces, dash, dot, line break.
+    private const string AccountSeparators = "   .\r\n-";
+    private static readonly Regex DigitRun = new(@"(?<![0-9])[0-9]+(?:[   .\r\n-]{1,2}[0-9]+)*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex DigitGroup = new("[0-9]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex IbanStart = new(@"(?<![A-Za-z0-9])[A-Za-z]{2}[0-9]{2}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> CardGroups = ["4,4,4,4", "4,4,4,4,1", "4,4,4,4,2", "4,4,4,4,3", "4,6,5", "4,6,4", "4,4,5", "4,3,3,3"];
+    // IBAN length of each country (SWIFT IBAN registry): a start has only one possible end.
+    private static readonly Dictionary<string, int> IbanLengths = (
+        "AD24 AE23 AL28 AT20 AZ28 BA20 BE16 BG22 BH22 BI27 BR29 BY28 CH21 CR22 CY28 CZ24 DE22 DJ27 DK18 DO28 EE20 EG29 ES24 FI18 FK18 FO18 FR27 GB22 GE22 GI23 GL18 GR27 GT28 HN28 HR21 HU28 IE22 IL23 IQ23 IS26 IT27 JO30 KW30 KZ20 " +
+        "LB28 LC32 LI21 LT20 LU20 LV21 LY25 MC27 MD24 ME22 MK19 MN20 MR27 MT31 MU30 NI28 NL18 NO15 OM23 PK24 PL28 PS29 PT25 QA29 RO24 RS22 RU33 SA24 SC31 SD18 SE24 SI19 SK24 SM27 SO23 ST25 SV28 TL23 TN24 TR26 UA29 VA22 VG24 XK20 YE30")
+        .Split(' ').ToDictionary(entry => entry[..2], entry => int.Parse(entry[2..], CultureInfo.InvariantCulture));
+    private static bool Luhn(string digits)
+    {
+        var total = 0;
+        for (var i = 0; i < digits.Length; i++)
+        {
+            var n = (digits[digits.Length - 1 - i] - '0') * ((i & 1) == 1 ? 2 : 1);
+            total += n > 9 ? n - 9 : n;
+        }
+        return total % 10 == 0;
+    }
+    /// <summary>Every group start is tried, each with its longest valid window (card grouping, Luhn); a letter glued in
+    /// front is allowed ("n°4111…"), not one glued behind.</summary>
+    private static IEnumerable<(int Start, int End)> CardSpans(string text)
+    {
+        foreach (Match run in DigitRun.Matches(text))
+        {
+            var groups = DigitGroup.Matches(run.Value).Select(g => (Start: run.Index + g.Index, End: run.Index + g.Index + g.Length)).ToList();
+            for (var i = 0; i < groups.Count; i++)
+            {
+                var best = -1;
+                var digits = "";
+                for (var j = i; j < groups.Count; j++)
+                {
+                    digits += text[groups[j].Start..groups[j].End];
+                    if (digits.Length > 19)
+                        break;
+                    var grouped = j == i ? digits.Length is >= 15 and <= 19 : CardGroups.Contains(string.Join(',', groups.Skip(i).Take(j - i + 1).Select(g => g.End - g.Start)));
+                    var end = groups[j].End;
+                    var glued = end < text.Length && (char.IsLetter(text[end]) || text[end] == '_');
+                    if (grouped && digits[0] is >= '2' and <= '6' && digits.Distinct().Count() > 1 && Luhn(digits) && !glued)
+                        best = j;
+                }
+                if (best >= 0)
+                    yield return (groups[i].Start, groups[best].End);
+            }
+        }
+    }
+    private static bool IbanChar(char c) => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9';
+    /// <summary>Each possible start (registry country code and 2 digits at the start of a word, any case) has one end:
+    /// its country's length, separators (one or two) not counted, an end glued to a word allowed ("…189EUR"); masked
+    /// when the mod 97 key is right.</summary>
+    private static IEnumerable<(int Start, int End)> IbanSpans(string text)
+    {
+        foreach (Match found in IbanStart.Matches(text))
+        {
+            if (!IbanLengths.TryGetValue(found.Value[..2].ToUpperInvariant(), out var length))
+                continue;
+            var k = found.Index;
+            var raw = new StringBuilder(length);
+            while (k < text.Length && raw.Length < length)
+            {
+                if (AccountSeparators.Contains(text[k]) && k > found.Index)
+                {
+                    var gap = k;
+                    while (gap < text.Length && gap - k < 2 && AccountSeparators.Contains(text[gap]))
+                        gap++;
+                    if (gap < text.Length && IbanChar(text[gap]))
+                    {
+                        k = gap; // one or two separators between two groups
+                        continue;
+                    }
+                    break;
+                }
+                if (!IbanChar(text[k]))
+                    break;
+                raw.Append(char.ToUpperInvariant(text[k++]));
+            }
+            if (raw.Length != length)
+                continue;
+            var remainder = 0;
+            foreach (var c in raw.ToString(4, length - 4) + raw.ToString(0, 4))
+            {
+                var value = c <= '9' ? c - '0' : c - 'A' + 10;
+                remainder = (value > 9 ? remainder * 100 + value : remainder * 10 + value) % 97;
+            }
+            if (remainder == 1)
+                yield return (found.Index, k);
+        }
+    }
+    /// <summary>IBANs and cards looked for on the ORIGINAL text, spans merged then replaced at once: an IBAN followed by
+    /// a card (or the reverse) lets nothing through. A span that holds an IBAN is called an IBAN.</summary>
+    internal static string MaskAccounts(string text)
+    {
+        if (!text.Any(char.IsAsciiDigit))
+            return text;
+        var ibans = IbanSpans(text).ToList();
+        var spans = ibans.Concat(CardSpans(text)).OrderBy(s => s.Start).ThenBy(s => s.End).ToList();
+        if (spans.Count == 0)
+            return text;
+        var merged = new List<(int Start, int End)>();
+        foreach (var span in spans)
+        {
+            if (merged.Count > 0 && span.Start <= merged[^1].End)
+                merged[^1] = (merged[^1].Start, Math.Max(merged[^1].End, span.End));
+            else
+                merged.Add(span);
+        }
+        var output = new StringBuilder(text.Length);
+        var last = 0;
+        foreach (var (start, end) in merged)
+        {
+            output.Append(text, last, start - last).Append(ibans.Any(i => i.Start >= start && i.Start < end) ? "[masked IBAN]" : "[masked card]");
+            last = end;
+        }
+        return output.Append(text, last, text.Length - last).ToString();
+    }
     public static string Mask(string text, bool personal = false, bool codes = true)
     {
         text = MaskForeignAccords(text);
@@ -163,23 +287,7 @@ public static class NativeSafety
             var b64 = word.Length >= 32 && Regex.IsMatch(word, @"\A[A-Za-z0-9+/_=-]+\z") && word.Any(char.IsLower) && word.Any(char.IsUpper) && word.Any(char.IsDigit) && word.Count(c => c is '-' or '_') * 10 <= word.Length && entropy >= 3.5;
             return hex || b64 ? "[masked]" : m.Value;
         });
-        text = Regex.Replace(text, @"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}\b", "[masked]");
-        text = Regex.Replace(text, @"\b(?:\d[ -]?){13,19}\b", m =>
-        {
-            var digits = string.Concat(m.Value.Where(char.IsDigit));
-            var total = 0;
-            for (var i = 0; i < digits.Length; i++)
-            {
-                var n = digits[digits.Length - 1 - i] - '0';
-                if ((i & 1) == 1)
-                {
-                    n *= 2;
-                }
-
-                total += n > 9 ? n - 9 : n;
-            }
-            return digits.Length is >= 15 and <= 19 && digits[0] is >= '2' and <= '6' && digits.Distinct().Count() > 1 && total % 10 == 0 ? "[masked card]" : m.Value;
-        });
+        text = MaskAccounts(text);
         if (codes)
             text = MaskCodes(text);
         if (personal)
@@ -197,6 +305,18 @@ public static class NativeSafety
         return pkg;
     }
     private static readonly string[] UserFolders = ["Downloads", "Documents", "Desktop", "Pictures", "Videos"];
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll", EntryPoint = "GetLongPathNameW", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf16)]
+    private static unsafe partial uint GetLongPathName(string path, char* buffer, uint size);
+    /// <summary>An existing path with every 8.3 alias replaced by the name its folder lists; null when Windows cannot say.</summary>
+    private static unsafe string? LongName(string path)
+    {
+        var buffer = new char[32768];
+        fixed (char* start = buffer)
+        {
+            var length = GetLongPathName(path, start, (uint)buffer.Length);
+            return length > 0 && length < buffer.Length ? new string(start, 0, (int)length) : null;
+        }
+    }
     public static string PcPath(string path, bool confirm)
     {
         if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
@@ -206,12 +326,25 @@ public static class NativeSafety
         var real = Path.GetFullPath(path);
         // Resolve every existing link before testing boundaries (also covers links in a parent directory).
         var current = Path.GetPathRoot(real)!;
+        // A colon after the drive names an NTFS stream (".env::$DATA", ".ssh::$INDEX_ALLOCATION"): the same file or
+        // folder under a name the checks below would not recognize.
+        if (real.AsSpan(current.Length).Contains(':'))
+            throw new InvalidOperationException("Sensitive path refused (NTFS stream names are not accepted)");
         var parts = Path.GetRelativePath(current, real).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
         foreach (var part in parts)
         {
             current = Path.Join(current, part);
             FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-            if (info.Exists && info.LinkTarget != null)
+            if (!info.Exists)
+                continue;
+            // The name as the folder lists it: a short 8.3 alias (NEXUSS~1 for NexusSecure, SSH~1 for .ssh) names the
+            // same entry and would pass the name checks below.
+            if (part.Contains('~') && LongName(current) is { } listed && !listed.Equals(current, StringComparison.OrdinalIgnoreCase))
+            {
+                current = listed;
+                info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+            }
+            if (info.LinkTarget != null)
                 current = info.ResolveLinkTarget(true)!.FullName;
         }
         real = current;

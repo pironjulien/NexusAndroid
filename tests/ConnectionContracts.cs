@@ -169,6 +169,18 @@ internal static class ConnectionContracts
             Denied(() => adb.PickDevice(), "Registered phone not found");
             Assert(adb.Commands.Contains("disconnect 192.0.2.67:33915") && adb.State.ToJsonString() == original, "foreign endpoint retained");
         });
+        Test("Another device the user had connected at that address is left connected", () =>
+        {
+            // adb answers "already connected": the link is the user's own (TV box, second phone), not opened here.
+            var adb = New();
+            Registered(adb);
+            adb.Answers.Add("192.0.2.67:33915");
+            adb.Already.Add("192.0.2.67:33915");
+            adb.Ids["192.0.2.67:33915"] = "FOREIGN";
+            Denied(() => adb.PickDevice(), "Registered phone not found");
+            Assert(!adb.Commands.Any(c => c.StartsWith("disconnect ", StringComparison.Ordinal)), "the user's own adb link was cut");
+            Assert(adb.SelectedSerial is null, "foreign device adopted");
+        });
         Test("Changed identity at same endpoint is re-read instead of cached", () =>
         {
             var adb = New();
@@ -498,7 +510,7 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
     public readonly Dictionary<string, string> Ids = [], ShellOutputs = [];
     public readonly List<string> Commands = [], Scans = [];
     public readonly List<string?> SelectionDuringHost = [];
-    public readonly HashSet<string> Answers = [], ThrowConnect = [];
+    public readonly HashSet<string> Answers = [], ThrowConnect = [], Already = [];
     public JsonObject State = new();
     public string? Forced;
     public string Mdns = "";
@@ -558,7 +570,7 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
                     Devices.Add(new(address, "device", "Fixture", false));
                 }
 
-                return ("connected to " + address, "");
+                return ((Already.Contains(address) ? "already connected to " : "connected to ") + address, "");
             }
             return ("failed to connect", "");
         }

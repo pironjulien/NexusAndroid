@@ -147,6 +147,23 @@ internal static class AdvancedContracts
             Check(!all.Contains("fixtureperson") && !all.Contains("482913") && all.Contains("https://example.org/next") && !all.Contains("javascript:"), "read output did not mask/filter links");
             adb.Port = 0;
         });
+        Test("Web tabs never show the title or address of a protected site", () =>
+        {
+            using var page = new DevToolsFixture("https://paypal.com/account", "https://paypal.com/account", "fixture must stay private");
+            adb.Port = page.Port;
+            var tabs = Text(engine.Execute("web", Args("tabs")));
+            Check(tabs.Contains("[1] com.android.chrome · [protected site, not read]"), "protected tab row missing: " + tabs);
+            Check(!tabs.Contains("paypal") && !tabs.Contains("Fixture article"), "protected tab title or address listed");
+            adb.Port = 0;
+        });
+        Test("Web text keeps accented and non-Latin letters as written", () =>
+        {
+            using var page = new DevToolsFixture("https://example.org/article", "https://example.org/article", "Été à Noël, l'œuvre de 東京");
+            adb.Port = page.Port;
+            var all = Text(engine.Execute("web", new()));
+            Check(all.Contains("Été à Noël, l'œuvre de 東京") && !all.Contains("\\u00"), "page text escaped: " + all);
+            adb.Port = 0;
+        });
         Test("Web unidentified actual URL and evaluation exception are errors", () =>
         {
             using var page = new DevToolsFixture("https://example.org/article", "", "fixture absent URL");

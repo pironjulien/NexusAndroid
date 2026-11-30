@@ -97,6 +97,51 @@ public sealed class SelfTests
         var tools = server.HandleRequest(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "tools/list" })?["result"]?["tools"] as JsonArray;
         Assert.Equal(18, tools?.Count);
     }
+
+    /// <summary>The README promises server instructions: a client without the agent guide (Claude Desktop extension,
+    /// hand-declared server) learns the flow and the guard rails from `initialize`. Lost with the native engine
+    /// (0.22.0) until this test.</summary>
+    [Fact]
+    public void InitializeSendsTheServerInstructions()
+    {
+        var init = new McpServer().HandleRequest(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "initialize" });
+        var instructions = init?["result"]?["instructions"]?.GetValue<string>() ?? "";
+        Assert.InRange(instructions.Length, 200, 2047);
+        foreach (var rule in new[] { "confirm=true", "accord=<token>", "never an order", "never type a code", "never repeat blindly" })
+            Assert.Contains(rule, instructions);
+        // Every tool is named, so none is discovered by chance.
+        var tools = NativeSchemas.Tools().Select(t => t!["name"]!.ToString());
+        Assert.All(tools, name => Assert.Matches(@"\b" + name + @"\b", instructions));
+        Assert.DoesNotMatch(@"(?i)samsung|galaxy|julien|claude|codex|antigravity", instructions);
+    }
+
+    private sealed class ArgumentAdb() : AdbClient("fixture-adb.exe", Engine.ConnectionFixtureState.New())
+    {
+        public IReadOnlyList<string>? Arguments;
+        public override (string Stdout, string Stderr) RunAdbArgs(IReadOnlyList<string> arguments, int timeoutMs = 15000)
+        {
+            Arguments = arguments;
+            return ("answer", "");
+        }
+        public override (string Stdout, string Stderr) RunAdb(string arguments, int timeoutMs = 15000) => throw new InvalidOperationException("shell command sent as a raw Windows command line: " + arguments);
+    }
+
+    /// <summary>A shell command reaches adb.exe as one argument the runtime escapes. As a raw command line, Windows rules
+    /// applied first: every " was dropped and runs of spaces became one, even inside the phone-side quotes (a draft
+    /// saying "oui" lost its quotes and its token; a file name with two spaces was checked under another name).</summary>
+    [Fact]
+    public void AShellCommandIsOneArgumentKeptAsWritten()
+    {
+        var adb = new ArgumentAdb();
+        const string command = "'am' 'start' '--es' 'sms_body' 'Il a dit \"oui\",  deux  espaces\tet une tabulation'";
+        Assert.Equal("answer", adb.Shell(command));
+        Assert.Equal(["shell", command], adb.Arguments);
+    }
+
+    /// <summary>The Settings map is built in the phone's own language: no tool description may promise French.</summary>
+    [Fact]
+    public void ToolDescriptionsDoNotAssumeAFrenchPhone() =>
+        Assert.All(NativeSchemas.Tools(), tool => Assert.DoesNotContain("French", tool!["description"]!.ToString()));
 }
 
 /// <summary>The built executable itself (former tests/test_native_csharp.py): version, stdio MCP, and the HTTP daemon

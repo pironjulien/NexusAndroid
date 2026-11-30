@@ -162,8 +162,10 @@ public sealed partial class NativeEngine
                     var state = adb.Shell("dumpsys window", 3000);
                     if (running.HasExited)
                         break;
-                    var foreground = Regex.Match(state, @"mCurrentFocus=[^\r\n]*?\s([\w.]+)/").Groups[1].Value;
-                    if (foreground.Length == 0 || AndroidPolicy.IsProtectedPackage(foreground))
+                    // Every app named by the focus lines, as Foreground reads them: a menu, the notification shade or a
+                    // transition has no "package/" in mCurrentFocus, and mFocusedApp still names the app behind it.
+                    var apps = Regex.Matches(state, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Select(m => m.Groups[1].Value).ToList();
+                    if (apps.Count == 0 || apps.Any(AndroidPolicy.IsProtectedPackage))
                         throw new InvalidOperationException("Recording foreground unsafe");
                 }
                 catch (Exception failure) when (NativeSafety.Recoverable(failure))

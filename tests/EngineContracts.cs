@@ -581,6 +581,33 @@ internal static class EngineContracts
             }
             finally { NativeSafety.Session.Value = previousSession; }
         });
+        Test("a menu or the notification shade in focus does not discard the video of an ordinary app", () =>
+        {
+            // The focus line of a popup or of the shade names no "package/": the app behind it is read from mFocusedApp,
+            // as everywhere else. Only a protected app, or no app readable at all, discards the recording.
+            foreach (var (dump, kept) in new[] { ("mCurrentFocus=Window{1a2b u0 PopupWindow:1a2b}\n  mFocusedApp=ActivityRecord{c3d4 u0 com.example.app/.Main t12}", true), ("mCurrentFocus=Window{1a2b u0 NotificationShade}\n  mFocusedApp=ActivityRecord{c3d4 u0 com.revolut.revolut/.Main t12}", false), ("mCurrentFocus=null", false) })
+            {
+                var previousSession = NativeSafety.Session.Value;
+                NativeSafety.Session.Value = "record-menu";
+                var videoPhone = new FakePhone();
+                var videoAdb = new FakeAdb(videoPhone) { WindowDump = dump };
+                var videoRoot = Path.Join(dir, "menu-video-" + Guid.NewGuid().ToString("N"));
+                var videoEngine = new NativeEngine(videoAdb, videoPhone, videoRoot, () => new FakeControl(videoPhone), (remote, seconds, screen) =>
+                {
+                    videoAdb.VideoRemote = remote;
+                    return new ControlledRecorder(videoAdb);
+                });
+                try
+                {
+                    videoEngine.Execute("capture", new JsonObject { ["action"] = "start", ["seconds"] = 30, ["dest"] = videoRoot, ["confirm"] = true });
+                    Thread.Sleep(300);  // the watch reads the focus at once, then every 400 ms
+                    var discarded = Throws(() => videoEngine.Execute("capture", new JsonObject { ["action"] = "stop" }), "discarded");
+                    Assert(discarded != kept, "recording " + (kept ? "discarded behind a menu" : "kept in front of a protected or unreadable app") + ": " + dump);
+                    Assert(videoAdb.Commands.Any(command => command.StartsWith("pull ", StringComparison.Ordinal)) == kept, "video delivery does not match: " + dump);
+                }
+                finally { NativeSafety.Session.Value = previousSession; }
+            }
+        });
         Test("file transfers preserve quoted Android directory as one exact argv element", () =>
         {
             var root = Path.Join(dir, "quoted-files");
@@ -724,6 +751,7 @@ sealed class FakeAdb(FakePhone phone) : AdbClient("fake-adb.exe", ConnectionFixt
     public readonly List<string[]> ArgumentCalls = [];
     public bool FailInput;
     public string VideoRemote = "", Hardware = "fixture-hardware", DeviceSerial = "127.0.0.1:12345";
+    public string WindowDump = "mCurrentFocus=Window{x u0 com.example.app/.Main}";
     public string Release = "17", SecurityPatch = "", WirelessDebugging = "", PlaySystemUpdate = "", HostAdb = "37.0.1";
     public int StatusReads;
     public bool LoseFirstStatus;
@@ -756,7 +784,7 @@ sealed class FakeAdb(FakePhone phone) : AdbClient("fake-adb.exe", ConnectionFixt
         if (command.Contains("@@NEXUS-STATUS@@"))
             return string.Join("@@NEXUS-STATUS@@", new[] { Hardware, "Fake", "17", "00000000-0000-0000-0000-000000000001", phone.Screen(false).State, "(current): deviceLocked=0", phone.Screen(false).State });
         if (command == "dumpsys window")
-            return "mCurrentFocus=Window{x u0 com.example.app/.Main}";
+            return WindowDump;
         if (command == "ps -A -o PID,ARGS" && VideoRemote.Length > 0)
             return (VideoStopped ? "" : "31415 screenrecord --time-limit 1 " + VideoRemote + "\n") + "31416 sh -c screenrecord --time-limit 1 " + VideoRemote + "\n31417 screenrecord --time-limit 180 /some-other-file.mp4";
         if (command == "kill -2 31415")
@@ -862,6 +890,8 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
     public NativeScreen Screen(bool image)
     {
         var redrawing = InputSeen && ReadsAfterInput++ < (Configuration["empty_reads_after_input"]?.GetValue<int>() ?? 0);
+        if (InputSeen && Configuration["link_lost_on_input"]?.GetValue<bool>() == true)
+            throw new IOException("fixture: phone helper unreachable");
         return new(
             (InputSeen ? Configuration["state_after_input"]?.ToString() : null) ?? Configuration["state"]?.ToString() ?? "mCurrentFocus=Window{fixture u0 com.example.app/.Main}\nmWakefulness=Awake\nisKeyguardShowing=false",
             redrawing ? "<hierarchy/>" : (InputSeen ? Configuration["xml_after_input"]?.ToString() : null) ?? Configuration["xml"]?.ToString() ?? "<hierarchy/>",
@@ -902,7 +932,12 @@ sealed class ConfiguredAdb(ConfiguredPhone phone) : AdbClient("fixture-adb.exe",
         }
         var normalized = command.Replace("'", "");
         if (normalized.StartsWith("input ", StringComparison.Ordinal) || normalized.Contains("input motionevent", StringComparison.Ordinal))
+        {
             phone.InputSeen = true;
+            // "link_lost_on_input": the cable or the Wi-Fi drops while the gesture is being sent.
+            if (phone.Configuration["link_lost_on_input"]?.GetValue<bool>() == true)
+                throw new TimeoutException("ADB command timed out after 15000ms; input outcome may be unknown");
+        }
         if (phone.InputSeen && normalized.Contains("dumpsys trust", StringComparison.Ordinal) && phone.Configuration["trust_after_input"] is { } trustAfter)
             return trustAfter.ToString();
         var mapping = phone.Configuration["shell"]?.AsObject();

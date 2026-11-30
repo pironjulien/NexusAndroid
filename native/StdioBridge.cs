@@ -25,6 +25,9 @@ public sealed class StdioBridge : IDisposable
     private readonly TextWriter errors;
     private readonly object gate = new();
     private volatile string? session;
+    // The client's own initialize line, kept to open a new service session when the service forgot this one.
+    private volatile string? initialize;
+    private readonly SemaphoreSlim renewing = new(1, 1);
 
     /// <param name="handler">HTTP transport (tests); by default a direct connection, never through a proxy.</param>
     public StdioBridge(Uri url, string product, string? token, Stream output, TextWriter errors, HttpMessageHandler? handler = null)
@@ -79,9 +82,12 @@ public sealed class StdioBridge : IDisposable
             if (line.Trim().Length == 0)
                 continue;
             var message = line;
+            var opening = session is null && message.Contains("\"initialize\"", StringComparison.Ordinal);
+            if (opening)
+                initialize = message;
             var task = Task.Run(() => ForwardAsync(message));
             // The session id comes with the initialize reply: nothing else is sent before it.
-            if (session is null && message.Contains("\"initialize\"", StringComparison.Ordinal))
+            if (opening)
                 await task.ConfigureAwait(false);
             pending.RemoveAll(t => t.IsCompleted);
             pending.Add(task);
@@ -104,27 +110,67 @@ public sealed class StdioBridge : IDisposable
         return 0;
     }
 
-    private void Authorize(HttpRequestMessage request)
+    private void Authorize(HttpRequestMessage request, bool known = true)
     {
         if (!string.IsNullOrEmpty(token))
             request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
-        if (session is { } id)
+        if (known && session is { } id)
             request.Headers.TryAddWithoutValidation("Mcp-Session-Id", id);
+    }
+
+    private async Task<HttpResponseMessage> PostAsync(string message, bool known = true)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(message, Utf8, "application/json") };
+        request.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
+        Authorize(request, known);
+        var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+        if (response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
+        {
+            foreach (var id in ids)
+                session = id;
+        }
+        return response;
+    }
+
+    /// <summary>The service no longer knows the session (it drops one after 27 minutes without a call, and all of them
+    /// when it restarts for an update) while the client goes on: a new session is opened with the client's own
+    /// initialize line, its reply kept from the client, which was answered once already. True when a session other
+    /// than <paramref name="lost"/> is in place.</summary>
+    private async Task<bool> RenewAsync(string lost)
+    {
+        await renewing.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (session != lost)
+                return true;  // another request renewed it meanwhile
+            if (initialize is not { } opening)
+                return false;
+            using (var opened = await PostAsync(opening, known: false).ConfigureAwait(false))
+            {
+                if (!opened.IsSuccessStatusCode || session == lost)
+                    return false;
+            }
+            using var ready = await PostAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").ConfigureAwait(false);
+            lock (gate)
+                errors.WriteLine($"{product}: the service had closed the session; a new one is open.");
+            return true;
+        }
+        finally { renewing.Release(); }
     }
 
     private async Task ForwardAsync(string message)
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(message, Utf8, "application/json") };
-            request.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
-            Authorize(request);
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-            if (response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
+            var sent = session;
+            var response = await PostAsync(message).ConfigureAwait(false);
+            // Nothing ran under a session the service does not know: sending the same request again is safe.
+            if (response.StatusCode == HttpStatusCode.NotFound && sent is not null)
             {
-                foreach (var id in ids)
-                    session = id;
+                response.Dispose();
+                response = await RenewAsync(sent).ConfigureAwait(false) ? await PostAsync(message).ConfigureAwait(false) : new HttpResponseMessage(HttpStatusCode.NotFound);
             }
+            using var answered = response;
             if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.Accepted)
             {
                 Fail(message, $"{product} answered HTTP {(int)response.StatusCode}.");
@@ -204,5 +250,9 @@ public sealed class StdioBridge : IDisposable
         }
     }
 
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        http.Dispose();
+        renewing.Dispose();
+    }
 }

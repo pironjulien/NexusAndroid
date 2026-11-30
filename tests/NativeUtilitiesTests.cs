@@ -676,6 +676,19 @@ public sealed class NativeUtilitiesTests
         }
     }
 
+    /// <summary>A time or a day without its year is the last one the clock showed: asked just after midnight (or in
+    /// January), it lies in the past, never later today, where nothing could be found.</summary>
+    [Theory]
+    [InlineData("2026-10-29 00:10:00", "23:50", "2026-10-28 23:50:00.000")]
+    [InlineData("2026-01-02 08:00:00", "12-31 23:00", "2025-12-31 23:00:00.000")]
+    [InlineData("2026-10-29 13:30:00", "13:30", "2026-10-29 13:30:00.000")]
+    public void LogsSinceATimeAloneIsNeverInTheFuture(string phoneClock, string since, string stamp)
+    {
+        var result = Call("logs", new JsonObject { ["kind"] = "recent", ["since"] = since }, new JsonObject { ["shell"] = new JsonObject { ["date +%Y"] = phoneClock, ["logcat"] = LogLine("line") } });
+        Success(result);
+        Assert.Contains(Commands(result), command => command.Contains($"'-t' '{stamp}'", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void LogsInvalidSinceNeverReadsLogBuffer()
     {

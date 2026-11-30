@@ -130,6 +130,51 @@ public sealed class StdioBridgeTests
         Assert.Equal("NexusAndroid answered HTTP 401.", errors.Trim());
     }
 
+    /// <summary>The service drops a session after 27 minutes without a call, and all of them when it restarts for an
+    /// update, while Antigravity keeps its plugin process: every later call answered "HTTP 404" until the app restarted.
+    /// The bridge now opens a new session with the client's own initialize line and sends the request again, once.</summary>
+    [Fact]
+    public async Task ASessionTheServiceForgotIsOpenedAgainAndTheRequestAnswered()
+    {
+        var opened = 0;
+        var service = new FakeService(seen => seen.Method switch
+        {
+            "POST" when seen.Body.Contains("\"initialize\"", StringComparison.Ordinal) => Json("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}", "s-" + Interlocked.Increment(ref opened)),
+            "POST" when seen.Session == "s-1" => new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("Unknown or expired MCP session; initialize again") },
+            "POST" when seen.Body.Contains("notifications/", StringComparison.Ordinal) => new HttpResponseMessage(HttpStatusCode.Accepted),
+            "POST" => Json("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}"),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent),
+        });
+        var (lines, errors) = await Relay(service, "secret",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+
+        // The client gets its two answers and nothing else: the second initialize reply is the bridge's own business.
+        Assert.Equal(["{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}", "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}"], lines);
+        Assert.Contains("a new one is open", errors, StringComparison.Ordinal);
+        Assert.Equal(["POST", "POST", "POST", "POST", "POST", "DELETE"], service.Requests.Select(r => r.Method));
+        Assert.Equal([null, "s-1", null, "s-2", "s-2", "s-2"], service.Requests.Select(r => r.Session));
+        Assert.Contains("\"initialize\"", service.Requests[2].Body, StringComparison.Ordinal);
+        Assert.Contains("notifications/initialized", service.Requests[3].Body, StringComparison.Ordinal);
+        Assert.Contains("tools/list", service.Requests[4].Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AServiceThatKeepsRefusingTheSessionIsReportedOnceWithoutALoop()
+    {
+        var service = new FakeService(seen => seen.Method switch
+        {
+            "POST" when seen.Body.Contains("\"initialize\"", StringComparison.Ordinal) => Json("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}", "s-1"),
+            "POST" => new HttpResponseMessage(HttpStatusCode.NotFound),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent),
+        });
+        var (lines, _) = await Relay(service, "secret",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+        Assert.Equal("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"NexusAndroid answered HTTP 404.\"}}", lines[^1]);
+        Assert.Equal(4, service.Requests.Count);  // initialize, the refused call, one new initialize, DELETE
+    }
+
     [Fact]
     public void TheTokenComesFromTheVariableElseTheProfileFile()
     {

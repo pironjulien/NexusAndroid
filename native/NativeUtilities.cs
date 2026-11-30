@@ -817,12 +817,15 @@ public sealed partial class NativeEngine
             }));
         }
         var text = value.Trim().Replace('T', ' ');
-        if (Regex.IsMatch(text, @"^\d\d?:\d\d(?::\d\d)?$"))
+        // A time alone is the last time the clock showed it: 23:50 asked at 00:10 is yesterday evening, not tonight.
+        var clock = Regex.IsMatch(text, @"^\d\d?:\d\d(?::\d\d)?$");
+        var yearless = !clock && Regex.IsMatch(text, @"^\d\d-\d\d \S+$");
+        if (clock)
             text = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " " + text;
-        else if (Regex.IsMatch(text, @"^\d\d-\d\d \S+$"))
-            text = now.Year + "-" + text;
+        else if (yearless)
+            text = now.Year.ToString(CultureInfo.InvariantCulture) + "-" + text;
         if (DateTime.TryParseExact(text, LocalDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-            return date;
+            return date <= now ? date : clock ? date.AddDays(-1) : yearless ? date.AddYears(-1) : date;
         throw new ArgumentException("since: expected 15m, 2h, 1d, 13:05 or 2026-10-19 13:05");
     }
     private static string LogBudget(IEnumerable<string> blocks, int budget = 30000)

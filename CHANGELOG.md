@@ -6,6 +6,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Outward gestures: a button whose text and description both name the action ("Post" / "Post", "Reply" / "Reply",
+  "Dial" / "Dial"), or the "Answer" end of a swipe whose other end carries text, was judged on the two texts glued
+  together, which the whole-label rules (`^post$`, `^answer$`, `^dial$`…) no longer matched: the gesture left with
+  no confirmation and no accord. Each text is now judged on its own as well.
+- A reply typed in a notification: its field and its Send button both belong to the system interface, which the
+  accord left out of what it seals, so a token given for one reply still sent an edited one. The system interface
+  is sealed whenever the gesture is aimed at it, and the summary shows the reply.
+- A bare number is visible text, as the tool says: `target: "5"` (or `5`) pressed element `[5]` instead of the 5 key
+  of a dialer or a calculator, and a routine recorded on that key replayed on another element. Only `"[5]"` names
+  an element.
+- Link lost during a gesture: reported as `?` again (effect unknown, look before redoing it), with the reports of
+  the gestures already sent. Since 0.22.0 it was a plain `✗`, and when the screen could not be read afterwards the
+  whole call failed, hiding that a gesture may have left.
+- `act` joins the image again when a step fails (`✗`), loses the link (`?`) or is not read back (`~`) on an
+  unchanged screen, as documented; a refusal by rule (accord or confirmation asked, user holding the phone) does
+  not.
+- Bank cards and IBANs are masked as documented again (candidate scan, Luhn and mod 97 keys, country lengths, the
+  listed card groupings and separators), lost with the native engine in 0.22.0: a lowercase or dashed IBAN, or one
+  written with no-break spaces, and a card grouped with dots or no-break spaces came out in full, while a postcode
+  ("SW19 5AE WIMBLEDON…") or a calendar row was masked. An IBAN now reads `[masked IBAN]`.
+- Shell commands reach the phone as written. They went to `adb.exe` as a raw Windows command line, which dropped
+  every `"` and turned runs of spaces or tabs into one space: a draft saying `"oui"` lost its quotes (and so its
+  accord token), an app function received its JSON parameters without quotes, and `files push` checked a name with
+  two spaces under another name before writing.
+- What a text field holds is content, never the name of a button: with "call" or "send" typed in the focused field,
+  `key back`, `key delete` or a tap in the field were refused with an accord asked. Enter stays outward.
+- Server instructions are sent again at `initialize` (flow, reports, guard rails), as the README says: a client
+  without the agent guide (Claude Desktop extension, a hand-declared server) had none since 0.22.0.
+- Antigravity Marketplace plugin (`--bridge`): once the shared service had dropped the session (27 minutes without
+  a call, or its restart for an update), every call answered `HTTP 404` until Antigravity restarted. The bridge
+  opens a new session with the client's own `initialize` and sends the request again, once.
+- PC-side secret check of `files` and `capture`: a protected folder was accepted under its 8.3 short name
+  (`NEXUSS~1`, `SSH~1`) and a file under an NTFS stream name (`.env::$DATA`). Short names are resolved first and
+  stream names refused.
+- A screen video was erased as "protected app appeared" whenever a menu, the notification shade or a transition
+  had the focus: the app behind is now read as everywhere else (`mFocusedApp`); a protected app, or no readable
+  app at all, still discards it.
+- `logs(since="23:50")` asked just after midnight (or `since="12-31 23:00"` in January) looked in the future and
+  found nothing: a time or a day alone is the last one the clock showed.
+- `web`: page text keeps its accented and non-Latin letters (they came out as `é`, six characters for one);
+  `tabs` no longer lists the title and address of a banking, payment, tax or identity page.
+- Wi-Fi search no longer disconnects another device the user had connected themselves at the remembered address
+  (adb answers "already connected"); it is only left aside.
+- A journal file that cannot be written (read-only, access denied) no longer turns a gesture already sent into an
+  error.
+
+### Changed
+- `map` description no longer says the Settings titles are French: they are in the phone's language. README and
+  agent guide list `double_tap`, `drag` and `zoom` among the gestures, and no longer mention a `uiautomator dump`
+  fallback that the native engine does not have.
+
+### Performance
+- `web` reads the foreground app once instead of once per open tab.
+
 ## [1.0.0] - 2026-11-30
 
 ### Changed

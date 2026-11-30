@@ -218,7 +218,7 @@ lock, one screen-awake session and the same safeguards.
 | --- | --- |
 | `phone` | Connected phone (USB or Wi-Fi), model, screen, foreground app, fold posture, reboot detection (structured output) |
 | `look` | Numbered `[N]` elements with text, state and center `@x,y`, text first: the screen image is joined when nothing is readable (`act` and `launch` also join it when a step fails (`✗`), loses the link (`?`), or is not read back (`~`) and the screen did not change; otherwise `look(show="both")`), or on request (`show=both` or `image`, `region`); `marks` draws the `[N]` numbers on the image (`auto`: all when few, else the unnamed elements; `all`; `none`); an image identical to the last one sent to the same session (same screen content, marks and size) is not sent again, the header says so and coordinates keep that image's scale |
-| `act` | Batched gestures: tap, long press, typing (accents and emoji included), clear, keys, scroll, swipe, wait, links (`geo:`, `google.navigation:`, `tel:` opens the dialer without calling, `mailto:`, `https://`); `then="changes"` returns only the elements added, changed and removed since the last list (unchanged ones counted, `[N]` kept valid), or the full list when the app or most of the screen changed |
+| `act` | Batched gestures: tap, long press, double tap, typing (accents and emoji included), clear, keys, scroll, swipe, drag, zoom (pinch in or out), wait, links (`geo:`, `google.navigation:`, `tel:` opens the dialer without calling, `mailto:`, `https://`); `then="changes"` returns only the elements added, changed and removed since the last list (unchanged ones counted, `[N]` kept valid), or the full list when the app or most of the screen changed |
 | `launch` | Open an app by package or part of its name, or a precise screen: `action` (`android.settings.WIFI_SETTINGS`), `data` (deep link), `extras`; target resolved first and reported; calling, sending or paying directly needs `confirm=true` and the accord for that exact intent, banking and identity apps are never opened this way |
 | `clipboard` | Read the phone's clipboard (codes masked, a lone code, password or token never shown) or write text to it, without pasting |
 | `messages` | SMS and RCS conversations, read by contact name or number, attached photos; security codes masked; answers capped at about 60,000 characters, cut between messages, with a `before` cursor to read older ones |
@@ -265,9 +265,10 @@ The same helper reads the screen: it opens one accessibility connection (`UiAuto
 and closes on every call) and keeps it, so `look` gets the UI tree, the screenshot (JPEG made on the phone) and the
 screen state in one exchange. It is read-only (no gesture, no global action, no typing) and leaves the user's own
 accessibility services running. Android allows only one such connection at a time: the helper is shared by every
-agent, hands it back before any `uiautomator dump` fallback, on its own after 45 s without a screen read, and right
-after reading a protected (banking or identity) app, so other tools (Appium, uiautomator2) can take it. The element
-list, its numbering, code masking and the refusal rules are the same as with `uiautomator dump`.
+agent, hands it back on its own after 45 s without a screen read, and right after reading a protected (banking or
+identity) app, so other tools (Appium, uiautomator2) can take it. The element list follows the order and the values
+of `uiautomator dump`; when the helper cannot read the tree, `look` says why: there is no `uiautomator dump`
+fallback.
 
 </details>
 

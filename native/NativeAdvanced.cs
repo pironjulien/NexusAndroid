@@ -45,6 +45,9 @@ public sealed partial class NativeEngine
         }
         return NativeSafety.Mask(string.Join('\n', output), personal, codes: false);
     }
+    // Page text as it reads: the default encoder writes every accented or non-Latin letter as \uXXXX, six characters
+    // for one, inside a text the agent reads as is.
+    private static readonly JsonSerializerOptions Readable = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static bool ProtectedSite(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
@@ -131,10 +134,13 @@ public sealed partial class NativeEngine
             finally { WebRemoveForward(port); }
         }
         if (Str(args, "action", "read") == "tabs")
-            return Text(string.Join('\n', tabs.Select((t, i) => $"[{i + 1}] {t.Package} · {CleanAdvancedText(Str(t.Tab, "title"), true)} · {NativeSafety.Mask(Str(t.Tab, "url"), true)}")));
+            // A banking, payment, tax or identity page is never read: not its title nor its address either (they name the
+            // operation in progress). Its row stays, so tab numbers keep their meaning.
+            return Text(string.Join('\n', tabs.Select((t, i) => ProtectedSite(Str(t.Tab, "url")) ? $"[{i + 1}] {t.Package} · [protected site, not read]" : $"[{i + 1}] {t.Package} · {CleanAdvancedText(Str(t.Tab, "title"), true)} · {NativeSafety.Mask(Str(t.Tab, "url"), true)}")));
         if (tabs.Count == 0)
             return Text("No reachable Chrome/WebView page; Android may have frozen background Chrome. Nothing navigated.");
-        var index = args["tab"] is null ? Math.Max(0, tabs.FindIndex(t => t.Package == Foreground(Read()))) : Num(args, "tab", 1) - 1;
+        var front = args["tab"] is null ? Foreground(Read()) : "";
+        var index = args["tab"] is null ? Math.Max(0, tabs.FindIndex(t => t.Package == front)) : Num(args, "tab", 1) - 1;
         if (index < 0 || index >= tabs.Count)
             throw new ArgumentException("Unknown tab; list tabs first");
         var chosen = tabs[index];
@@ -184,7 +190,7 @@ public sealed partial class NativeEngine
                 if (value["links"] is JsonArray rawLinks)
                     foreach (var link in rawLinks.OfType<JsonArray>().Where(l => l.Count >= 2 && !l[1]!.ToString().StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)).Take(60))
                         links.Add((JsonNode?)new JsonArray(CleanAdvancedText(link[0]?.ToString() ?? "", true), NativeSafety.Mask(link[1]?.ToString() ?? "", true)));
-                return Text(new JsonObject { ["title"] = CleanAdvancedText(Str(value, "title"), true), ["url"] = NativeSafety.Mask(Str(value, "url"), true), ["text"] = text, ["links"] = links }.ToJsonString());
+                return Text(new JsonObject { ["title"] = CleanAdvancedText(Str(value, "title"), true), ["url"] = NativeSafety.Mask(Str(value, "url"), true), ["text"] = text, ["links"] = links }.ToJsonString(Readable));
             }
         }
         finally { WebRemoveForward(forward); }

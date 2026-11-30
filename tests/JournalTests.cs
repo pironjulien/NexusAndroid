@@ -102,6 +102,35 @@ public sealed class JournalTests
         Assert.Equal("timeout", row["erreur"]!.GetValue<string>());
     }
 
+    [Fact]
+    public void AJournalFileThatCannotBeWrittenNeverFailsTheCall()
+    {
+        // A read-only month file answers UnauthorizedAccessException, not IOException: uncaught, it turned a gesture
+        // already sent into an error (the agent would send it again).
+        var home = Path.Join(TestPaths.Root, "journal-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Join(home, "android", "claude");
+        var file = Path.Join(folder, DateTimeOffset.UtcNow.ToString("yyyy-MM", CultureInfo.InvariantCulture) + ".jsonl");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(file, "");
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        var saved = (Switch: Environment.GetEnvironmentVariable("NEXUS_JOURNAL"), Home: Environment.GetEnvironmentVariable("NEXUS_JOURNAL_HOME"), Agent: NativeJournal.Agent.Value);
+        try
+        {
+            Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "1");
+            Environment.SetEnvironmentVariable("NEXUS_JOURNAL_HOME", home);
+            NativeJournal.Agent.Value = "claude";
+            NativeJournal.Write("tap", null, "✓", 12);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NEXUS_JOURNAL", saved.Switch);
+            Environment.SetEnvironmentVariable("NEXUS_JOURNAL_HOME", saved.Home);
+            NativeJournal.Agent.Value = saved.Agent;
+            File.SetAttributes(file, FileAttributes.Normal);
+        }
+        Assert.Equal("", File.ReadAllText(file));
+    }
+
     private static JsonObject Line(List<JsonObject> rows, string action) => Assert.Single(rows, r => r["action"]!.GetValue<string>() == action);
 
     [Fact]

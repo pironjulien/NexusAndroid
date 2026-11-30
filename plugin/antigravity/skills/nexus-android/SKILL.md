@@ -25,7 +25,7 @@ Do not create a question card just to report progress.
      full image.
    - Steps: `tap`, `long_press`, `double_tap`, `type` (accents and emoji work; `target` = field to tap first),
      `clear`, `key` (`back`, `home`, `recent`, arrows; `enter` needs `confirm=true` and an accord), `scroll` (`direction` = reading
-     direction; about a third of the screen per notch, stopping where the finger stops, no fling), `swipe` (`target` → `to`), `wait` (`text`, or `gone=true`), `open_url`.
+     direction; about a third of the screen per notch, stopping where the finger stops, no fling), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`, or `gone=true`), `open_url`.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says
      so; nothing to do yourself. A point given as `x,y` is pressed as is.
    - Direct links with `open_url`: `geo:0,0?q=address`, `google.navigation:q=address`, `tel:...` (opens the dialer,

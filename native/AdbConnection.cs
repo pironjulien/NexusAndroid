@@ -171,11 +171,15 @@ public partial class AdbClient
     private bool TryWifi(string address, string known)
     {
         SafeSerial(address);
+        // A link this call did not open is not this call's to close: another device the user connected themselves
+        // (a TV box, a second phone, a scrcpy session) answers "already connected" and is left as it is.
+        var foreign = false;
         try
         {
             var result = RunHost("connect " + address, 8000).Stdout;
             if (!result.Contains("connected to", StringComparison.OrdinalIgnoreCase))
                 return false;
+            foreign = result.Contains("already connected", StringComparison.OrdinalIgnoreCase);
             if (DeviceIdentity(address) == known)
                 return true;
         }
@@ -183,7 +187,8 @@ public partial class AdbClient
         {
             NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
         }
-        DisconnectQuietly(address);
+        if (!foreign)
+            DisconnectQuietly(address);
         return false;
     }
 

@@ -89,9 +89,19 @@ public sealed partial class NativeEngine
     };
     private string Shell(params string[] args)
     {
-        if (Mutating(args))
-            NativeSafety.StopGuard();
-        return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
+        if (!Mutating(args))
+            return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
+        NativeSafety.StopGuard();
+        try
+        {
+            return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
+        }
+        // The command may have reached the phone before the link dropped: its effect is unknown, not a plain failure.
+        catch (Exception e) when (e is TimeoutException or IOException || e is InvalidOperationException && AdbClient.LinkLost(e.Message))
+        {
+            NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
+            throw new NativeSafety.LinkLost(e.Message, e);
+        }
     }
     /// <summary>One tool call, and its one line in the common Nexus journal whatever ends it: a result, a guard-rail
     /// refusal, or a failure before any gesture (invalid arguments, phone busy with another agent, no device).</summary>
@@ -469,7 +479,8 @@ public sealed partial class NativeEngine
             throw new ArgumentException("Missing target: use [N], visible text, id:resource-id or x,y");
         var text = target.ToString();
         UiElement? element = null;
-        if (Regex.IsMatch(text, @"^\[?\d+\]?$"))
+        // "[N]" only: a bare number is visible text (the 5 key of a dialer or a calculator), as the tool says.
+        if (Regex.IsMatch(text, @"^\[\d+\]$"))
         {
             if (DateTime.UtcNow - lastSeen > TimeSpan.FromSeconds(60))
                 throw new InvalidOperationException("Stale [N] reference: look again");
@@ -542,6 +553,10 @@ public sealed partial class NativeEngine
         if (pkg.Length == 0)
             throw new InvalidOperationException("Foreground app unknown: no input sent");
         var label = (target?.RawText ?? "") + " " + (target?.RawDescription ?? "") + " " + (destination?.RawText ?? "") + " " + (destination?.RawDescription ?? "");
+        // Each text is also judged alone: a whole-label pattern (^post$, ^answer$, ^dial$) must still match a button whose
+        // text and description both say "Post", or the "Answer" end of a swipe whose other end carries text.
+        var parts = new[] { target?.RawText, target?.RawDescription, destination?.RawText, destination?.RawDescription }.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!).Distinct().ToList();
+        bool Any(Func<string, bool> judge, string whole) => judge(whole) || parts.Any(judge);
         var judgedPackages = new HashSet<string> { pkg, target?.PackageName ?? "", destination?.PackageName ?? "" };
         var context = string.Join(' ', elements.Where(e => judgedPackages.Contains(e.PackageName)).Select(e => e.RawText + " " + e.RawDescription));
         var safeKey = gesture is "back" or "home" or "recent";
@@ -549,7 +564,7 @@ public sealed partial class NativeEngine
             throw new InvalidOperationException("Lock state unreadable; no input sent");
         if (!safeKey && new[] { pkg, target?.PackageName, destination?.PackageName }.Any(AndroidPolicy.IsProtectedPackage))
         {
-            var irreversible = NativeSafety.Risky(label) || NativeSafety.ContextRisk(label, context);
+            var irreversible = Any(NativeSafety.Risky, label) || NativeSafety.ContextRisk(label, context);
             var slider = new[] { target, destination }.Any(e => e is not null && Regex.IsMatch(e.ClassName + " " + e.ResourceId + " " + e.RawDescription, @"(?i)slider|seekbar|glisser|slide to"));
             if (irreversible && (gesture != "scroll" || slider))
                 throw new NativeSafety.GuardRefusal("Irreversible, money and send gestures in protected apps are refused");
@@ -563,10 +578,18 @@ public sealed partial class NativeEngine
         // Compose and RecyclerView rows put their words in child or overlapping views: an empty clickable container is
         // judged on the short labels drawn inside it (menu entry, button, row title), long snippets are content, not action.
         if (target is not null && label.Trim().Length == 0)
-            label = string.Join(' ', elements.Where(e => !ReferenceEquals(e, target) && !e.Editable && !e.IsOcr && e.PackageName == target.PackageName && e.Left >= target.Left && e.Top >= target.Top && e.Right <= target.Right && e.Bottom <= target.Bottom).Select(e => (e.RawText + " " + e.RawDescription).Trim()).Where(t => t.Length is > 0 and <= 60).Distinct());
-        var trigger = gesture is "type" or "clear" ? "" : label;
+        {
+            parts = elements.Where(e => !ReferenceEquals(e, target) && !e.Editable && !e.IsOcr && e.PackageName == target.PackageName && e.Left >= target.Left && e.Top >= target.Top && e.Right <= target.Right && e.Bottom <= target.Bottom).SelectMany(e => new[] { e.RawText.Trim(), e.RawDescription.Trim(), (e.RawText + " " + e.RawDescription).Trim() }).Where(t => t.Length is > 0 and <= 60).Distinct().ToList();
+            label = string.Join(' ', parts);
+        }
+        // What a field holds is content, not the name of a button: a key, a tap or a swipe aimed at a text field is
+        // judged on the gesture itself (Enter stays outward), never on the words typed in it.
+        var content = gesture is "type" or "clear" || target is { Editable: true } && destination is null;
+        var trigger = content ? "" : label;
+        if (content)
+            parts = [];
         var unnamedSend = gesture is not ("scroll" or "zoom") && target is not null && !target.Editable && (Regex.IsMatch(target.ResourceId, @"(?i)send|compose_message_send|send_message_button|send_button") || target.Clickable && label.Trim().Length == 0 && Regex.IsMatch(pkg, @"(?i)messag|messenger|chat|mail|sms|dialer|telecom|incallui|whatsapp|telegram|discord|instagram|twitter|facebook|slack|teams"));
-        var risky = NativeSafety.Risky(trigger) || NativeSafety.ContextRisk(trigger, context) || unnamedSend || gesture == "enter" || gesture == "type" && Str(step, "text").Contains('\n');
+        var risky = Any(NativeSafety.Risky, trigger) || NativeSafety.ContextRisk(trigger, context) || unnamedSend || gesture == "enter" || gesture == "type" && Str(step, "text").Contains('\n');
         if (risky && gesture == "double_tap")
             throw new InvalidOperationException("No double tap on an outward or irreversible trigger");
         if (risky && target?.IsOcr == true)
@@ -575,11 +598,11 @@ public sealed partial class NativeEngine
             throw new InvalidOperationException("No readable element under target: no blind input sent");
         if (risky && authorize)
         {
-            var exact = new JsonObject { ["tool"] = "android", ["gesture"] = gesture, ["package"] = pkg, ["step"] = step.DeepClone(), ["target"] = target is null ? null : TargetIdentity(target), ["destination"] = destination is null ? null : TargetIdentity(destination), ["screen"] = new JsonArray(elements.Where(e => !e.IsOcr && e.PackageName != "com.android.systemui" && !Regex.IsMatch(e.PackageName, @"(?i)inputmethod|honeyboard|keyboard|swiftkey")).Select(e => (JsonNode?)new JsonObject { ["package"] = e.PackageName, ["id"] = e.ResourceId, ["class"] = e.ClassName, ["text"] = Sensitive(e) ? "[masked]#" + NativeSafety.Seal(e.RawText + "\0" + e.RawDescription) : e.Text, ["description"] = Sensitive(e) ? "[masked]" : e.ContentDesc, ["checked"] = e.Checked, ["selected"] = e.Selected }).ToArray()) };
+            var exact = new JsonObject { ["tool"] = "android", ["gesture"] = gesture, ["package"] = pkg, ["step"] = step.DeepClone(), ["target"] = target is null ? null : TargetIdentity(target), ["destination"] = destination is null ? null : TargetIdentity(destination), ["screen"] = new JsonArray(elements.Where(e => !e.IsOcr && (e.PackageName == target?.PackageName || e.PackageName == destination?.PackageName || e.PackageName != "com.android.systemui" && !Regex.IsMatch(e.PackageName, @"(?i)inputmethod|honeyboard|keyboard|swiftkey"))).Select(e => (JsonNode?)new JsonObject { ["package"] = e.PackageName, ["id"] = e.ResourceId, ["class"] = e.ClassName, ["text"] = Sensitive(e) ? "[masked]#" + NativeSafety.Seal(e.RawText + "\0" + e.RawDescription) : e.Text, ["description"] = Sensitive(e) ? "[masked]" : e.ContentDesc, ["checked"] = e.Checked, ["selected"] = e.Selected }).ToArray()) };
             exact["step"]!.AsObject().Remove("accord");
             exact["step"]!.AsObject().Remove("confirm");
             var sealedAction = exact.ToJsonString();
-            NativeSafety.Require(step, sealedAction, NativeSafety.Outward(trigger) || unnamedSend || gesture == "enter" || gesture == "type" || NativeSafety.ContextRisk(trigger, context) && Regex.IsMatch(NativeSafety.Normalize(context), "paiement|payer|payment|virement|transfer|iban|checkout|carte bancaire|credit card"));
+            NativeSafety.Require(step, sealedAction, Any(NativeSafety.Outward, trigger) || unnamedSend || gesture == "enter" || gesture == "type" || NativeSafety.ContextRisk(trigger, context) && Regex.IsMatch(NativeSafety.Normalize(context), "paiement|payer|payment|virement|transfer|iban|checkout|carte bancaire|credit card"));
             return sealedAction;
         }
         return null;
@@ -629,7 +652,7 @@ public sealed partial class NativeEngine
     {
         try
         {
-            if (before is not null && Regex.IsMatch(target!.ToString(), @"^\[?\d+\]?$"))
+            if (before is not null && Regex.IsMatch(target!.ToString(), @"^\[\d+\]$"))
                 return Front(FollowTarget(before, fresh) ?? throw new InvalidOperationException("the target cannot be told apart on the new screen"), fresh);
             return Resolve(target, fresh);
         }
@@ -649,6 +672,8 @@ public sealed partial class NativeEngine
         // The step in progress: the app its gesture is aimed at, and whether an input may have left for it.
         public string Package = "";
         public bool Sending;
+        // then=auto joins the image: a step failed (✗), lost the link (?), or was not read back (~) on an unchanged screen.
+        public bool ImageWanted;
     }
     private sealed class Aim
     {
@@ -680,10 +705,21 @@ public sealed partial class NativeEngine
             {
                 // Step boundary: any failure is reported as ✗ and stops the batch, never crashes the host.
                 // An input left for the app and the step still failed: say so when the app crashed meanwhile.
-                var crashed = run.Sending ? CrashDuring(run.Package, began) : null;
-                run.Reports.Add("✗ " + action + ": " + ex.Message + (crashed is null ? "" : " · " + crashed + "; full trace: logs"));
-                NativeJournal.Write(action, lastScreen is null ? null : Foreground(lastScreen), "✗", began.Elapsed.TotalMilliseconds, ex);
+                // The link dropped while an input was being sent: it may have arrived. "?" and no crash lookup (no link).
+                if (ex is NativeSafety.LinkLost)
+                {
+                    run.Reports.Add("? " + action + ": link lost during the gesture, effect unknown; look before redoing it, never repeat blindly (" + ex.Message + ")");
+                    NativeJournal.Write(action, lastScreen is null ? null : Foreground(lastScreen), "~", began.Elapsed.TotalMilliseconds, ex);
+                }
+                else
+                {
+                    var crashed = run.Sending ? CrashDuring(run.Package, began) : null;
+                    run.Reports.Add("✗ " + action + ": " + ex.Message + (crashed is null ? "" : " · " + crashed + "; full trace: logs"));
+                    NativeJournal.Write(action, lastScreen is null ? null : Foreground(lastScreen), "✗", began.Elapsed.TotalMilliseconds, ex);
+                }
                 run.AllVerified = false;
+                // A refusal by rule (accord or confirmation asked, user holding the phone, stop) says all there is to say.
+                run.ImageWanted = ex is not (NativeSafety.GuardRefusal or NativeSafety.UserActive or NativeSafety.EmergencyStop);
                 break;
             }
         }
@@ -694,7 +730,19 @@ public sealed partial class NativeEngine
             run.Reports.Add("⚠ " + presenceWarning);
             presenceWarning = "";
         }
-        var view = Look(new JsonObject { ["show"] = Str(args, "then", "auto") });
+        JsonObject view;
+        try
+        {
+            var then = Str(args, "then", "auto");
+            view = Look(new JsonObject { ["show"] = then == "auto" && run.ImageWanted ? "both" : then });
+        }
+        // The reports of gestures already sent must reach the agent even when the screen cannot be read afterwards
+        // (link lost): without them it would only see an error and could send them again.
+        catch (Exception e) when (run.Reports.Count > 0 && e is IOException or TimeoutException or (InvalidOperationException and not NativeSafety.EmergencyStop))
+        {
+            run.AllVerified = false;
+            view = Text("Screen not read after the gestures: " + e.Message + ". Check the link with phone, then look.");
+        }
         var toasts = ToastsSince(toastMark);
         run.Reports.AddRange(toasts.Select(t => $"Toast {t.Package}: {t.Text}"));
         view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(string.Join('\n', run.Reports)) });
@@ -798,6 +846,7 @@ public sealed partial class NativeEngine
         if (!verified)
         {
             run.AllVerified = false;
+            run.ImageWanted = after.Xml == screen.Xml;
             return false;
         }
         // The gesture already went through: only a requested routine needs stable targets, and an unstable one

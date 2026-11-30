@@ -15,7 +15,7 @@ public sealed class ConnectionReferenceTests
     public void NativeConnectionInvariantsAreAllPresent()
     {
         var names = new ContractSuite(ConnectionContracts.Run).Names();
-        Assert.Equal(47, names.Count);
+        Assert.Equal(48, names.Count);
     }
 
     /// <summary>fixture (JSON, ConnectionDriver keys); expected selection ("error", or "serial|usb", "serial|wifi");

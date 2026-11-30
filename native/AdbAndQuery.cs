@@ -108,12 +108,14 @@ public partial class AdbClient
             ConnectionLost(selected);
             throw;
         }
-        catch (InvalidOperationException e) when (Regex.IsMatch(e.Message, @"(?im)(?:device .*not found|device offline|no devices|protocol fault|connection reset|transport.*closed)"))
+        catch (InvalidOperationException e) when (LinkLost(e.Message))
         {
             ConnectionLost(selected);
             throw;
         }
     }
+    /// <summary>adb's own words for a device that is no longer reachable.</summary>
+    public static bool LinkLost(string message) => Regex.IsMatch(message, @"(?im)(?:device .*not found|device offline|no devices|protocol fault|connection reset|transport.*closed)");
     public virtual (string Stdout, string Stderr) RunHost(string arguments, int timeoutMs = 15000) => RunProcess(arguments, timeoutMs);
     public virtual (string Stdout, string Stderr) RunAdbArgs(IReadOnlyList<string> arguments, int timeoutMs = 15000)
     {
@@ -135,7 +137,7 @@ public partial class AdbClient
             ConnectionLost(selected);
             throw;
         }
-        catch (InvalidOperationException e) when (Regex.IsMatch(e.Message, @"(?im)(?:device .*not found|device offline|no devices|protocol fault|connection reset|transport.*closed)"))
+        catch (InvalidOperationException e) when (LinkLost(e.Message))
         {
             ConnectionLost(selected);
             throw;
@@ -244,15 +246,11 @@ public partial class AdbClient
 
     public virtual string Shell(string command, int timeoutMs = 15000)
     {
-        var (stdout, _) = RunAdb($"shell {command}", timeoutMs);
+        // One argument, escaped for Windows by the runtime: adb.exe hands the phone's shell the command as written. Passed
+        // as a raw command line, adb.exe parsed it again with Windows rules first: every " was dropped and runs of
+        // spaces or tabs became one space, inside the phone-side quotes too (a draft saying "yes", a file name with
+        // two spaces, the JSON parameters of an app function).
+        var (stdout, _) = RunAdbArgs(["shell", command], timeoutMs);
         return stdout;
-    }
-
-    public string DumpUiHierarchy(int timeoutMs = 10000)
-    {
-        // Try dump to /sdcard/window_dump.xml
-        Shell("uiautomator dump /sdcard/window_dump.xml", timeoutMs);
-        string dump = Shell("cat /sdcard/window_dump.xml", timeoutMs);
-        return dump;
     }
 }

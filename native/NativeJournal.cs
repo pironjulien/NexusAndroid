@@ -37,6 +37,8 @@ public static class NativeJournal
                 File.AppendAllText(Path.Join(folder, now.ToString("yyyy-MM", CultureInfo.InvariantCulture) + ".jsonl"), row.ToJsonString() + "\n");
             }
         }
-        catch (IOException) {/* Logging never repeats or blocks a phone gesture. */}
+        // A read-only or denied journal file is UnauthorizedAccessException, not IOException: left uncaught, it turned
+        // a gesture already sent into an error.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException) {/* Logging never repeats or blocks a phone gesture. */}
     }
 }
