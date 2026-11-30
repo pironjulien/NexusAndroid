@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-30
+
+### Changed
+- NexusAndroid leaves the 0.x series. Nothing changes in the engine or its tools since 0.28.0: the version now says
+  what the product already is, used every day like the other Nexus tools. From here a change that breaks a tool's
+  name, arguments or report raises the major version.
+
 ## [0.28.0] - 2026-11-28
 
 ### Added
@@ -1771,7 +1778,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.28.0...v1.0.0
 [0.28.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.25.7...v0.26.0
