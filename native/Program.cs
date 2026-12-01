@@ -51,6 +51,7 @@ public static class Program
             int port = 16180;
             if (idx + 1 < args.Length && int.TryParse(args[idx + 1], out int p))
                 port = p;
+            NativeJournal.Engine("server started (http " + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
             PrepareTools();
             OldVersions.StartInBackground();
             var server = new McpServer();
@@ -66,6 +67,7 @@ public static class Program
 
         if (args.Contains("--mcp"))
         {
+            NativeJournal.Engine("server started (stdio)");
             PrepareTools();
             OldVersions.StartInBackground();
             var server = new McpServer();
@@ -88,13 +90,20 @@ public static class Program
         {
             try
             {
+                // Progress goes to stderr and to engine.log, which outlives the AI app's console.
+                void Report(string message)
+                {
+                    Console.Error.WriteLine(message);
+                    NativeJournal.Engine("tools: " + message);
+                }
                 if (Environment.GetEnvironmentVariable("NEXUS_ANDROID_ADB") is not { Length: > 0 } && AdbClient.FindAdb() is null)
-                    Tools.FindOrFetchAdb(Console.Error.WriteLine);
-                Tools.EnsureScrcpy(Console.Error.WriteLine);
+                    Tools.FindOrFetchAdb(Report);
+                Tools.EnsureScrcpy(Report);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or HttpRequestException or InvalidDataException)
             {
                 Console.Error.WriteLine("nexus-android: " + error.Message);
+                NativeJournal.Engine("tools not prepared", error);
             }
         });
     }

@@ -1003,6 +1003,96 @@ public sealed partial class NativeEngine
         var frame = lines.FirstOrDefault(line => line.StartsWith("at ", StringComparison.Ordinal) && !FrameworkFrame(line[3..])) ?? lines.FirstOrDefault(Frame) ?? "";
         return package + " crashed: " + Cut(cause, 200) + (cause.Length > 0 && frame.Length > 0 ? " · " : "") + Cut(frame, 160);
     }
+    /// <summary>kind=tool: this server's own journal on the PC, so an AI finds its failed calls without the user. The
+    /// common journal (~\.nexus\journal\android\&lt;agent&gt;\&lt;YYYY-MM&gt;.jsonl, every agent) one line per call or step,
+    /// then the tail of engine.log. since in PC time; failures keeps every line but ✓ and =; bounded like the others.</summary>
+    private static JsonObject ToolLogs(JsonObject args)
+    {
+        var count = Math.Clamp(Num(args, "lines", 200), 1, 2000);
+        var wanted = Str(args, "query");
+        var app = Str(args, "app").Trim();
+        var failures = Bool(args, "failures");
+        var now = DateTime.Now;
+        var since = LogSince(Str(args, "since"), now);
+        var sinceUtc = since?.ToUniversalTime();
+        var root = Path.Join(NativeJournal.Home, "android");
+        if (Environment.GetEnvironmentVariable("NEXUS_JOURNAL") is "0" or "off" or "false" or "no")
+            return Text("The journal is turned off on this PC (NEXUS_JOURNAL=0): nothing recorded.");
+        // Month files from the month of `since` (the last two months without it) up to now, every agent folder.
+        var first = sinceUtc ?? DateTime.UtcNow.AddMonths(-1);
+        var months = new List<string>();
+        for (var month = new DateTime(first.Year, first.Month, 1, 0, 0, 0, DateTimeKind.Utc); month <= DateTime.UtcNow; month = month.AddMonths(1))
+            months.Add(month.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+        var rows = new List<(string Ts, string Line)>();
+        var agents = Directory.Exists(root) ? Directory.GetDirectories(root).Select(Path.GetFileName).Where(a => a is { Length: > 0 }).Order(StringComparer.Ordinal).ToList() : [];
+        foreach (var agent in agents)
+        {
+            foreach (var month in months)
+            {
+                var file = Path.Join(root, agent, month + ".jsonl");
+                if (!File.Exists(file))
+                    continue;
+                var kept = new Queue<(string, string)>();
+                IEnumerable<string> lines;
+                try
+                {
+                    lines = File.ReadLines(file).ToList();
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { rows.Add(("", $"[{agent}/{month}.jsonl unreadable: {e.GetType().Name}]")); continue; }
+                foreach (var raw in lines)
+                {
+                    JsonObject? row;
+                    try
+                    {
+                        row = JsonNode.Parse(raw) as JsonObject;
+                    }
+                    catch (System.Text.Json.JsonException) { continue; }
+                    if (row is null || row["ts"]?.ToString() is not { } ts || !DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp))
+                        continue;
+                    if (sinceUtc is not null && stamp.UtcDateTime < sinceUtc)
+                        continue;
+                    var issue = row["issue"]?.ToString() ?? "?";
+                    if (failures && issue is "✓" or "=")
+                        continue;
+                    var package = row["app"]?.ToString() ?? "";
+                    if (app.Length > 0 && !package.Contains(app, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    string Field(string key) => row[key]?.ToString() is { Length: > 0 } value ? value : "-";
+                    var error = row["erreur"]?.ToString() is { Length: > 0 } cause ? " · " + cause + (row["exception"]?.ToString() is { Length: > 0 } type ? " (" + type + (row["detail"]?.ToString() is { Length: > 0 } detail ? ": " + detail : "") + ")" : "") : "";
+                    var line = $"{stamp.ToLocalTime():MM-dd HH:mm:ss.fff} {agent} {Field("appel")} {Field("action")} {issue} {Field("app")} {Field("technique")} {Field("ms")} ms v{Field("outil")}{error}";
+                    if (wanted.Length > 0 && !line.Contains(wanted, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    kept.Enqueue((stamp.UtcDateTime.ToString("O", CultureInfo.InvariantCulture), line));
+                    if (kept.Count > count)
+                        kept.Dequeue();
+                }
+                rows.AddRange(kept);
+            }
+        }
+        var journal = rows.OrderBy(r => r.Ts, StringComparer.Ordinal).Select(r => r.Line).TakeLast(count).ToList();
+        var engine = new List<string>();
+        foreach (var path in new[] { NativeJournal.EngineLogPath + ".1", NativeJournal.EngineLogPath })
+        {
+            try
+            {
+                if (!File.Exists(path))
+                    continue;
+                foreach (var line in File.ReadLines(path))
+                {
+                    if (line.Length < 24 || !DateTimeOffset.TryParse(line[..24], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp) || sinceUtc is not null && stamp.UtcDateTime < sinceUtc)
+                        continue;
+                    if (wanted.Length == 0 || line.Contains(wanted, StringComparison.OrdinalIgnoreCase))
+                        engine.Add($"{stamp.ToLocalTime():MM-dd HH:mm:ss.fff}{line[24..]}");
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { engine.Add("[engine.log unreadable: " + e.GetType().Name + "]"); }
+        }
+        var tail = engine.TakeLast(Math.Min(count, 100)).ToList();
+        var header = $"Server journal, {journal.Count} line(s) (newest last; one line per call or step: time, agent, call id shared by an act and its steps, action, outcome ✓ = ~ ✗ refus différé arrêt, app, technique, duration, version, cause (exception: start of message)). No screen text, typed text or message is ever recorded.";
+        var body = journal.Count == 0 ? "[no journal line" + (since is null ? "" : " since " + since.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)) + "]" : string.Join('\n', journal);
+        // Already masked when written: no code masking here, which would hide durations next to a "code" word.
+        return Text(header + "\n" + LogBudget(body.Split('\n'), 24000) + "\nEngine log, " + tail.Count + " line(s):\n" + (tail.Count == 0 ? "[empty]" : LogBudget(tail, 6000)), codes: false);
+    }
     private JsonObject Logs(JsonObject args)
     {
         var kind = Str(args, "kind", "crash");

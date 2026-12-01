@@ -226,7 +226,7 @@ lock, one screen-awake session and the same safeguards.
 | `notifications` | Notifications on screen: app, time, title, text; security codes masked; `all` adds ongoing ones |
 | `files` | Shared storage only (`/sdcard`): list newest first, `pull` to the PC (`~\Downloads\Telephone`), `push` to the phone; never overwrites, never deletes. On the PC: Downloads, Documents, Desktop, Pictures and Videos are free, anywhere else needs `confirm=true`; keys and secrets (`.ssh`, `.env`…) and the Windows Startup folder never |
 | `capture` | Save the screen as a file on the PC, same folder and rules as `files pull` (`~\Downloads\Telephone`, never overwrites): `screenshot` at full resolution (PNG, or JPEG by name) with security codes and password fields blacked out (no masking possible: refused unless `unmasked=true`); `record` (fixed duration) or `start`/`stop` (gestures go on meanwhile) for an MP4 video, 720p, 4 Mbit/s, 180 s at most, pulled to the PC then deleted from the phone. Codes are not masked in videos, so no recording starts in a banking or identity app; while recording, the foreground app is checked about every second, and the video is erased from the phone, never saved, if such an app comes up or if that check is interrupted for more than 5 seconds; screens protected against capture come out black; a sleeping screen is turned on first, a lock screen that Android keeps unlocked (trusted place) is lifted, a really locked phone is refused (the user unlocks it) |
-| `logs` | Android logs to understand a crash or a misbehaving app: `crash` (one block per crash: time, package, exception and `Caused by`, first app frames; native crashes with signal and backtrace), `anr` (app not responding, from Android's drop box and the event log, with the reason), `recent` (last lines, of one app with `app`: its processes, running or not, and lines naming it); `since` (`15m`, `13:05`…), `query` filter; newest last, about 30,000 characters. Codes, tokens, e-mail addresses and phone numbers masked; banking and identity apps: no `recent`, crashes reduced to exception types and app frames |
+| `logs` | Android logs to understand a crash or a misbehaving app: `crash` (one block per crash: time, package, exception and `Caused by`, first app frames; native crashes with signal and backtrace), `anr` (app not responding, from Android's drop box and the event log, with the reason), `recent` (last lines, of one app with `app`: its processes, running or not, and lines naming it); `since` (`15m`, `13:05`…), `query` filter; newest last, about 30,000 characters. Codes, tokens, e-mail addresses and phone numbers masked; banking and identity apps: no `recent`, crashes reduced to exception types and app frames. `tool`: this server's own journal on the PC, no phone needed (one line per call and act step, every agent, with the call id an act shares with its steps, outcome, technique and cause; `failures=true` for everything but ✓ and =), then the engine log |
 | `info` | Read-only: last known location (accuracy, age, Maps link), recent calls, a contact's numbers, upcoming events (structured output) |
 | `settings` | Read or change, then read back: Wi-Fi, Bluetooth, mobile data, location, NFC, do not disturb, brightness, media volume; turning Wi-Fi off is refused when the link goes through it (structured output) |
 | `functions` | Structured actions apps expose to assistants (Android AppFunctions: Samsung Clock, Reminder, Notes, Calendar, Contacts, Gallery, Files, Phone…), listed and run without the screen; reading free, deleting and call handling with `confirm=true`, calling also with the accord |
@@ -551,10 +551,15 @@ the PC, and the pinned scrcpy server from GitHub when it is missing (both off wi
   messages or screenshots to disk.
 - **Journal**, under `~\.nexus\journal\android\<agent>\<YYYY-MM>.jsonl` (or `NEXUS_JOURNAL_HOME`),
   shared format of the Nexus tools: one line per gesture or tool call with the calling AI (Claude, Codex,
-  Antigravity), the action, the outcome, the duration, the technique, the app's package name and an error category
-  from a fixed list. Never screen text, SMS, contact, typed text or code. Nothing is sent anywhere; months are kept
+  Antigravity, or `unknown` for another client), the call id an act shares with its steps, the action, the outcome,
+  the duration, the technique, the app's package name, an error category from a fixed list, and for a failure its
+  exception type and the masked start of its message (cut before any quote, colon or bracket). Never screen text,
+  SMS, contact, typed text or code. `logs kind="tool"` reads it back. Nothing is sent anywhere; months are kept
   until you delete them: delete the `android` folder (or single month files) at any time. `NEXUS_JOURNAL=0` in the
-  server's environment turns it off (nothing written, no folder created).
+  server's environment turns it off (nothing written, no folder created), engine log included.
+- **Engine log**, `~/.nexus/nexus-android/engine.log` (one megabyte, then `engine.log.1`): start-ups, tool
+  downloads, restarts, clean-ups and the errors the server goes on after, with exception types and masked message
+  starts only.
 - **On the phone**, in `/data/local/tmp`: the two helpers (`nexus-scrcpy.jar`, `nexus-query-*.dex`) stay there; a
   screen video (`nexus-record-*.mp4`) is deleted once pulled to the PC or discarded. The read helper stops by itself
   after 10 minutes without a request.

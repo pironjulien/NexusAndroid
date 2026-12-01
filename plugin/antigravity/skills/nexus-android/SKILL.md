@@ -57,6 +57,8 @@ Do not create a question card just to report progress.
   Sleeping screen turned on first; a lock screen without code is lifted; a phone that requires its code is refused.
 - `logs`: why an app crashed or misbehaves: `kind="crash"` (default), `"anr"` or `"recent"`, `app=` like `launch`,
   `since="15m"`, `query=`; codes, tokens, e-mails and phone numbers masked; no `recent` for banking apps.
+  `kind="tool"`: this server's own journal (no phone needed), to find your own failed or refused calls and why:
+  `logs(kind="tool", failures=true, since="1h")`; an act and its steps share one call id.
 - `notifications`, `files` (shared storage only; pull, push, never overwrites or deletes), `info` (location, calls,
   contacts, agenda; read-only), `settings` (Wi-Fi, Bluetooth, data, location, NFC, do not disturb, brightness,
   volume; read back after change), `checkup` (health report; one more line names a

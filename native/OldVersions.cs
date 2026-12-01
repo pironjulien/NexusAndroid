@@ -39,11 +39,12 @@ internal static partial class OldVersions
             {
                 var removed = Prune(Tools.Home, running, ReadEngineImages, DateTime.UtcNow);
                 if (removed.Count > 0)
-                    Console.Error.WriteLine("nexus-android: older versions removed: " + string.Join(", ", removed));
+                    NativeJournal.Notice("older versions removed: " + string.Join(", ", removed));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
             {
                 Console.Error.WriteLine("nexus-android: older versions not removed: " + error.Message);
+                NativeJournal.Engine("older versions not removed", error);
             }
         });
     }

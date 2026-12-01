@@ -700,7 +700,7 @@
   },
   {
     "name": "logs",
-    "description": "Android logs (logcat), to understand why an app crashed or misbehaves; newest last, about 30,000 characters\nat most. crash: crashes grouped one per block (time, package, Java exception and its \"Caused by\", first app\nframes; native crashes: signal, cause, backtrace). anr: \"app not responding\" events (Android's drop box, kept for\ndays, and the recent event log) with their reason. recent: last `lines` log lines (default 200, max 2000).\napp: package or part of its name, as in launch (an uninstalled app: its full package name); for recent, its\nrunning processes, those Android started earlier, and lines naming it. since: 15m, 2h, 1d, 13:05 or\n2026-10-19 13:05 (phone time). query: case-insensitive text filter, applied after masking.\nSecurity codes, tokens and secrets, e-mail addresses and phone numbers are masked. Banking, payment and identity\napps: recent never; their crashes give only exception types and app frames.",
+    "description": "Android logs (logcat), to understand why an app crashed or misbehaves; newest last, about 30,000 characters\nat most. crash: crashes grouped one per block (time, package, Java exception and its \"Caused by\", first app\nframes; native crashes: signal, cause, backtrace). anr: \"app not responding\" events (Android's drop box, kept for\ndays, and the recent event log) with their reason. recent: last `lines` log lines (default 200, max 2000).\napp: package or part of its name, as in launch (an uninstalled app: its full package name); for recent, its\nrunning processes, those Android started earlier, and lines naming it. since: 15m, 2h, 1d, 13:05 or\n2026-10-19 13:05 (phone time). query: case-insensitive text filter, applied after masking.\nSecurity codes, tokens and secrets, e-mail addresses and phone numbers are masked. Banking, payment and identity\napps: recent never; their crashes give only exception types and app frames.\ntool: this server's own journal on the PC (no phone needed), to find a failed or refused call yourself: one line\nper call and per act step (time, agent, call id shared by an act and its steps, action, outcome, app, technique,\nduration, version, cause with exception type and the start of its message), then the engine log (start-ups,\nrestarts, errors the engine went on after). failures=true: everything but ✓ and =. since in PC time; app filters\nthe package. Never screen text, typed text, messages or numbers.",
     "inputSchema": {
       "properties": {
         "kind": {
@@ -708,10 +708,16 @@
           "enum": [
             "crash",
             "anr",
-            "recent"
+            "recent",
+            "tool"
           ],
           "title": "Kind",
           "type": "string"
+        },
+        "failures": {
+          "default": false,
+          "title": "Failures",
+          "type": "boolean"
         },
         "app": {
           "anyOf": [
@@ -759,7 +765,7 @@
       "type": "object"
     },
     "annotations": {
-      "title": "Read Android logs (crashes, ANRs, recent lines)",
+      "title": "Read Android logs and this server's journal",
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,

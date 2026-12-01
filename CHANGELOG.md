@@ -6,7 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-01
+
+### Added
+- `logs` with `kind="tool"`: this server's own journal on the PC, read without a phone, so an AI finds its failed or
+  refused calls by itself. One line per call and per act step from every agent (time, agent, call id, action,
+  outcome, app, technique, duration, version, cause), then the tail of the new engine log; `failures=true` keeps
+  every line but `✓` and `=`, `since` (PC time), `app`, `query` and `lines` bound it.
+- Engine log, `~\.nexus\nexus-android\engine.log` (one megabyte, then `engine.log.1`): server start-ups, tool
+  downloads, restart requests, resumed Antigravity sessions and the clean-up of older versions, which went to stderr
+  only and were lost with the AI app's console, and the errors the engine goes on after (app functions not listed,
+  screen timeout not restored by the idle timer, a recording's phone-side stop failing, a finger lift not confirmed
+  after a failed scroll), which left no trace at all. Same switch as the journal (`NEXUS_JOURNAL=0`).
+
 ### Fixed
+- Journal: an act and its steps now share one `appel` (call id); every line had its own, so a failed step could not be
+  tied to its act. An act stopped by a failed or refused step is journaled `✗` (or `refus`, `arrêt`, `différé`) with
+  that step's cause, instead of `~` (not read back).
+- Journal: each failure keeps its exception type (`exception`) and the start of its message (`detail`: cut before any
+  quote, colon or bracket, masked, 80 characters at most) next to the stable cause, which alone said only "error".
+- Journal: a client the journal does not recognize wrote nothing; its lines now go under `android\unknown`.
+- Journal: `technique` was always `native:adb`; it now names the way the step took (`adb:input`, `adb:motionevent`,
+  `helper:paste`, `scrcpy`, `adb:shell`), and none for a step refused before anything was sent.
 - `.cmd`/`.bat` are stored with CRLF and never converted (`-text` instead of `eol=crlf`): the Claude directory
   refused the plugin folder because a line-ending rule could change its `start.cmd` at install.
 
@@ -1842,7 +1863,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.28.0...v1.0.0
 [0.28.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.27.0...v0.28.0

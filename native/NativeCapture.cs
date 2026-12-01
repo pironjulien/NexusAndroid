@@ -177,7 +177,7 @@ public sealed partial class NativeEngine
                         StopRemoteVideo(recordingRemote);
                         adb.Shell("rm -f " + NativeSafety.Quote(recordingRemote), 3000);
                     }
-                    catch (Exception stopFailure) when (NativeSafety.Recoverable(stopFailure)) {/* StopVideo retries the owned producer and refuses delivery. */}
+                    catch (Exception stopFailure) when (NativeSafety.Recoverable(stopFailure)) { NativeJournal.Engine("recording refused: phone-side stop or removal failed (StopVideo retries)", stopFailure); /* StopVideo retries the owned producer and refuses delivery. */ }
                     break;
                 }
                 await stop.Task.WaitAsync(TimeSpan.FromMilliseconds(400)).ContinueWith(static _ => { }, TaskScheduler.Default);
@@ -191,7 +191,7 @@ public sealed partial class NativeEngine
             {
                 StopVideo();
             }
-            catch (InvalidOperationException) {/* best-effort stop; the screenrecord failure below is what gets reported */}
+            catch (InvalidOperationException stopFailure) { NativeJournal.Engine("screenrecord failed: stop afterwards failed", stopFailure); /* best-effort stop; the screenrecord failure below is what gets reported */ }
             throw new IOException("screenrecord failed before recording: " + error);
         }
         if (action == "record")

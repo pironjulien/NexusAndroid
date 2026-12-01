@@ -384,7 +384,7 @@ public sealed class McpServer
                     {
                         File.Move(RestartRequestPath, RestartRequestPath + ".lue", true);
                         wanted = true;
-                        Console.Error.WriteLine("nexus-android: restart requested, stopping once idle");
+                        NativeJournal.Notice("restart requested, stopping once idle");
                     }
                 }
                 if (wanted && Volatile.Read(ref activeConnections) == 0)
@@ -398,6 +398,7 @@ public sealed class McpServer
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 Console.Error.WriteLine("nexus-android: restart request: " + error.Message);
+                NativeJournal.Engine("restart request unreadable", error);
                 await Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None);
             }
         }
@@ -560,7 +561,7 @@ public sealed class McpServer
                         {
                             httpSessions[session] = DateTimeOffset.UtcNow;
                             agents[session] = "antigravity";
-                            Console.Error.WriteLine("nexus-android: Antigravity session " + session[..8] + " resumed: its client never initializes again after a 404");
+                            NativeJournal.Notice("Antigravity session " + session[..8] + " resumed: its client never initializes again after a 404");
                         }
                         if (!httpSessions.ContainsKey(session))
                         {

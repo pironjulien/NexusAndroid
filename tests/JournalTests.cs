@@ -32,29 +32,54 @@ public sealed class JournalTests
 
     private static JsonObject Tool(string name, JsonObject arguments) => new() { ["name"] = name, ["arguments"] = arguments };
 
-    /// <summary>Runs the tool calls as Claude on a fresh server under a journal folder of its own, then returns every
-    /// journal line, each checked against the v1 format, and checks that the typed text never reached the file.</summary>
-    private static List<JsonObject> Journal(string screen, bool phoneAbsent, params JsonObject[] calls)
+    /// <summary>Runs <paramref name="body"/> with the journal on, under a folder of this run: the common journal
+    /// (NEXUS_JOURNAL_HOME) and the profile engine.log lives in (USERPROFILE). The folder is set before the switch is
+    /// turned on and the switch turned off before the folder is put back, so no line can reach the real profile.</summary>
+    private static string WithJournal(Action<string> body)
     {
         var home = Path.Join(TestPaths.Root, "journal-" + Guid.NewGuid().ToString("N"));
-        var saved = (Switch: Environment.GetEnvironmentVariable("NEXUS_JOURNAL"), Home: Environment.GetEnvironmentVariable("NEXUS_JOURNAL_HOME"));
+        var saved = (Switch: Environment.GetEnvironmentVariable("NEXUS_JOURNAL"), Home: Environment.GetEnvironmentVariable("NEXUS_JOURNAL_HOME"), Profile: Environment.GetEnvironmentVariable("USERPROFILE"), Agent: NativeJournal.Agent.Value);
         try
         {
-            Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "1");
             Environment.SetEnvironmentVariable("NEXUS_JOURNAL_HOME", home);
-            var phone = new ConfiguredPhone(new JsonObject { ["xml"] = screen, ["shell"] = new JsonObject() });
-            AdbClient adb = phoneAbsent ? new AbsentAdb() : new ConfiguredAdb(phone);
-            var server = new McpServer(new NativeEngine(adb, phone, Path.Join(home, "engine"), () => new ConfiguredControl(phone)));
-            Call(server, 1, "initialize", new JsonObject { ["protocolVersion"] = "2025-11-25", ["clientInfo"] = new JsonObject { ["name"] = "claude-code", ["version"] = "1" } });
-            for (var i = 0; i < calls.Length; i++)
-                Call(server, i + 2, "tools/call", calls[i]);
+            Environment.SetEnvironmentVariable("USERPROFILE", Path.Join(home, "profile"));
+            Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "1");
+            body(home);
         }
         finally
         {
             Environment.SetEnvironmentVariable("NEXUS_JOURNAL", saved.Switch);
             Environment.SetEnvironmentVariable("NEXUS_JOURNAL_HOME", saved.Home);
+            Environment.SetEnvironmentVariable("USERPROFILE", saved.Profile);
+            NativeJournal.Agent.Value = saved.Agent;
         }
-        var folder = Path.Join(home, "android", "claude");
+        return home;
+    }
+
+    /// <summary>The tool calls on a fresh server initialized by <paramref name="client"/>; returns the journal folder and
+    /// each call's result.</summary>
+    private static (string Home, List<JsonObject> Results) Session(string screen, bool phoneAbsent, string client, JsonObject? shell, params JsonObject[] calls)
+    {
+        var results = new List<JsonObject>();
+        var home = WithJournal(home =>
+        {
+            var phone = new ConfiguredPhone(new JsonObject { ["xml"] = screen, ["shell"] = shell ?? new JsonObject() });
+            AdbClient adb = phoneAbsent ? new AbsentAdb() : new ConfiguredAdb(phone);
+            var server = new McpServer(new NativeEngine(adb, phone, Path.Join(home, "engine"), () => new ConfiguredControl(phone)));
+            Call(server, 1, "initialize", new JsonObject { ["protocolVersion"] = "2025-11-25", ["clientInfo"] = new JsonObject { ["name"] = client, ["version"] = "1" } });
+            for (var i = 0; i < calls.Length; i++)
+                results.Add(Call(server, i + 2, "tools/call", calls[i]));
+        });
+        return (home, results);
+    }
+
+    /// <summary>Runs the tool calls as Claude on a fresh server under a journal folder of its own, then returns every
+    /// journal line, each checked against the v1 format, and checks that the typed text never reached the file.</summary>
+    private static List<JsonObject> Journal(string screen, bool phoneAbsent, params JsonObject[] calls) => Rows(Session(screen, phoneAbsent, "claude-code", null, calls).Home, "claude");
+
+    private static List<JsonObject> Rows(string home, string agent)
+    {
+        var folder = Path.Join(home, "android", agent);
         var file = Path.Join(folder, DateTimeOffset.UtcNow.ToString("yyyy-MM", CultureInfo.InvariantCulture) + ".jsonl");
         Assert.True(File.Exists(file), "no journal line written under " + folder);
         var content = File.ReadAllText(file);
@@ -64,7 +89,7 @@ public sealed class JournalTests
         foreach (var row in rows)
         {
             Assert.Equal(1, row["v"]!.GetValue<int>());
-            Assert.Contains(row["agent"]!.GetValue<string>(), new[] { "claude", "codex", "antigravity" });
+            Assert.Equal(agent, row["agent"]!.GetValue<string>());
             Assert.Equal(Program.Version, row["outil"]!.GetValue<string>());
             Assert.Contains(row["issue"]!.GetValue<string>(), Outcomes);
             Assert.True(row["ms"]!.GetValue<int>() >= 0, "negative duration");
@@ -73,6 +98,8 @@ public sealed class JournalTests
             Assert.True(DateTimeOffset.TryParseExact(row["ts"]!.GetValue<string>(), "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _), "ts is not ISO 8601 UTC");
             if (row["erreur"]?.GetValue<string>() is { } error)
                 Assert.InRange(error.Length, 1, 80);
+            if (row["detail"]?.GetValue<string>() is { } detail)
+                Assert.InRange(detail.Length, 1, 80);
         }
         return rows;
     }
@@ -205,6 +232,126 @@ public sealed class JournalTests
         var tap = Line(rows, "tap");
         Assert.Equal("refus", tap["issue"]!.GetValue<string>());
         Assert.Equal("accord required", tap["erreur"]!.GetValue<string>());
-        Line(rows, "act");
+        // The act was stopped by the refusal: its own line says so, not "~" (not read back).
+        var act = Line(rows, "act");
+        Assert.Equal("refus", act["issue"]!.GetValue<string>());
+        Assert.Equal("accord required", act["erreur"]!.GetValue<string>());
+        // Nothing reached the phone: no technique on the refused step.
+        Assert.Null(tap["technique"]);
+    }
+
+    private static readonly string OkButton = Screen($"<node text='OK' content-desc='' resource-id='ok' package='{App}' class='android.widget.Button' bounds='[100,1500][500,1600]' enabled='true' clickable='true'/>");
+    private static readonly string FocusedField = Screen($"<node text='' content-desc='' resource-id='field' package='{App}' class='android.widget.EditText' bounds='[0,200][1080,400]' enabled='true' clickable='true' focusable='true' focused='true'/>");
+
+    [Fact]
+    public void AFailedStepAndItsActShareOneCallIdAndTheActIsAFailure()
+    {
+        // 01/12/2026 audit: every line had its own `appel`, so a ✗ step could not be tied to its act, and the act itself
+        // was journaled "~" (unverified) although a step had failed.
+        var rows = Journal(OkButton, false,
+            Tool("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject { ["do"] = "tap", ["target"] = "Missing" }) }),
+            Tool("look", new JsonObject()));
+        var tap = Line(rows, "tap");
+        var act = Line(rows, "act");
+        Assert.Equal("✗", tap["issue"]!.GetValue<string>());
+        Assert.Equal("✗", act["issue"]!.GetValue<string>());
+        Assert.Equal("invalid arguments", act["erreur"]!.GetValue<string>());
+        var id = tap["appel"]!.GetValue<string>();
+        Assert.Equal(id, act["appel"]!.GetValue<string>());
+        Assert.NotEqual(id, Line(rows, "look")["appel"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ACauseKeepsTheExceptionTypeAndTheMaskedStartOfItsMessage()
+    {
+        // The stable category alone ("error") said nothing about which failure it was. What follows a colon, a quote or a
+        // bracket may come from the screen or the agent: cut; a phone number before it: masked.
+        var home = WithJournal(_ =>
+        {
+            NativeJournal.Agent.Value = "claude";
+            NativeJournal.Write("tap", App, "✗", 3, new InvalidOperationException("Target is covered by another element: " + Typed));
+            NativeJournal.Write("draft", App, "✗", 3, new IOException("Contact 0612345678 unreachable \"" + Typed + "\""));
+            NativeJournal.Write("look", App, "✗", 3, new IOException("[" + Typed + "]"));
+        });
+        var rows = Rows(home, "claude");
+        Assert.Equal("InvalidOperationException", rows[0]["exception"]!.GetValue<string>());
+        Assert.Equal("Target is covered by another element", rows[0]["detail"]!.GetValue<string>());
+        Assert.Equal("IOException", rows[1]["exception"]!.GetValue<string>());
+        Assert.StartsWith("Contact [number masked]", rows[1]["detail"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(rows[2]["detail"]);
+        Assert.DoesNotContain("0612345678", File.ReadAllText(Directory.GetFiles(Path.Join(home, "android", "claude")).Single()), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnUnknownClientStillWritesItsLinesUnderUnknown()
+    {
+        // A client the journal did not recognize left no line at all.
+        var (home, _) = Session(Field, true, "some-other-ide", null, Tool("look", new JsonObject()));
+        var look = Line(Rows(home, "unknown"), "look");
+        Assert.Equal("✗", look["issue"]!.GetValue<string>());
+        Assert.Equal("no device", look["erreur"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void EachLineNamesTheWayTheGestureTook()
+    {
+        // `technique` was "native:adb" on every line, whatever reached the phone.
+        var tap = Line(Journal(OkButton, false, Tool("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject { ["do"] = "tap", ["target"] = "id:ok" }) })), "tap");
+        Assert.Equal("adb:input", tap["technique"]!.GetValue<string>());
+        var rows = Journal(FocusedField, false, Tool("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject { ["do"] = "type", ["target"] = "id:field", ["text"] = Typed }) }));
+        Assert.Equal("helper:paste", Line(rows, "type")["technique"]!.GetValue<string>());
+        Assert.Equal("helper:paste", Line(rows, "act")["technique"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void AnErrorTheEngineGoesOnAfterReachesTheEngineLog()
+    {
+        // The app functions listing failed silently (no hint, no trace anywhere): now a line of engine.log.
+        var shell = new JsonObject { ["list-app-functions"] = "{not json " + Typed };
+        var (home, results) = Session(OkButton, false, "claude-code", shell, Tool("look", new JsonObject()));
+        Assert.Null(results[0]["result"]?["isError"]);
+        var log = File.ReadAllText(Path.Join(home, "profile", ".nexus", "nexus-android", "engine.log"));
+        Assert.Contains("app functions not listed", log, StringComparison.Ordinal);
+        Assert.Matches(@"· Json\w*Exception", log);
+        Assert.DoesNotContain(Typed, log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheEngineLogIsBounded()
+    {
+        var home = WithJournal(_ =>
+        {
+            var limit = NativeJournal.EngineLogLimit;
+            NativeJournal.EngineLogLimit = 200;
+            try
+            {
+                for (var i = 0; i < 10; i++)
+                    NativeJournal.Engine("restart requested, stopping once idle");
+            }
+            finally { NativeJournal.EngineLogLimit = limit; }
+        });
+        var log = Path.Join(home, "profile", ".nexus", "nexus-android", "engine.log");
+        Assert.True(File.Exists(log + ".1"), "no rotation");
+        Assert.InRange(new FileInfo(log).Length, 1, 400);
+        Assert.InRange(new FileInfo(log + ".1").Length, 1, 400);
+    }
+
+    [Fact]
+    public void LogsToolReadsTheServerJournalWithoutAPhone()
+    {
+        // `logs` read the phone's logcat only: nothing read the server's own journal, so an AI could not find its
+        // failed calls. kind=tool answers with no phone at all, failures only, and never the typed text.
+        var (_, results) = Session(Field, true, "claude-code", null,
+            Tool("draft", new JsonObject { ["to"] = "", ["text"] = Typed }),
+            Tool("logs", new JsonObject { ["kind"] = "tool", ["failures"] = true, ["since"] = "1h" }));
+        var answer = results[1]["result"]!.AsObject();
+        Assert.Null(answer["isError"]);
+        var text = answer["content"]![0]!["text"]!.GetValue<string>();
+        Assert.Contains("claude", text, StringComparison.Ordinal);
+        Assert.Contains("draft ✗", text, StringComparison.Ordinal);
+        Assert.Contains("no device", text, StringComparison.Ordinal);
+        Assert.Contains("IOException", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(Typed, text, StringComparison.Ordinal);
+        Assert.Contains("Engine log", text, StringComparison.Ordinal);
     }
 }

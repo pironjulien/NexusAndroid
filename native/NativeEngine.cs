@@ -92,6 +92,7 @@ public sealed partial class NativeEngine
         if (!Mutating(args))
             return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
         NativeSafety.StopGuard();
+        NativeJournal.ViaDefault("adb:shell");
         try
         {
             return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
@@ -108,21 +109,32 @@ public sealed partial class NativeEngine
     public JsonObject Execute(string name, JsonObject args)
     {
         var began = System.Diagnostics.Stopwatch.StartNew();
+        // One id for the call and every step it runs, so a failed step is found with its act.
+        var call = new NativeJournal.Call();
+        var outer = NativeJournal.Current.Value;
+        NativeJournal.Current.Value = call;
         try
         {
             var result = Run(name, args);
-            NativeJournal.Write(name, lastScreen is null ? null : Foreground(lastScreen), result["structuredContent"]?["verified"]?.ToJsonString() == "false" ? "~" : "✓", began.Elapsed.TotalMilliseconds);
+            // An act stopped by a failed or refused step did not do what was asked: the call says so, with the step's
+            // cause, instead of "~" (not read back).
+            var outcome = call.StepError is not null ? "✗" : result["structuredContent"]?["verified"]?.ToJsonString() == "false" ? "~" : "✓";
+            NativeJournal.WriteCall(name, lastScreen is null ? null : Foreground(lastScreen), outcome, began.Elapsed.TotalMilliseconds, call.StepError);
             return result;
         }
         catch (Exception e)
         {
-            NativeJournal.Write(name, lastScreen is null ? null : Foreground(lastScreen), "✗", began.Elapsed.TotalMilliseconds, e);
+            NativeJournal.WriteCall(name, lastScreen is null ? null : Foreground(lastScreen), "✗", began.Elapsed.TotalMilliseconds, e);
             throw;
         }
+        finally { NativeJournal.Current.Value = outer; }
     }
     private JsonObject Run(string name, JsonObject args)
     {
         NativeSchemas.Validate(name == "phone_map" ? "map" : name, args);
+        // The server's own journal is on the PC: read without the phone, its lock or a device.
+        if (name == "logs" && Str(args, "kind") == "tool")
+            return ToolLogs(args);
         if (name == "capture" && Str(args, "action") == "record")
         {
             var start = args.DeepClone().AsObject();
@@ -456,7 +468,7 @@ public sealed partial class NativeEngine
                     }
                 }
             }
-            catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidOperationException or TimeoutException) {/* no hint rather than a failed look */}
+            catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidOperationException or TimeoutException) { NativeJournal.Engine("app functions not listed (no hint)", e); /* no hint rather than a failed look */ }
             functionApps = (serial, counts, DateTime.UtcNow.AddMinutes(10));
         }
         return functionApps.Counts.GetValueOrDefault(package);
@@ -716,6 +728,8 @@ public sealed partial class NativeEngine
                     var crashed = run.Sending ? CrashDuring(run.Package, began) : null;
                     run.Reports.Add("✗ " + action + ": " + ex.Message + (crashed is null ? "" : " · " + crashed + "; full trace: logs"));
                     NativeJournal.Write(action, lastScreen is null ? null : Foreground(lastScreen), "✗", began.Elapsed.TotalMilliseconds, ex);
+                    if (NativeJournal.Current.Value is { } call)
+                        call.StepError = ex;
                 }
                 run.AllVerified = false;
                 // A refusal by rule (accord or confirmation asked, user holding the phone, stop) says all there is to say.
@@ -801,6 +815,9 @@ public sealed partial class NativeEngine
     private bool ActStep(JsonObject step, string action, JsonObject template, ActRun run, System.Diagnostics.Stopwatch began)
     {
         run.Sending = false;
+        // Each step's line names the way that step used; a step stopped before sending names none.
+        if (NativeJournal.Current.Value is { } call)
+            call.Step = null;
         var screen = Observe(action);
         if (action == "wait")
         {
@@ -943,6 +960,9 @@ public sealed partial class NativeEngine
     {
         string X() => aim.X.ToString(CultureInfo.InvariantCulture);
         string Y() => aim.Y.ToString(CultureInfo.InvariantCulture);
+        // The journal's technique: the way this gesture reaches the phone (a scroll names its own, as it may fall back).
+        if (action is not ("scroll" or "zoom" or "type"))
+            NativeJournal.Via("adb:input");
         switch (action)
         {
             case "tap":
@@ -979,6 +999,7 @@ public sealed partial class NativeEngine
                     aim.Element = field;
                 }
                 Guard(screen, elements, step, aim.Element, "type");
+                NativeJournal.Via("helper:paste");
                 PasteText(Str(step, "text"));
                 break;
             case "clear":
@@ -1040,7 +1061,10 @@ public sealed partial class NativeEngine
             if (Tuning.SteadyScroll)
                 SteadySwipe(from.X, from.Y, to.X, to.Y);
             else
+            {
+                NativeJournal.Via("adb:input");
                 Shell("input", "swipe", from.X.ToString(CultureInfo.InvariantCulture), from.Y.ToString(CultureInfo.InvariantCulture), to.X.ToString(CultureInfo.InvariantCulture), to.Y.ToString(CultureInfo.InvariantCulture), "350");
+            }
         }
         // Verification compares with the screen before the first swipe, whatever the amount.
         return amount > 1 ? original : (screen, elements);
@@ -1055,6 +1079,7 @@ public sealed partial class NativeEngine
         var moves = Enumerable.Range(1, steps).Select(i => "input motionevent MOVE " + P(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps));
         var script = "input motionevent DOWN " + P(x1, y1) + "; " + string.Join("; ", moves) + "; sleep " + (Tuning.SteadyHoldMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + "; input motionevent UP " + P(x2, y2);
         string output;
+        NativeJournal.Via("adb:motionevent");
         try
         {
             output = Shell("sh", "-c", script);
@@ -1066,11 +1091,15 @@ public sealed partial class NativeEngine
             {
                 Shell("input", "motionevent", "UP", x2.ToString(CultureInfo.InvariantCulture), y2.ToString(CultureInfo.InvariantCulture));
             }
-            catch (Exception up) when (up is IOException or TimeoutException or InvalidOperationException) {/* reported with the original failure */}
+            // Reported with the original failure; a finger that may still be down is written to the engine log.
+            catch (Exception up) when (up is IOException or TimeoutException or InvalidOperationException) { NativeJournal.Engine("scroll: finger lift after a failed move not confirmed", up); }
             throw;
         }
         if (Regex.IsMatch(output, @"(?i)error|unknown|usage"))
+        {
+            NativeJournal.Via("adb:input");
             Shell("input", "swipe", x1.ToString(CultureInfo.InvariantCulture), y1.ToString(CultureInfo.InvariantCulture), x2.ToString(CultureInfo.InvariantCulture), y2.ToString(CultureInfo.InvariantCulture), "350");
+        }
     }
     private void Zoom(JsonObject step, Aim aim, NativeScreen screen, List<UiElement> elements)
     {
@@ -1090,6 +1119,7 @@ public sealed partial class NativeEngine
             }
         }
         using var channel = control();
+        NativeJournal.Via("scrcpy");
         channel.Zoom(aim.X, aim.Y, screen.Width, screen.Height, direction == "in", Num(step, "amount", 1));
     }
     private static bool Verified(JsonObject step, string action, Aim aim, NativeScreen screen, List<UiElement> elements, NativeScreen after, List<UiElement> afterElements)

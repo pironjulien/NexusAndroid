@@ -32,7 +32,8 @@ public sealed class NativeTypedResponseTests
         ["notifications"] = "7472120017b5bed8516daff87ee5270ba5bcd623eb270d3b8f3858e43f5cd2e4",
         ["files"] = "11da3c26434559089ef600b42f734dfe7142720c132f94a93632654133f05a25",
         ["capture"] = "d5ca727ef4f19e8173260df48f23abfbd019efaa77acf49e660600d3fec97d49",
-        ["logs"] = "890b296530cd5a22acaf498b62357010e751049982254a24fa13fa22de92b4c4",
+        // 1.0.2: kind "tool" (the server's own journal) and `failures` added on purpose.
+        ["logs"] = "211952ab667972d6ad069d6365fbcb500663c31b806e1da8fe50fba8f8ccfee1",
         ["clipboard"] = "d232922fdda1fd15488a091026ba2102f59322e5a52c302fff349c0c60526ed0",
         ["info"] = "7a16694b881e38e625d85ad883273fe588229bdef3f4d3400cc52bc747f37df3",
         ["settings"] = "6357b0d6d8edbc9e1c7ab2017a2bea8dc1363fa9debf545eb8e241e1c6787417",

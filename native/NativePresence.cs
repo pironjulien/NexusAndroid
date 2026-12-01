@@ -215,7 +215,7 @@ public sealed partial class NativeEngine
             using var lease = new PhoneLease(phoneLockPath);
             RestoreExpiredAwake();
         }
-        catch (Exception error) when (NativeSafety.Recoverable(error)) {/* Timer callback boundary: never crash the host. Timer is read on the next call; transport failure must not fabricate a restored state. */}
+        catch (Exception error) when (NativeSafety.Recoverable(error)) { NativeJournal.Engine("screen timeout not restored by the idle timer (retried on the next call)", error); /* Timer callback boundary: never crash the host. Timer is read on the next call; transport failure must not fabricate a restored state. */ }
         finally { Monitor.Exit(gate); }
     }
     // Caller holds both the in-process and shared phone leases. A restarted daemon
