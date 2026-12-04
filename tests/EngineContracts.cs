@@ -43,6 +43,13 @@ internal static class EngineContracts
 
             Assert(tools.Any(t => t["name"]?.ToString() == "map"), "map alias drift");
         });
+        Test("no tool forces itself into every AI context: all 18 stay deferred until needed", () =>
+        {
+            var forced = NativeSchemas.Tools().OfType<JsonObject>()
+                .Where(t => t["_meta"]?["anthropic/alwaysLoad"] is not null)
+                .Select(t => t["name"]!.ToString()).ToList();
+            Assert(forced.Count == 0, "alwaysLoad on " + string.Join(", ", forced));
+        });
         Test("phone is concise structured status and never dumps battery", () =>
         {
             var r = engine.Execute("phone", new());
