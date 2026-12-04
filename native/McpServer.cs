@@ -332,6 +332,13 @@ public sealed class McpServer
                 }
                 catch (OperationCanceledException) { break; }
                 catch (SocketException) when (cancellationToken.IsCancellationRequested) { break; }
+                catch (SocketException error)
+                {
+                    // A client that drops its connection while it is being accepted (10054) concerns that client only:
+                    // the server keeps listening instead of ending the process.
+                    NativeJournal.Engine("connection dropped while accepted", error);
+                    continue;
+                }
                 Interlocked.Increment(ref activeConnections);
                 _ = Task.Run(async () =>
                 {

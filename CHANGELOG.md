@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-04
+
+### Fixed
+- The HTTP daemon no longer ends when a client resets its connection while it is being accepted
+  (`SocketException` 10054, seen on 2026-12-03): the reset is written to `engine.log` and the daemon keeps listening.
+- A crash of the engine is written to `engine.log`, so `logs` with `kind="tool"` shows it; it used to reach only the
+  console of whatever started the engine.
+
 ## [1.0.3] - 2026-12-04
 
 ### Changed
@@ -1870,7 +1878,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.0...v1.0.1

@@ -18,6 +18,8 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         EngineLock.Hold();
+        // A crash reaches engine.log (read by logs kind="tool"), not only the console of whoever started the engine.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => NativeJournal.Engine("crashed", e.ExceptionObject as Exception);
         if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
         {
             PrintHelp();

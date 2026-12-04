@@ -216,6 +216,29 @@ public sealed class ExecutableTests
         finally { if (!process.HasExited) process.Kill(true); }
     }
 
+    /// <summary>Clients that reset their connection (10054) while it is accepted end that connection only: the daemon
+    /// keeps serving (on 03/12/2026 one such reset ended the 1.0.2 process).</summary>
+    [Fact]
+    public async Task DaemonSurvivesClientsThatResetTheirConnection()
+    {
+        var port = FreePort();
+        using var process = Start(s => s.Environment["NEXUS_MCP_TOKEN_FILE"] = TokenFile("reset-token"), "--http", port.ToString(CultureInfo.InvariantCulture));
+        try
+        {
+            Assert.Equal(HttpStatusCode.OK, await InitializeWith(port, "reset-token"));
+            for (var i = 0; i < 200; i++)
+            {
+                using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                socket.LingerState = new System.Net.Sockets.LingerOption(true, 0);  // close = RST, not FIN
+                await socket.ConnectAsync(IPAddress.Loopback, port, TestContext.Current.CancellationToken);
+                socket.Close();
+            }
+            Assert.False(process.HasExited, "daemon ended after connection resets");
+            Assert.Equal(HttpStatusCode.OK, await InitializeWith(port, "reset-token"));
+        }
+        finally { if (!process.HasExited) process.Kill(true); }
+    }
+
     [Fact]
     public void InitializeReportsTheEngineVersion()
     {
