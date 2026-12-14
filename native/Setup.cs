@@ -457,6 +457,25 @@ public static class Register
         return "declared";
     }
 
+    /// <summary>The daemon opens Antigravity's stale session id again (its client never initializes again after a 404)
+    /// only when the address says ?agent=antigravity: a local route written before that tag (31/10) gets it, so
+    /// Antigravity no longer sees "session not found" after each restart of the daemon. Another agent tag is kept.</summary>
+    internal static bool TagAntigravityRoute(JsonObject route)
+    {
+        var changed = false;
+        foreach (var key in RouteKeys)
+        {
+            if (!Uri.TryCreate(route[key]?.ToString(), UriKind.Absolute, out var url) || !url.IsLoopback)
+                continue;
+            var query = url.Query.TrimStart('?');
+            if (query.Split('&').Any(part => part.StartsWith("agent=", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            route[key] = new UriBuilder(url) { Query = query.Length == 0 ? "agent=antigravity" : query + "&agent=antigravity" }.Uri.ToString();
+            changed = true;
+        }
+        return changed;
+    }
+
     public static string? Antigravity()
     {
         var gemini = Path.Join(Home, ".gemini");
@@ -466,7 +485,8 @@ public static class Register
         var target = Path.Join(root, "plugins", Name);
         var mcpFile = Path.Join(target, "mcp_config.json");
         var current = File.Exists(mcpFile) ? ReadJson(mcpFile)["mcpServers"]?[Name] : null;
-        // A route to a local HTTP server (the shared daemon) is kept as it is; the plugin's guide is still refreshed.
+        // A route to a local HTTP server (the shared daemon) is kept, only tagged ?agent=antigravity if it is not yet
+        // (TagAntigravityRoute); the plugin's guide is still refreshed.
         // Antigravity reads the address under any of these keys; the local installer and NexusSystem write `url`.
         var shared = current is JsonObject route && RouteKeys.Any(key => Uri.TryCreate(route[key]?.ToString(), UriKind.Absolute, out var url) && url.IsLoopback);
         if (File.Exists(mcpFile) && !Ours(current) && !shared)
@@ -505,6 +525,16 @@ public static class Register
         {
             Write(mcpFile, new JsonObject { ["mcpServers"] = new JsonObject { [Name] = Entry() } }.ToJsonString(Indented) + "\n");
             changed = true;
+        }
+        if (shared)
+        {
+            var data = ReadJson(mcpFile);
+            if (data["mcpServers"]?[Name] is JsonObject kept && TagAntigravityRoute(kept))
+            {
+                Backup(mcpFile);
+                Write(mcpFile, data.ToJsonString(Indented) + "\n");
+                changed = true;
+            }
         }
         var global = Path.Join(root, "mcp_config.json");  // old global entry of ours: duplicated tools with the plugin
         if (File.Exists(global))

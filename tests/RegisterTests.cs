@@ -159,8 +159,10 @@ public sealed class RegisterTests : IDisposable
         Assert.Equal(Register.Kept, results["Codex"]);
         Assert.StartsWith("plugin", results["Antigravity"]);  // the shared daemon route is kept, the guide refreshed
         Assert.Equal(toml, ReadText(At(".codex", "config.toml")));
-        Assert.Equal(daemon, ReadText(Path.Join(plugin, "mcp_config.json")));
+        Assert.Equal(Tagged, ReadJson(Path.Join(plugin, "mcp_config.json"))["mcpServers"]!["nexus-android"]!["serverUrl"]!.ToString());
     }
+
+    private const string Tagged = "http://127.0.0.1:16180/mcp?agent=antigravity";
 
     [Fact]
     public void CodexPluginAndOldEntryReplaced()
@@ -237,8 +239,25 @@ public sealed class RegisterTests : IDisposable
         WriteText(Path.Join(target, "mcp_config.json"), route);
         WriteText(Path.Join(target, "plugin.json"), """{"name": "nexus-android", "version": "0.0.1"}""");
         Assert.Equal("plugin", Register.Antigravity());
-        Assert.Equal(route, ReadText(Path.Join(target, "mcp_config.json")));
+        var kept = ReadJson(Path.Join(target, "mcp_config.json"))["mcpServers"]!["nexus-android"]!;
+        Assert.Equal(Tagged, kept[key]!.ToString());
+        Assert.Equal("Bearer x", kept["headers"]!["Authorization"]!.ToString());
         Assert.DoesNotContain("0.0.1", ReadText(Path.Join(target, "plugin.json")));
+    }
+
+    /// <summary>A route already tagged, or tagged for another agent, is left byte for byte; a route with another query
+    /// gets the tag appended.</summary>
+    [Theory]
+    [InlineData("http://127.0.0.1:16180/mcp?agent=antigravity", "http://127.0.0.1:16180/mcp?agent=antigravity", false)]
+    [InlineData("http://127.0.0.1:16180/mcp?agent=claude", "http://127.0.0.1:16180/mcp?agent=claude", false)]
+    [InlineData("http://127.0.0.1:16180/mcp", "http://127.0.0.1:16180/mcp?agent=antigravity", true)]
+    [InlineData("http://127.0.0.1:16180/mcp?x=1", "http://127.0.0.1:16180/mcp?x=1&agent=antigravity", true)]
+    [InlineData("https://example.com/mcp", "https://example.com/mcp", false)]
+    public void AntigravityRouteTaggedOnce(string before, string after, bool changed)
+    {
+        var route = new JsonObject { ["url"] = before };
+        Assert.Equal(changed, Register.TagAntigravityRoute(route));
+        Assert.Equal(after, route["url"]!.ToString());
     }
 
     /// <summary>Files an earlier copy left in the plugin (Claude Code's .mcp.json, for example) are removed; the
@@ -252,7 +271,7 @@ public sealed class RegisterTests : IDisposable
         WriteText(Path.Join(target, "stale", "old.mcp.json"), "{}");
         Assert.Equal("plugin", Register.Antigravity());
         Assert.False(Directory.Exists(Path.Join(target, "stale")));
-        Assert.Equal(route, ReadText(Path.Join(target, "mcp_config.json")));
+        Assert.Equal(Tagged, ReadJson(Path.Join(target, "mcp_config.json"))["mcpServers"]!["nexus-android"]!["url"]!.ToString());
         Assert.True(File.Exists(Path.Join(target, "skills", "nexus-android", "SKILL.md")));
         Assert.Equal("plugin (already installed)", Register.Antigravity());
     }

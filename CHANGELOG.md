@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-14
+
+### Fixed
+- Antigravity no longer loses NexusAndroid with "session not found" after the shared daemon restarts. Its client never
+  opens a new session after a 404, and the daemon only reopens its old one when the address says `?agent=antigravity`;
+  a route written before that tag existed (31 October) never had it. Setup now adds the tag to that route, keeping
+  its token and any other setting.
+
 ## [1.0.5] - 2026-12-10
 
 ### Security
@@ -1884,7 +1892,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.6...HEAD
+[1.0.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.2...v1.0.3
