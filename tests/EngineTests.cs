@@ -476,6 +476,12 @@ public sealed class ExecutableTests
             }
             using (var unknown = await http.SendAsync(Modern("resources/list"), ct))
                 Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+            using (var ping = await http.SendAsync(Modern("ping"), ct))
+                Assert.Equal(HttpStatusCode.NotFound, ping.StatusCode);
+            var fromPage = Modern("server/discover");
+            fromPage.Headers.Add("Origin", "https://example.com");
+            using (var refused = await http.SendAsync(fromPage, ct))
+                Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
         }
         finally { if (!process.HasExited) process.Kill(true); }
     }

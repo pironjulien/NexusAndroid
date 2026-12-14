@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-14
+
+### Security
+- The MCP endpoint refuses a request carrying an `Origin` header (403), as the Streamable HTTP transport requires: it
+  comes from a web page (DNS rebinding), never from an AI client.
+
+### Fixed
+- A stateless (2026-07-28) `ping` answers 404 like any method the revision does not have; initialize-based clients
+  keep their `ping`.
+
 ## [1.0.7] - 2026-12-14
 
 ### Added
@@ -1902,7 +1912,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.7...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.8...HEAD
+[1.0.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.7...v1.0.8
 [1.0.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.4...v1.0.5

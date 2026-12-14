@@ -294,6 +294,7 @@ public sealed class McpServer
             204 => "No Content",
             400 => "Bad Request",
             401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
             503 => "Service Unavailable",
@@ -508,6 +509,13 @@ public sealed class McpServer
                     return;
                 }
 
+                // MCP Streamable HTTP: an Origin header means a web page (DNS rebinding); the AI clients send none.
+                if (path == "/mcp" && headers.ContainsKey("origin"))
+                {
+                    await WriteHttpResponseAsync(stream, 403, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Browser origins are not allowed"));
+                    return;
+                }
+
                 if (method == "GET" && path == "/mcp")
                 {
                     if (!CheckAuth(headers, expectedToken))
@@ -634,6 +642,12 @@ public sealed class McpServer
         if (agent is not null)
             agents[key] = agent;
         var method = request["method"]?.ToString();
+        // ping is not part of the 2026-07-28 revision: like any method it does not have, it answers 404.
+        if (method == "ping")
+        {
+            await WriteHttpResponseAsync(stream, 404, "application/json", Encoding.UTF8.GetBytes(StatelessMcp.Error(id, -32601, "Method not found: ping").ToJsonString()));
+            return;
+        }
         var response = HandleRequest(request);
         if (response is null)
         {
