@@ -26,6 +26,8 @@ public sealed class McpServer
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource> requests = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> cancelledRequests = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> agents = new();
+    /// <summary>The HTTP request being answered is a stateless one (MCP 2026-07-28).</summary>
+    private static readonly AsyncLocal<bool> Stateless = new();
 
     /// <summary>Server instructions of `initialize`: the flow and the guard rails for a client that has no agent guide
     /// (Claude Desktop extension, a hand-declared server). Under the 2048 characters some clients keep.</summary>
@@ -131,6 +133,8 @@ public sealed class McpServer
             };
         }
 
+        if (method == "server/discover")
+            return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["result"] = StatelessMcp.Discover(Instructions) };
         if (method == "notifications/initialized")
             return null;
         if (method == "ping")
@@ -295,7 +299,8 @@ public sealed class McpServer
             503 => "Service Unavailable",
             _ => "Status"
         };
-        var sessionHeader = NativeSafety.Session.Value is { Length: > 0 } session ? $"Mcp-Session-Id: {session}\r\n" : "";
+        // A stateless (2026-07-28) answer never names a session: its key only groups one agent's view on this side.
+        var sessionHeader = !Stateless.Value && NativeSafety.Session.Value is { Length: > 0 } session ? $"Mcp-Session-Id: {session}\r\n" : "";
         var header = $"HTTP/1.1 {status} {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\n{sessionHeader}Connection: close\r\n\r\n";
         var headerBytes = Encoding.ASCII.GetBytes(header);
         await stream.WriteAsync(headerBytes);
@@ -550,6 +555,11 @@ public sealed class McpServer
 
                 var bodyStr = Encoding.UTF8.GetString(bodyBytes, 0, offset);
                 var reqNode = JsonNode.Parse(bodyStr);
+                if (reqNode is JsonObject modernReq && StatelessMcp.RequestedVersion(modernReq) is { } requested)
+                {
+                    await AnswerStatelessAsync(stream, modernReq, requested, headers, rawTarget);
+                    return;
+                }
                 if (reqNode is JsonObject reqObj)
                 {
                     if (reqObj["method"]?.ToString() == "initialize")
@@ -599,6 +609,42 @@ public sealed class McpServer
             }
         }
     }
+    /// <summary>One stateless request (MCP 2026-07-28): version and headers checked, then answered without a session.
+    /// The agent (?agent= in the address, else the clientInfo of the request) keeps its own view of the phone ([N]
+    /// numbering) between its calls, as a session did.</summary>
+    private async Task AnswerStatelessAsync(Stream stream, JsonObject request, string requested, Dictionary<string, string> headers, string rawTarget)
+    {
+        Stateless.Value = true;
+        var id = request["id"];
+        if (requested != StatelessMcp.Version)
+        {
+            await WriteHttpResponseAsync(stream, 400, "application/json", Encoding.UTF8.GetBytes(StatelessMcp.Unsupported(id, requested).ToJsonString()));
+            return;
+        }
+        if (StatelessMcp.Mismatch(request, requested, headers) is { } why)
+        {
+            await WriteHttpResponseAsync(stream, 400, "application/json", Encoding.UTF8.GetBytes(StatelessMcp.Error(id, StatelessMcp.HeaderMismatch, why).ToJsonString()));
+            return;
+        }
+        var queryAgent = rawTarget.Split('?', 2).ElementAtOrDefault(1)?.Split('&')
+            .Select(part => part.Split('=', 2)).FirstOrDefault(kv => kv.Length == 2 && kv[0].Equals("agent", StringComparison.OrdinalIgnoreCase))?[1];
+        var agent = NativeJournal.Identify(queryAgent is null ? StatelessMcp.ClientName(request) : Uri.UnescapeDataString(queryAgent));
+        var key = "stateless-" + (agent ?? "client");
+        NativeSafety.Session.Value = key;
+        if (agent is not null)
+            agents[key] = agent;
+        var method = request["method"]?.ToString();
+        var response = HandleRequest(request);
+        if (response is null)
+        {
+            await WriteHttpResponseAsync(stream, 202, "application/json", []);
+            return;
+        }
+        var notFound = response["error"]?["code"]?.GetValue<int>() == -32601;
+        StatelessMcp.Complete(response, method);
+        await WriteHttpResponseAsync(stream, notFound ? 404 : 200, "application/json", Encoding.UTF8.GetBytes(response.ToJsonString()));
+    }
+
     private void CloseSession(string session)
     {
         foreach (var request in requests.Where(p => p.Key.StartsWith(session + ":", StringComparison.Ordinal)))

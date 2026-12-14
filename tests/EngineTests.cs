@@ -402,4 +402,81 @@ public sealed class ExecutableTests
         }
         finally { if (!process.HasExited) process.Kill(true); }
     }
+
+    /// <summary>MCP 2026-07-28 on the shared daemon: server/discover and tools without initialize or session, headers
+    /// checked against the body, unknown versions and methods refused as the revision says.</summary>
+    [Fact]
+    public async Task HttpDaemonServesStatelessClients()
+    {
+        using var allocation = new TcpListener(IPAddress.Loopback, 0);
+        allocation.Start();
+        var port = ((IPEndPoint)allocation.LocalEndpoint).Port;
+        allocation.Stop();
+        const string token = "synthetic-stateless-token";
+        using var process = Start(s => s.Environment["NEXUS_MCP_TOKEN_FILE"] = TokenFile(token), "--http", port.ToString(CultureInfo.InvariantCulture));
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}"), Timeout = TimeSpan.FromSeconds(5) };
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (true)
+            {
+                try
+                {
+                    await http.GetStringAsync("/health", ct);
+                    break;
+                }
+                catch (HttpRequestException) when (DateTime.UtcNow < deadline) { await Task.Delay(50, ct); }
+            }
+
+            HttpRequestMessage Modern(string method, string? name = null, string version = "2026-07-28", string? headerMethod = null, string? extraParams = null)
+            {
+                var meta = $$$"""{"io.modelcontextprotocol/protocolVersion":"{{{version}}}","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"claude-code","version":"1"}}""";
+                var body = $$$"""{"jsonrpc":"2.0","id":7,"method":"{{{method}}}","params":{"_meta":{{{meta}}}{{{extraParams}}}}}""";
+                var request = new HttpRequestMessage(HttpMethod.Post, "/mcp") { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.Add("MCP-Protocol-Version", version);
+                request.Headers.Add("Mcp-Method", headerMethod ?? method);
+                if (name is not null)
+                    request.Headers.Add("Mcp-Name", name);
+                return request;
+            }
+
+            using (var discovered = await http.SendAsync(Modern("server/discover"), ct))
+            {
+                Assert.Equal(HttpStatusCode.OK, discovered.StatusCode);
+                Assert.False(discovered.Headers.Contains("Mcp-Session-Id"));
+                var result = JsonNode.Parse(await discovered.Content.ReadAsStringAsync(ct))!["result"]!;
+                Assert.Equal("complete", result["resultType"]!.ToString());
+                Assert.Equal("2026-07-28", result["supportedVersions"]![0]!.ToString());
+                Assert.Equal("nexus-android", result["_meta"]!["io.modelcontextprotocol/serverInfo"]!["name"]!.ToString());
+                Assert.True(result["ttlMs"]!.GetValue<int>() > 0);
+            }
+            using (var listed = await http.SendAsync(Modern("tools/list"), ct))
+            {
+                Assert.False(listed.Headers.Contains("Mcp-Session-Id"));
+                var result = JsonNode.Parse(await listed.Content.ReadAsStringAsync(ct))!["result"]!;
+                Assert.Equal(Expected, result["tools"]!.AsArray().Select(t => t!["name"]!.ToString()).Order().ToArray());
+                Assert.Equal("complete", result["resultType"]!.ToString());
+                Assert.Equal("public", result["cacheScope"]!.ToString());
+            }
+            using (var mismatch = await http.SendAsync(Modern("tools/list", headerMethod: "tools/call"), ct))
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
+                Assert.Equal(-32020, JsonNode.Parse(await mismatch.Content.ReadAsStringAsync(ct))!["error"]!["code"]!.GetValue<int>());
+            }
+            using (var wrongName = await http.SendAsync(Modern("tools/call", name: "look", extraParams: ""","name":"apps","arguments":{}"""), ct))
+                Assert.Equal(-32020, JsonNode.Parse(await wrongName.Content.ReadAsStringAsync(ct))!["error"]!["code"]!.GetValue<int>());
+            using (var unsupported = await http.SendAsync(Modern("tools/list", version: "2099-01-01"), ct))
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, unsupported.StatusCode);
+                var error = JsonNode.Parse(await unsupported.Content.ReadAsStringAsync(ct))!["error"]!;
+                Assert.Equal(-32022, error["code"]!.GetValue<int>());
+                Assert.Contains("2026-07-28", error["data"]!["supported"]!.AsArray().Select(v => v!.ToString()));
+            }
+            using (var unknown = await http.SendAsync(Modern("resources/list"), ct))
+                Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        }
+        finally { if (!process.HasExited) process.Kill(true); }
+    }
 }

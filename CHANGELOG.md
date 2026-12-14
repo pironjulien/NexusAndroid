@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-14
+
+### Added
+- The shared daemon speaks MCP 2026-07-28, the stateless revision: `server/discover`, requests without `initialize` or
+  `Mcp-Session-Id`, the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers checked against the body (400,
+  `-32020`), `resultType` and the tool list's freshness on every answer, an unknown version refused with the
+  supported ones (400, `-32022`). Clients that speak it (Claude Code) no longer fall back to sessions, so a daemon
+  restart cannot leave them on a lost session. Each agent keeps its own view of the phone between calls.
+  Initialize-based clients (Antigravity, older versions) keep their sessions as before.
+
 ## [1.0.6] - 2026-12-14
 
 ### Fixed
@@ -1892,7 +1902,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.7...HEAD
+[1.0.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.5...v1.0.6
 [1.0.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.3...v1.0.4
