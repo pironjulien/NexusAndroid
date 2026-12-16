@@ -3,7 +3,7 @@
   "name": "io.github.pironjulien/nexus-android",
   "title": "NexusAndroid",
   "description": "Android computer use over plain ADB: screen, gestures, SMS, notifications, files. No root, no app.",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "websiteUrl": "https://julienpiron.fr/nexusandroid/",
   "icons": [
     {
@@ -24,8 +24,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/pironjulien/NexusAndroid/releases/download/v1.0.8/nexus-android.mcpb",
-      "version": "1.0.8",
+      "identifier": "https://github.com/pironjulien/NexusAndroid/releases/download/v1.0.9/nexus-android.mcpb",
+      "version": "1.0.9",
       "fileSha256": "set by the release workflow from the attested file",
       "transport": {
         "type": "stdio"

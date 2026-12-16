@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-16
+
+### Fixed
+- The AI apps' stdio entries (Claude Desktop, and the stdio fallback of Claude Code, Codex and Antigravity) name
+  `~\.nexus\nexus-android\NexusAndroid.exe`, the same path across versions: `setup` copies the installed engine there
+  (a running copy is set aside, never overwritten) and rewrites an entry of ours that named a version folder. An entry
+  left on `releases\<version>` failed once that folder was removed (Claude Desktop's moved configuration:
+  "nexus-android could not start").
+
 ## [1.0.8] - 2026-12-14
 
 ### Security
@@ -1912,7 +1921,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.8...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.9...HEAD
+[1.0.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.8...v1.0.9
 [1.0.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.7...v1.0.8
 [1.0.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.6...v1.0.7
 [1.0.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.5...v1.0.6

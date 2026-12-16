@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -12,7 +13,7 @@ public sealed class RegisterTests : IDisposable
 {
     private readonly string home;
     private readonly string executable;
-    private readonly (string Home, string Executable, string PluginSource) saved = (Register.Home, Register.Executable, Register.PluginSource);
+    private readonly (string Home, string Executable, string PluginSource, string? Launcher, Func<Action<string>, string> FindAdb) saved = (Register.Home, Register.Executable, Register.PluginSource, Register.Launcher, Setup.FindAdb);
     private readonly Dictionary<string, string?> environment = new(StringComparer.Ordinal);
 
     public RegisterTests()
@@ -34,7 +35,7 @@ public sealed class RegisterTests : IDisposable
 
     public void Dispose()
     {
-        (Register.Home, Register.Executable, Register.PluginSource) = saved;
+        (Register.Home, Register.Executable, Register.PluginSource, Register.Launcher, Setup.FindAdb) = saved;
         foreach (var (name, value) in environment)
             Environment.SetEnvironmentVariable(name, value);
     }
@@ -274,6 +275,87 @@ public sealed class RegisterTests : IDisposable
         Assert.Equal(Tagged, ReadJson(Path.Join(target, "mcp_config.json"))["mcpServers"]!["nexus-android"]!["url"]!.ToString());
         Assert.True(File.Exists(Path.Join(target, "skills", "nexus-android", "SKILL.md")));
         Assert.Equal("plugin (already installed)", Register.Antigravity());
+    }
+
+    // ------------------------------------------------------------------ stable launcher
+
+    /// <summary>A release installed by get.ps1: releases\&lt;version&gt;\NexusAndroid.exe, here a copy of ping.exe (a
+    /// program that runs from any folder), made distinct per version by bytes appended after its image.</summary>
+    private string Release(string version, string? running = null)
+    {
+        var exe = At(".nexus", "nexus-android", "releases", version, "NexusAndroid.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
+        var ping = Path.Join(Environment.SystemDirectory, "ping.exe");
+        File.WriteAllBytes(exe, [.. File.ReadAllBytes(ping), .. System.Text.Encoding.ASCII.GetBytes(running ?? version)]);
+        return exe;
+    }
+
+    /// <summary>16/12/2026: Claude Desktop kept an entry naming releases\1.0.7\NexusAndroid.exe after that folder was
+    /// removed ("nexus-android could not start"). Every stdio entry now names ~\.nexus\nexus-android\NexusAndroid.exe,
+    /// the same path across versions, and an entry of ours naming a version folder is rewritten to it.</summary>
+    [Fact]
+    public void EntriesNameTheStableLauncherWhichOutlivesTheVersionFolder()
+    {
+        var stable = At(".nexus", "nexus-android", "NexusAndroid.exe");
+        var gone = At(".nexus", "nexus-android", "releases", "1.0.7", "NexusAndroid.exe");
+        var data = At("AppData", "Local", "Claude-Data", "anthropicpbc.claude_x");
+        WriteText(Path.Join(data, "claude_desktop_config.json"), "{\"mcpServers\": {\"nexus-android\": " + new JsonObject { ["command"] = gone, ["args"] = new JsonArray("--mcp") }.ToJsonString() + "}}");
+        WriteText(At(".codex", "config.toml"), "[mcp_servers.nexus-android]\ncommand = " + JsonSerializer.Serialize(gone) + "\nargs = [\"--mcp\"]\n");
+
+        Register.Executable = Release("1.0.9");
+        Register.Launcher = Register.InstallLauncher();
+        Assert.Equal(stable, Register.Launcher);
+        Assert.Equal(File.ReadAllBytes(Register.Executable), File.ReadAllBytes(stable));
+        var results = Register.DeclareAll(new HashSet<string> { "claude-desktop", "codex" });
+        AssertResults(results, ("Claude Desktop", "declared"), ("Codex", "declared"));
+        Assert.Equal(stable, ReadJson(Path.Join(data, "claude_desktop_config.json"))["mcpServers"]!["nexus-android"]!["command"]!.ToString());
+        Assert.Equal(stable, Toml.Parse(ReadText(At(".codex", "config.toml")))["mcp_servers.nexus-android"]["command"]);
+
+        // The next version, while an AI session runs the launcher: the running copy is set aside, never overwritten.
+        using var session = Process.Start(new ProcessStartInfo(stable, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+        try
+        {
+            Thread.Sleep(300);
+            Assert.False(session.HasExited);
+            var previous = Register.Executable;
+            Register.Executable = Release("1.0.10");
+            Assert.Equal(stable, Register.InstallLauncher());
+            Assert.Equal(File.ReadAllBytes(Register.Executable), File.ReadAllBytes(stable));
+            Assert.Single(Directory.GetFiles(At(".nexus", "nexus-android"), "NexusAndroid.exe.old-*"));
+            Assert.False(session.HasExited);
+            // The older version folder goes (get.ps1, OldVersions): the declarations still name a file that exists.
+            Directory.Delete(Path.GetDirectoryName(previous)!, true);
+            Assert.Equal("already declared", Register.DeclareAll(new HashSet<string> { "claude-desktop" })["Claude Desktop"]);
+            Assert.True(File.Exists(ReadJson(Path.Join(data, "claude_desktop_config.json"))["mcpServers"]!["nexus-android"]!["command"]!.ToString()));
+        }
+        finally
+        {
+            session.Kill();
+            session.WaitForExit();
+        }
+        Register.InstallLauncher();  // same content: nothing copied, the launcher its session left is removed
+        Assert.Empty(Directory.GetFiles(At(".nexus", "nexus-android"), "NexusAndroid.exe.old-*"));
+        Assert.Empty(Directory.GetFiles(At(".nexus", "nexus-android"), "*.new"));
+    }
+
+    /// <summary>An executable outside the version folders (a portable copy, a development build) keeps its own path.</summary>
+    [Fact]
+    public void ExecutableOutsideTheVersionFoldersIsDeclaredAsIs()
+    {
+        Assert.Equal(executable, Register.InstallLauncher());
+        Assert.False(File.Exists(At(".nexus", "nexus-android", "NexusAndroid.exe")));
+    }
+
+    /// <summary>setup puts the launcher in place before anything else can stop it (adb missing here), so a later
+    /// declaration never names the version folder.</summary>
+    [Fact]
+    public void SetupPutsTheLauncherInPlaceFirst()
+    {
+        Register.Executable = Release("2.0.0");
+        Setup.FindAdb = _ => throw new IOException("adb not found (test)");
+        Assert.Equal(Setup.PhoneFailed, Setup.Run(["setup", "--no-wait", "--no-register"]));
+        Assert.Equal(At(".nexus", "nexus-android", "NexusAndroid.exe"), Register.Launcher);
+        Assert.Equal(Register.Launcher, Register.Entry()["command"]!.ToString());
     }
 
     [Fact]

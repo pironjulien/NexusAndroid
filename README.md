@@ -100,7 +100,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\get.ps1
 
 It downloads the latest release for this PC's architecture (`NexusAndroid-win-x64.zip` or
 `NexusAndroid-win-arm64.zip`), checks its SHA-256 against the release's `SHA256SUMS.txt` before extracting anything,
-installs it into `~\.nexus\nexus-android\releases\<version>`, then runs `NexusAndroid.exe setup`. Setup finds `adb`
+installs it into `~\.nexus\nexus-android\releases\<version>`, then runs `NexusAndroid.exe setup`. Setup copies it to
+`~\.nexus\nexus-android\NexusAndroid.exe` (the path the AI apps are given, the same across versions), finds `adb`
 or downloads Google's official [Platform Tools](https://developer.android.com/tools/releases/platform-tools),
 declares the server to the AI apps it finds (Claude Code, Claude Desktop, Codex, Antigravity; your own entries are
 kept, each edited file is backed up first), then walks you through connecting the phone (steps above). Run `get.ps1`
@@ -132,7 +133,7 @@ Codex `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.nexus-android]
-command = 'C:\Users\<you>\.nexus\nexus-android\releases\<version>\NexusAndroid.exe'
+command = 'C:\Users\<you>\.nexus\nexus-android\NexusAndroid.exe'
 args = ["--mcp"]
 ```
 
@@ -142,7 +143,7 @@ JSON clients (Antigravity, Claude Desktop, Cursor, VS Code):
 {
   "mcpServers": {
     "nexus-android": {
-      "command": "C:\\Users\\<you>\\.nexus\\nexus-android\\releases\\<version>\\NexusAndroid.exe",
+      "command": "C:\\Users\\<you>\\.nexus\\nexus-android\\NexusAndroid.exe",
       "args": ["--mcp"]
     }
   }

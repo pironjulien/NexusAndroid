@@ -174,7 +174,8 @@ public static class Tools
     }
 }
 
-/// <summary>Declares the server to the AI apps found on this PC: an stdio entry running this executable with --mcp.
+/// <summary>Declares the server to the AI apps found on this PC: an stdio entry running the stable launcher
+/// (~\.nexus\nexus-android\NexusAndroid.exe, a copy of this executable put in place by setup) with --mcp.
 /// Claude Code: nothing when a nexus-android plugin is enabled, else `claude mcp add --scope user` (or ~/.claude.json).
 /// Claude Desktop: claude_desktop_config.json (classic and Store installs). Codex: [mcp_servers.nexus-android] of
 /// config.toml, unless a nexus-android plugin is enabled. Antigravity: the ~/.gemini/config/plugins/nexus-android
@@ -193,7 +194,91 @@ public static class Register
     /// <summary>Antigravity plugin files (plugin.json, logo, skill), shipped next to the executable.</summary>
     public static string PluginSource { get; set; } = Path.Join(AppContext.BaseDirectory, "plugin");
 
-    public static JsonObject Entry() => new() { ["command"] = Executable, ["args"] = new JsonArray("--mcp") };
+    /// <summary>The stable launcher setup put in place (InstallLauncher), or null: declarations then name Executable.</summary>
+    public static string? Launcher { get; set; }
+
+    /// <summary>The command written for the AI apps: the stable launcher when setup put it in place, else this executable.</summary>
+    public static string Command => Launcher ?? Executable;
+
+    public static JsonObject Entry() => new() { ["command"] = Command, ["args"] = new JsonArray("--mcp") };
+
+    /// <summary>~\.nexus\nexus-android\NexusAndroid.exe: the path the AI apps' stdio entries name, the same across
+    /// versions. A declaration naming releases\&lt;version&gt; (get.ps1) or native\&lt;fingerprint&gt; (install.ps1)
+    /// broke once that folder was removed and an app kept the old entry (Claude Desktop's moved configuration,
+    /// 16/12/2026: "nexus-android could not start").</summary>
+    public static string StableLauncher => Path.Join(Home, ".nexus", "nexus-android", "NexusAndroid.exe");
+
+    /// <summary>Copies this executable to the stable launcher when it runs from a version folder of
+    /// ~\.nexus\nexus-android (releases\&lt;version&gt;, native\&lt;fingerprint&gt;), and returns the path to declare:
+    /// the launcher, or this executable when it lives elsewhere (a portable copy keeps its own path). A running copy
+    /// cannot be overwritten but can be renamed: the new one is staged beside it, then swapped in by ReplaceFile, the
+    /// running one set aside as NexusAndroid.exe.old-&lt;guid&gt; and removed by a later setup once its session has
+    /// ended. Sessions already started keep their engine.</summary>
+    public static string InstallLauncher()
+    {
+        var state = Path.GetFullPath(Path.Join(Home, ".nexus", "nexus-android"));
+        var source = Path.GetFullPath(Executable);
+        var stable = StableLauncher;
+        var relative = Path.GetRelativePath(state, source).Split(Path.DirectorySeparatorChar);
+        if (relative.Length != 3 || !(relative[0].Equals("releases", StringComparison.OrdinalIgnoreCase) || relative[0].Equals("native", StringComparison.OrdinalIgnoreCase)))
+            return source;
+        if (!File.Exists(stable) || !SameContent(stable, source))
+        {
+            var staged = $"{stable}.{Guid.NewGuid():N}.new";
+            try
+            {
+                File.Copy(source, staged);
+                PastScanner(() =>
+                {
+                    if (File.Exists(stable))
+                        File.Replace(staged, stable, Path.Join(state, $"NexusAndroid.exe.old-{Guid.NewGuid():N}"), true);
+                    else
+                        File.Move(staged, stable);
+                });
+            }
+            finally
+            {
+                if (File.Exists(staged))
+                    File.Delete(staged);
+            }
+        }
+        foreach (var aside in Directory.EnumerateFiles(state, "NexusAndroid.exe.old-*"))
+        {
+            try
+            {
+                File.Delete(aside);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* its session still runs: a later setup */ }
+        }
+        return stable;
+    }
+
+    private static bool SameContent(string a, string b)
+    {
+        if (new FileInfo(a).Length != new FileInfo(b).Length)
+            return false;
+        using var first = File.OpenRead(a);
+        using var second = File.OpenRead(b);
+        return SHA256.HashData(first).AsSpan().SequenceEqual(SHA256.HashData(second));
+    }
+
+    /// <summary>A file just written is opened for a moment by antivirus and indexing services: a sharing or lock
+    /// violation is waited out, at most 10 s; any other error, or a longer hold, fails.</summary>
+    private static void PastScanner(Action action)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                action();
+                return;
+            }
+            catch (IOException e) when (attempt < 40 && (e.HResult & 0xFFFF) is 32 or 33)
+            {
+                Thread.Sleep(250);
+            }
+        }
+    }
 
     /// <summary>~\.nexus\nexus-android\engine.txt: this install's executable, for the launcher of the Antigravity
     /// Marketplace plugin (scripts\start.cmd runs it with --bridge), which can only name its own folder and the user
@@ -317,7 +402,7 @@ public static class Register
             if (current is JsonObject c && JsonNode.DeepEquals(c["command"], value["command"]) && JsonNode.DeepEquals(c["args"], value["args"]))
                 return "already declared";
             Run(cli, ["mcp", "remove", Name, "--scope", "user"]);
-            var (code, output) = Run(cli, ["mcp", "add", Name, "--scope", "user", "--", Executable, "--mcp"]);
+            var (code, output) = Run(cli, ["mcp", "add", Name, "--scope", "user", "--", Command, "--mcp"]);
             return code == 0 ? "declared" : "failed: " + output.Trim()[..Math.Min(200, output.Trim().Length)];
         }
         if (File.Exists(config))
@@ -446,8 +531,8 @@ public static class Register
             return "kept (entry written in a form this installer does not edit)";
         if (found && !Ours(new JsonObject { ["command"] = command ?? "", ["args"] = new JsonArray(args.Select(a => (JsonNode?)a).ToArray()) }))
             return Kept;
-        var block = $"[mcp_servers.{Name}]\ncommand = {Toml(Executable)}\nargs = [{Toml("--mcp")}]\nstartup_timeout_sec = 60\n";
-        if (found && command == Executable && args.SequenceEqual(["--mcp"]))
+        var block = $"[mcp_servers.{Name}]\ncommand = {Toml(Command)}\nargs = [{Toml("--mcp")}]\nstartup_timeout_sec = 60\n";
+        if (found && command == Command && args.SequenceEqual(["--mcp"]))
             return "already declared";
         var kept = tables.Where(t => t.Name is null || !(TableKeys(t.Name) is ["mcp_servers", var s, ..] && s == Name)).Select(t => t.Text);
         var rest = string.Concat(kept).TrimEnd('\n');
@@ -646,6 +731,16 @@ public static class Setup
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Console.WriteLine($"Engine location not recorded ({e.Message}): the Antigravity Marketplace plugin will not find this install.");
+        }
+        // The stable launcher before any declaration: the AI apps get a path that survives the next update.
+        Register.Launcher = null;
+        try
+        {
+            Register.Launcher = Register.InstallLauncher();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"Stable launcher not updated ({e.Message}): the AI apps are given this version's own path.");
         }
         string adbPath;
         try
