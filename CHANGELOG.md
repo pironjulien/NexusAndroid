@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.14] - 2026-12-18
+
+### Fixed
+- The Claude Desktop entry 1.0.13 removes beside the enabled Claude Code plugin is only an exact entry of the installer
+  (the stable launcher or a former install under `~\.nexus\nexus-android`, arguments `--mcp`, nothing else): an entry the
+  user wrote or changed (other arguments, `env`, `disabled`, another path) is kept.
+
 ## [1.0.13] - 2026-12-18
 
 ### Fixed
@@ -1970,7 +1977,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.13...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.14...HEAD
+[1.0.14]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.12...v1.0.13
 [1.0.12]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.11...v1.0.12
 [1.0.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.10...v1.0.11

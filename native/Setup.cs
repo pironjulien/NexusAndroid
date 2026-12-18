@@ -313,6 +313,30 @@ public static class Register
         return command is "uvx" or "uvx.exe" && args.Any(x => Regex.IsMatch(x, @"\Anexus-android(==[\w.]+)?\z"));
     }
 
+    /// <summary>An entry exactly as setup writes it: only command and args, args ["--mcp"], command this setup's own
+    /// (Command), the stable launcher, or a former install of ~\.nexus\nexus-android (releases\&lt;version&gt;,
+    /// native\&lt;fingerprint&gt;). Removal only touches that one: an entry the user customized (env, other args,
+    /// disabled, a NexusAndroid.exe elsewhere) is kept.</summary>
+    public static bool OwnExactEntry(JsonNode? existing)
+    {
+        if (existing is not JsonObject entry || entry.Count != 2 || entry["command"] is not JsonValue c || !c.TryGetValue<string>(out var command)
+            || entry["args"] is not JsonArray { Count: 1 } args || args[0] is not JsonValue a || !a.TryGetValue<string>(out var arg) || arg != "--mcp"
+            || !Path.IsPathFullyQualified(command))
+            return false;
+        string full, state;
+        try
+        {
+            full = Path.GetFullPath(command);
+            state = Path.GetFullPath(Path.Join(Home, ".nexus", "nexus-android"));
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        if (full.Equals(Path.GetFullPath(Command), StringComparison.OrdinalIgnoreCase) || full.Equals(Path.GetFullPath(StableLauncher), StringComparison.OrdinalIgnoreCase))
+            return true;
+        var relative = Path.GetRelativePath(state, full).Split(Path.DirectorySeparatorChar);
+        return relative.Length == 3 && relative[0] is var folder && (folder.Equals("releases", StringComparison.OrdinalIgnoreCase) || folder.Equals("native", StringComparison.OrdinalIgnoreCase))
+            && relative[2].Equals("NexusAndroid.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static ISet<string> ParseApps(string text)
     {
         var names = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(n => n.ToLowerInvariant()).ToHashSet();
@@ -455,7 +479,7 @@ public static class Register
         var data = ReadJson(path);
         if (data["mcpServers"] is not JsonObject servers || servers[Name] is not { } current)
             return CodePlugin;
-        if (!Ours(current))
+        if (!OwnExactEntry(current))
             return Kept;
         Backup(path);
         servers.Remove(Name);

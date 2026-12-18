@@ -153,12 +153,49 @@ public sealed class RegisterTests : IDisposable
         // removed came back at the next update.
         WriteText(At(".claude", "settings.json"), """{"enabledPlugins": {"nexus-android@nexus-plugins": true}}""");
         var data = At("AppData", "Local", "Claude-Data", "anthropicpbc.claude_x");
-        WriteText(Path.Join(data, "claude_desktop_config.json"), """{"preferences": {"theme": "dark"}, "mcpServers": {"nexus-android": {"command": "C:\\x\\NexusAndroid.exe", "args": ["--mcp"]}}}""");
+        var former = new JsonObject { ["command"] = At(".nexus", "nexus-android", "releases", "1.0.0", "NexusAndroid.exe"), ["args"] = new JsonArray("--mcp") };
+        WriteText(Path.Join(data, "claude_desktop_config.json"), """{"preferences": {"theme": "dark"}, "mcpServers": {"nexus-android": """ + former.ToJsonString() + "}}");
         Assert.Equal(Register.CodePlugin + " (our own entry removed)", Register.DeclareAll()["Claude Desktop"]);
         var config = ReadJson(Path.Join(data, "claude_desktop_config.json"));
         Assert.False(((JsonObject)config["mcpServers"]!).ContainsKey("nexus-android"));
         AssertJson("""{"theme": "dark"}""", config["preferences"]);
         Assert.Equal(Register.CodePlugin, Register.DeclareAll()["Claude Desktop"]);
+        Assert.False(((JsonObject)ReadJson(Path.Join(data, "claude_desktop_config.json"))["mcpServers"]!).ContainsKey("nexus-android"));
+    }
+
+    public static TheoryData<string> CustomizedDesktopEntries() => new()
+    {
+        """{"command": "{stable}", "args": ["--mcp"], "env": {"ADB": "x"}}""",
+        """{"command": "{stable}", "args": ["--mcp", "--verbose"]}""",
+        """{"command": "{stable}", "args": ["--mcp"], "disabled": true}""",
+        """{"command": "C:\\Tools\\NexusAndroid.exe", "args": ["--mcp"]}""",
+        """{"command": "{state}\\NexusAndroid.exe", "args": []}""",
+    };
+
+    [Theory]
+    [MemberData(nameof(CustomizedDesktopEntries))]
+    public void ClaudeDesktopEntryTheUserCustomizedIsKeptWithThePlugin(string entry)
+    {
+        // Only the exact entry setup writes is removed when the Claude Code plugin provides the server: one the user
+        // changed (env, args, disabled, an exe elsewhere) stays as written.
+        WriteText(At(".claude", "settings.json"), """{"enabledPlugins": {"nexus-android@nexus-plugins": true}}""");
+        var state = At(".nexus", "nexus-android");
+        entry = entry.Replace("{stable}", JsonEncodedText.Encode(Register.StableLauncher).ToString()).Replace("{state}", JsonEncodedText.Encode(state).ToString());
+        var data = At("AppData", "Local", "Claude-Data", "anthropicpbc.claude_x");
+        var original = """{"mcpServers": {"nexus-android": """ + entry + "}}";
+        WriteText(Path.Join(data, "claude_desktop_config.json"), original);
+        Assert.Equal(Register.Kept, Register.DeclareAll()["Claude Desktop"]);
+        Assert.Equal(original, ReadText(Path.Join(data, "claude_desktop_config.json")));
+    }
+
+    [Fact]
+    public void ClaudeDesktopStableLauncherEntryRemovedWithThePlugin()
+    {
+        WriteText(At(".claude", "settings.json"), """{"enabledPlugins": {"nexus-android@nexus-plugins": true}}""");
+        var data = At("AppData", "Local", "Claude-Data", "anthropicpbc.claude_x");
+        var stable = new JsonObject { ["command"] = Register.StableLauncher, ["args"] = new JsonArray("--mcp") };
+        WriteText(Path.Join(data, "claude_desktop_config.json"), """{"mcpServers": {"nexus-android": """ + stable.ToJsonString() + "}}");
+        Assert.Equal(Register.CodePlugin + " (our own entry removed)", Register.DeclareAll()["Claude Desktop"]);
         Assert.False(((JsonObject)ReadJson(Path.Join(data, "claude_desktop_config.json"))["mcpServers"]!).ContainsKey("nexus-android"));
     }
 
