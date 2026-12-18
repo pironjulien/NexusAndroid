@@ -213,35 +213,69 @@ public sealed partial class NativeEngine
     {
         if (!Monitor.TryEnter(gate))
             return;
+        // The timer thread has no call deadline of its own: every adb step it runs is bounded here.
+        var previous = NativeSafety.Cancellation.Value;
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        NativeSafety.Cancellation.Value = bound.Token;
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
             if (SelectAwakeOwner())
                 RestoreExpiredAwake();
+            else
+                RetryAwakeLater();
         }
-        catch (Exception error) when (NativeSafety.Recoverable(error)) { NativeJournal.Engine("screen timeout not restored by the idle timer (retried on the next call)", error); /* Timer callback boundary: never crash the host. Timer is read on the next call; transport failure must not fabricate a restored state. */ }
+        catch (Exception error) when (NativeSafety.Recoverable(error))
+        {
+            NativeJournal.Engine("screen timeout not restored by the idle timer (retried later)", error); /* Timer callback boundary: never crash the host; transport failure must not fabricate a restored state. */
+            RetryAwakeLater();
+        }
         finally
         {
             adb.RequestedSerial = null;
+            NativeSafety.Cancellation.Value = previous;
             Monitor.Exit(gate);
         }
     }
+    // The phone holding the raised timeout is away (or busy recording another): tried again later, not only when a
+    // call happens to target it.
+    private void RetryAwakeLater() => awakeTimer?.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
+    /// <summary>A restore RestoreExpiredAwake would run now: active, expired (or this process's own at shutdown).</summary>
+    private static bool AwakeDue(JsonObject state, bool forceOwn) => state["active"]?.GetValue<bool>() == true
+        && (forceOwn ? state["pid"]?.GetValue<int>() == Environment.ProcessId
+            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 - (state[nameof(last)]?.GetValue<double>() ?? 0) >= AwakeIdle);
     /// <summary>Outside a call (idle timer, shutdown), selects the phone whose screen timeout was raised: it may not be
     /// the one the last call used (device argument). False when that phone is not connected, or when the selection
     /// would move under a running video (its foreground watch reads the selected phone): restored later.</summary>
-    private bool SelectAwakeOwner()
+    private bool SelectAwakeOwner(bool forceOwn = false)
     {
         var state = ReadAwakeState();
-        if (state["active"]?.GetValue<bool>() != true)
+        // Nothing to restore now: no selection, no connection (RestoreExpiredAwake re-arms the timer).
+        if (!AwakeDue(state, forceOwn))
             return true;
+        string registered;
+        try
+        {
+            registered = adb.RegisteredIdentity();
+        }
+        // Registration unreadable: no phone is switched to; AwakeMatches still checks the identity before restoring.
+        catch (IOException) { return true; }
         var phone = Str(state, "phone");
-        var other = phone.Length > 0 && phone != adb.RegisteredIdentity();
-        var serial = other ? adb.SerialOf(phone) : null;
-        if (other && serial is null)
-            return false;
-        if (!(other ? serial != adb.SelectedSerial : adb.SelectedExplicitly))
+        var other = phone.Length > 0 && phone != registered;
+        if (!(other ? adb.SelectedSerial is null || phone != adb.VerifiedSelectedHardwareIdentity : adb.SelectedExplicitly))
             return true;
         if (video is not null)
+            return false;
+        // Only a phone ADB already lists: never a Wi-Fi search from a timer holding the phone lock.
+        var phones = adb.Phones();
+        string? serial = null;
+        if (other)
+        {
+            serial = phones.Where(p => p.Identity == phone).OrderBy(p => !p.IsUsb).FirstOrDefault()?.Serial;
+            if (serial is null)
+                return false;
+        }
+        else if (!phones.Any(p => p.Registered))
             return false;
         adb.RequestedSerial = serial;
         return adb.EnsureDevice();

@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-18
+
+### Fixed
+- Second review of several phones. Stopping a video finds its phone again by its hardware identity: unplugged but
+  still on Wi-Fi, it was stopped at its old USB address, failed, and the recording blocked every other call.
+- The idle timer that restores the screen timeout acts only when a restore is due, switches only to a phone ADB
+  already lists (never a Wi-Fi search while holding the phone lock), bounds its adb steps to 30 s, and tries again
+  later while that phone is away. An unreadable registration no longer stops the restore at shutdown.
+- A phone that does not report its hardware identity is not targeted (asked to try again): it could have counted as
+  another phone at the next call, with its own screen state, input and video. A recording is never abandoned on such
+  a doubt. A call refused for an unknown `device` no longer journals the previous phone's foreground.
+
 ## [1.0.11] - 2026-12-18
 
 ### Fixed
@@ -1950,7 +1962,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.11...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.12...HEAD
+[1.0.12]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.11...v1.0.12
 [1.0.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.10...v1.0.11
 [1.0.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.9...v1.0.10
 [1.0.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.8...v1.0.9

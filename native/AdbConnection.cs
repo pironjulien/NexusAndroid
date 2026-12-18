@@ -572,8 +572,6 @@ public partial class AdbClient
     private static string PhoneKey(PhoneEntry phone) => phone.Identity.Length > 0 ? phone.Identity : phone.Serial;
     /// <summary>One entry per phone (the same phone over USB and Wi-Fi counts once), USB first.</summary>
     public static List<PhoneEntry> OnePerPhone(IEnumerable<PhoneEntry> phones) => phones.GroupBy(PhoneKey, StringComparer.Ordinal).Select(g => g.OrderBy(p => !p.IsUsb).First()).ToList();
-    /// <summary>Current ADB serial of a phone by its hardware identity, USB first; null when it is not connected.</summary>
-    public string? SerialOf(string identity) => Phones().Where(p => p.Identity == identity).OrderBy(p => !p.IsUsb).FirstOrDefault()?.Serial;
     // Case, spaces, punctuation and accents ignored: "Téléphone pro" is "telephonepro".
     private static string NameKey(string name) => NativeSafety.Normalize(name).Replace(" ", "", StringComparison.Ordinal);
     public static string Describe(IEnumerable<PhoneEntry> phones) => string.Join(" · ", OnePerPhone(phones).Select(p => $"{p.Name} ({(p.Registered ? "registered, " : "")}{(p.IsUsb ? "USB" : "Wi-Fi")}, serial {p.Serial})")) is { Length: > 0 } list ? list : "none";
@@ -603,6 +601,12 @@ public partial class AdbClient
         if (matches.Select(PhoneKey).Distinct(StringComparer.Ordinal).Count() > 1)
             throw new IOException($"Several phones match device \"{wanted}\"; nothing done. Name one by its serial: {Describe(matches)}");
         var chosen = matches.OrderBy(m => !m.IsUsb).First();
-        return chosen.Registered ? null : chosen;
+        if (chosen.Registered)
+            return null;
+        // Its screen state, last input, video and accords follow the phone by its identity: without it, the same phone
+        // could count as another one at the next call.
+        if (chosen.Identity.Length == 0)
+            throw new IOException($"{chosen.Name} ({chosen.Serial}) did not report its hardware identity; nothing done, try again");
+        return chosen;
     }
 }

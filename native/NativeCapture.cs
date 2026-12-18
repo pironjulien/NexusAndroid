@@ -69,9 +69,23 @@ public sealed partial class NativeEngine
     {
         try
         {
-            return adb.Phones().Any(p => videoKey.Length == 0 ? p.Registered : PhoneKey(p) == videoKey);
+            // A phone whose identity could not be read this time may be the recorded one: kept, never abandoned on a doubt.
+            return adb.Phones().Any(p => p.Identity.Length == 0 || (videoKey.Length == 0 ? p.Registered : PhoneKey(p) == videoKey));
         }
         catch (Exception e) when (NativeSafety.Recoverable(e)) { return true; /* unknown: the recording is kept, the call refused */ }
+    }
+    /// <summary>The recorded phone at its current address (null: the registered phone, by its usual route). Gone: the
+    /// recording is abandoned and the stop says so.</summary>
+    private AdbClient.PhoneEntry? VideoPhoneNow()
+    {
+        if (videoKey.Length == 0)
+            return null;
+        if (AdbClient.OnePerPhone(adb.Phones()).FirstOrDefault(p => PhoneKey(p) == videoKey) is { } now)
+            return now with { Name = videoPhone?.Name ?? now.Name };
+        if (VideoPhoneConnected())
+            throw new IOException(videoName + " did not answer with its identity; recording kept, try capture action=stop again");
+        AbandonVideo();
+        throw new IOException(videoName + " is no longer connected: the recording is abandoned, nothing saved");
     }
     /// <summary>The phone of a running video left ADB: nothing can stop, check or collect it there any more. The local
     /// end is ended and forgotten, so that phone's absence never blocks the other phones.</summary>

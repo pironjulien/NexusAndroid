@@ -36,6 +36,7 @@ public sealed partial class NativeEngine
     private static string PhoneKey(AdbClient.PhoneEntry? target) => target is null ? "" : target.Identity.Length > 0 ? target.Identity : target.Serial;
     // Foreground of the call's phone when the call ended, for the journal line Execute writes outside the gate.
     private static readonly AsyncLocal<string?> CallForeground = new();
+    private bool resolvedThisCall;
     private SessionState Current
     {
         get
@@ -172,9 +173,11 @@ public sealed partial class NativeEngine
         {
             using var lease = new PhoneLease(phoneLockPath);
             var stopping = name == "capture" && Str(args, "action") == "stop" && video is not null;
-            // Stopping a video always goes to the phone it records, whatever device says.
-            var target = stopping ? videoPhone : adb.ResolveDevice(args["device"]?.GetValue<string>());
+            // Stopping a video always goes to the phone it records, whatever device says, found again by its identity:
+            // its USB or Wi-Fi address may have changed since the start.
+            var target = stopping ? VideoPhoneNow() : adb.ResolveDevice(args["device"]?.GetValue<string>());
             var key = PhoneKey(target);
+            resolvedThisCall = true;
             // The video's foreground watch reads the selected phone: switching phones mid-recording would watch the
             // wrong one. A recording whose phone left is abandoned, so that phone's absence never blocks the others.
             if (video is not null && key != videoKey)
@@ -231,7 +234,9 @@ public sealed partial class NativeEngine
                 }
             }
             verifiedHardwareForOperation = "";
-            CallForeground.Value = lastScreen is null ? null : Foreground(lastScreen);
+            // A call refused before its phone was known (unknown device) names no foreground, not the previous phone's.
+            CallForeground.Value = resolvedThisCall && lastScreen is not null ? Foreground(lastScreen) : null;
+            resolvedThisCall = false;
             adb.RequestedSerial = null;
             NativeSafety.Device.Value = null;
             Monitor.Exit(gate);
@@ -274,7 +279,7 @@ public sealed partial class NativeEngine
                 try
                 {
                     using var lease = new PhoneLease(phoneLockPath);
-                    if (SelectAwakeOwner())
+                    if (SelectAwakeOwner(forceOwn: true))
                         RestoreExpiredAwake(forceOwn: true);
                 }
                 finally

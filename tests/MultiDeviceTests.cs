@@ -275,6 +275,60 @@ public sealed class MultiDeviceTests
         finally { NativeSafety.Session.Value = previous; }
     }
 
+    [Fact]
+    public void StoppingAVideoFindsItsPhoneAtItsNewAddress()
+    {
+        var recorder = new RunningRecorder();
+        var (adb, engine, _) = VideoEngine(() => recorder);
+        var previous = NativeSafety.Session.Value;
+        NativeSafety.Session.Value = "video-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            engine.Execute("capture", new JsonObject { ["action"] = "start", ["seconds"] = 30, ["dest"] = Path.Join(TestPaths.Transfers, "multi-video"), ["confirm"] = true, ["device"] = "Redmi A5" });
+            // Unplugged, still on Wi-Fi: same phone, new serial.
+            adb.Devices = [adb.Devices[0], new("192.0.2.9:40000", "device", "Other Phone", false)];
+            engine.Execute("capture", new JsonObject { ["action"] = "stop" });
+            Assert.True(recorder.Stopped);
+            Assert.Contains(adb.Sent, s => s.Serial == "192.0.2.9:40000" && s.Command.StartsWith("pull ", StringComparison.Ordinal));
+            engine.Execute("look", new JsonObject());
+            Assert.Equal("fixture-device", adb.SelectedSerial);
+        }
+        finally { NativeSafety.Session.Value = previous; }
+    }
+
+    [Fact]
+    public void TheIdleTimerNeverSearchesForAnAbsentPhone()
+    {
+        var (adb, engine, state) = VideoEngine(() => new RunningRecorder());
+        engine.Execute("look", new JsonObject { ["device"] = "Redmi A5" });
+        File.WriteAllText(Path.Join(state, "awake.json"), "{\"active\":true,\"original\":30000,\"last\":0,\"poked\":0,\"pid\":1,\"serial\":\"fixture-device\",\"phone\":\"fixture-hardware\"}");
+        adb.Devices.RemoveAll(d => d.Serial == "fixture-device");
+        adb.Sent.Clear();
+        engine.RestoreAwake();
+        Assert.DoesNotContain(adb.Sent, s => s.Command.StartsWith("connect ", StringComparison.Ordinal) || s.Command == "mdns services");
+        Assert.Equal("other-device", adb.SelectedSerial);
+    }
+
+    [Fact]
+    public void AnUnreadableRegistrationNeverBreaksShutdown()
+    {
+        var (adb, engine, state) = VideoEngine(() => new RunningRecorder());
+        engine.Execute("look", new JsonObject { ["device"] = "Redmi A5" });
+        File.WriteAllText(Path.Join(state, "awake.json"), $"{{\"active\":true,\"original\":30000,\"last\":0,\"poked\":0,\"pid\":{Environment.ProcessId},\"serial\":\"fixture-device\",\"phone\":\"fixture-hardware\"}}");
+        File.WriteAllText(adb.ConnectionStatePath, "{broken");
+        engine.Shutdown();
+        engine.RestoreAwake();
+    }
+
+    [Fact]
+    public void APhoneThatDoesNotSayWhoItIsIsNotTargeted()
+    {
+        var adb = TwoPhones();
+        adb.Ids.Remove("OTHER-USB");
+        var error = Assert.Throws<IOException>(() => adb.ResolveDevice("Redmi A5"));
+        Assert.Contains("did not report its hardware identity", error.Message);
+    }
+
     private sealed class RunningRecorder : IVideoRecorder
     {
         public bool Killed, Stopped;
