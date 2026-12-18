@@ -213,10 +213,21 @@ public sealed partial class NativeEngine
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
+            // The phone kept awake may not be the one the last call used (device argument): restore it on that phone.
+            var state = ReadAwakeState();
+            var other = Str(state, "phone") is { Length: > 0 } phone && phone != adb.RegisteredIdentity();
+            if (other && Str(state, "serial") is { Length: > 0 } owner && owner != adb.SelectedSerial)
+                adb.RequestedSerial = owner;
+            if ((adb.RequestedSerial is not null || !other && adb.SelectedExplicitly) && !adb.EnsureDevice())
+                return;
             RestoreExpiredAwake();
         }
         catch (Exception error) when (NativeSafety.Recoverable(error)) { NativeJournal.Engine("screen timeout not restored by the idle timer (retried on the next call)", error); /* Timer callback boundary: never crash the host. Timer is read on the next call; transport failure must not fabricate a restored state. */ }
-        finally { Monitor.Exit(gate); }
+        finally
+        {
+            adb.RequestedSerial = null;
+            Monitor.Exit(gate);
+        }
     }
     // Caller holds both the in-process and shared phone leases. A restarted daemon
     // must complete an expired keep-awake period rather than leaving it indefinitely.

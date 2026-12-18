@@ -57,6 +57,21 @@
           ],
           "title": "Marks",
           "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "lookArguments",
@@ -301,6 +316,21 @@
           ],
           "default": null,
           "title": "Params"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "actArguments",
@@ -409,6 +439,21 @@
           ],
           "title": "Then",
           "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "launchArguments",
@@ -472,6 +517,21 @@
           ],
           "default": null,
           "title": "Before"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "messagesArguments",
@@ -506,6 +566,21 @@
           ],
           "title": "App",
           "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "required": [
@@ -537,6 +612,21 @@
           "default": 40,
           "title": "Limit",
           "type": "integer"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "notificationsArguments",
@@ -593,6 +683,21 @@
           "default": false,
           "title": "Confirm",
           "type": "boolean"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "filesArguments",
@@ -667,6 +772,21 @@
           "default": false,
           "title": "Unmasked",
           "type": "boolean"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "captureArguments",
@@ -741,6 +861,21 @@
           ],
           "default": null,
           "title": "Query"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "logsArguments",
@@ -779,6 +914,21 @@
           ],
           "default": null,
           "title": "Text"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "clipboardArguments",
@@ -828,6 +978,21 @@
           "default": 7,
           "title": "Days",
           "type": "integer"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "required": [
@@ -1059,6 +1224,21 @@
           ],
           "default": null,
           "title": "Value"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "required": [
@@ -1172,6 +1352,21 @@
           ],
           "default": null,
           "title": "Accord"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "functionsArguments",
@@ -1222,6 +1417,21 @@
           ],
           "default": null,
           "title": "Query"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "webArguments",
@@ -1280,6 +1490,21 @@
           "default": false,
           "title": "Confirm",
           "type": "boolean"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "required": [
@@ -1382,6 +1607,21 @@
           "default": 8,
           "title": "Limit",
           "type": "integer"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "phone_mapArguments",
@@ -1399,7 +1639,23 @@
     "name": "phone",
     "description": "Link status: phone reached (USB or Wi-Fi), model, screen, foreground app.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
+        }
+      },
       "title": "phoneArguments",
       "type": "object"
     },
@@ -1502,6 +1758,21 @@
           "default": false,
           "title": "Clean",
           "type": "boolean"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Phone to use when several are connected: a name it shows (\"Redmi A5\") or its ADB serial; checkup lists them. Omitted: the registered phone.",
+          "title": "Device"
         }
       },
       "title": "checkupArguments",

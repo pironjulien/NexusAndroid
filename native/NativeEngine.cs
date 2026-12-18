@@ -30,11 +30,16 @@ public sealed partial class NativeEngine
     }
 
     private readonly Dictionary<string, SessionState> sessions = [];
+    // Serial of the other phone the last call targeted, "" for the registered phone (set under the gate).
+    private string stateDevice = "";
+    // Phone a running video records (its RequestedSerial): no call targets another until it is stopped.
+    private string? videoDevice;
     private SessionState Current
     {
         get
         {
-            var key = NativeSafety.Session.Value ?? "stdio";
+            // One screen state per phone: the "[N]" of a look on one phone never targets another.
+            var key = (NativeSafety.Session.Value ?? "stdio") + "\0" + stateDevice;
             if (!sessions.TryGetValue(key, out var state))
             {
                 sessions[key] = state = new();
@@ -145,7 +150,7 @@ public sealed partial class NativeEngine
             try
             {
                 recording.WaitForExitAsync(NativeSafety.Cancellation.Value).GetAwaiter().GetResult();
-                return Run("capture", new JsonObject { ["action"] = "stop" });
+                return Run("capture", new JsonObject { ["action"] = "stop", ["device"] = args["device"]?.DeepClone() });
             }
             catch (OperationCanceledException)
             {
@@ -163,6 +168,13 @@ public sealed partial class NativeEngine
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
+            var target = adb.ResolveDevice(Str(args, "device"));
+            // The video's foreground watch reads the selected phone: switching phones mid-recording would watch the wrong one.
+            if (video is not null && target?.Serial != videoDevice)
+                throw new InvalidOperationException("A video is recording on " + (videoDevice ?? "the registered phone") + "; stop it there first (capture action=stop" + (videoDevice is null ? "" : ", device=\"" + videoDevice + "\"") + "). Nothing done");
+            adb.RequestedSerial = target?.Serial;
+            NativeSafety.Device.Value = target is null ? null : $"{target.Name} ({target.Serial})";
+            stateDevice = target?.Serial ?? "";
             if (name is not ("checkup" or "phone") && !adb.EnsureDevice())
                 throw new IOException("No authorized Android device connected; use checkup for connection details");
             verifiedHardwareForOperation = adb.VerifiedSelectedHardwareIdentity ?? "";
@@ -207,6 +219,8 @@ public sealed partial class NativeEngine
                 }
             }
             verifiedHardwareForOperation = "";
+            adb.RequestedSerial = null;
+            NativeSafety.Device.Value = null;
             Monitor.Exit(gate);
         }
     }
@@ -226,7 +240,8 @@ public sealed partial class NativeEngine
     {
         DiscardVideo(session);
         lock (gate)
-            sessions.Remove(session);
+            foreach (var key in sessions.Keys.Where(k => k.StartsWith(session + "\0", StringComparison.Ordinal)).ToList())
+                sessions.Remove(key);
         NativeSafety.ForgetSession(session);
     }
     public void Shutdown()

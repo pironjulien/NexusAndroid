@@ -25,6 +25,9 @@ public static partial class NativeSafety
     public sealed class LinkLost(string message, Exception inner) : IOException(message, inner);
     public static readonly AsyncLocal<string?> Session = new();
     public static readonly AsyncLocal<CancellationToken> Cancellation = new();
+    /// <summary>The other phone the current call targets (device argument), as "name (serial)"; null for the registered
+    /// phone. Part of every confirmed action, so an accord given for one phone never acts on another.</summary>
+    public static readonly AsyncLocal<string?> Device = new();
     private static readonly ConcurrentDictionary<string, (string Session, string Action, DateTimeOffset Until)> Accords = new();
     private static readonly byte[] SealKey = RandomNumberGenerator.GetBytes(32);
     public static void ForgetSession(string session) { foreach (var item in Accords.Where(p => p.Value.Session == session)) Accords.TryRemove(item.Key, out _); }
@@ -61,6 +64,8 @@ public static partial class NativeSafety
     public static bool ContextRisk(string label, string context) => Policy["confirmation"]?["contextes"]?.AsArray().OfType<JsonObject>().Any(c => Regex.IsMatch(Normalize(context), @"\b(?:" + c["titre"] + @")\b") && Regex.IsMatch(Normalize(label), @"\b(?:" + c["verbes"] + @")\b")) == true;
     public static void Require(JsonObject args, string exactAction, bool outward = false)
     {
+        if (Device.Value is { Length: > 0 } device)
+            exactAction = "on phone " + device + ": " + exactAction;
         if (!outward && args["confirm"]?.GetValue<bool>() != true)
             throw new GuardRefusal($"Confirmation required for this exact action: {Mask(exactAction)}. Set confirm=true only on the user's explicit order.");
         if (!outward)

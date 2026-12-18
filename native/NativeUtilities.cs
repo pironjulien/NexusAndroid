@@ -12,7 +12,7 @@ public sealed partial class NativeEngine
     private const string StatusScript = "getprop ro.serialno; echo " + StatusMark + "; getprop ro.product.model; echo " + StatusMark + "; getprop ro.build.version.release; echo " + StatusMark + "; cat /proc/sys/kernel/random/boot_id; echo " + StatusMark + "; dumpsys device_state | grep mCommittedState=; echo " + StatusMark + "; dumpsys trust | grep -F '(current):'; true; echo " + StatusMark + "; dumpsys power | grep mWakefulness=; { dumpsys window displays; dumpsys window policy; } | grep -E 'mCurrentFocus=|mFocusedApp=|isKeyguardShowing=|mShowingLockscreen=|KeyguardShowing=|mIsShowing=|isStatusBarKeyguard='; true";
     private JsonObject Phone()
     {
-        if (adb.SelectedSerial is null && adb.PickDevice()?.State != "device")
+        if (adb.NeedsSelection && adb.PickDevice()?.State != "device")
             throw new IOException("No Android device connected");
         var serial = adb.SelectedSerial ?? throw new IOException("Android transport unavailable");
         string reading;
@@ -119,7 +119,15 @@ public sealed partial class NativeEngine
             lines.Add("App-cache trim requested; storage read back:\n" + Shell("df", "-k", "/data"));
         }
         lines.Add("System/app updates are checked in Settings, Play Store or Galaxy Store.");
-        return Text(string.Join('\n', lines), new JsonObject { ["connected"] = true, ["devices"] = EngineJson.Devices(devices) });
+        var report = new JsonObject { ["connected"] = true, ["devices"] = EngineJson.Devices(devices) };
+        // Several phones: each by the name the device argument takes, so an agent can pick one.
+        if (devices.Count(d => d.State == "device") > 1)
+        {
+            var phones = adb.Phones();
+            lines.Insert(1, "Phones connected (device=\"name or serial\"): " + AdbClient.Describe(phones));
+            report["phones"] = new JsonArray(phones.Select(p => (JsonNode)new JsonObject { ["name"] = p.Name, ["serial"] = p.Serial, ["registered"] = p.Registered, ["transport"] = p.IsUsb ? "usb" : "wifi" }).ToArray());
+        }
+        return Text(string.Join('\n', lines), report);
     }
     private string HostAdbVersion()
     {

@@ -489,6 +489,11 @@ the server does not search the Wi-Fi again for 2 minutes (a cable plugged in is 
 priority when it is plugged in. `NEXUS_ANDROID_SERIAL` forces a specific device, by serial number or `ip:port`
 address.
 
+**Several phones at once**: every tool takes a `device` argument, the name a connected phone shows (its device name
+in Settings, else its model) or its ADB serial; `checkup` lists the phones connected. Without it, the call goes to the
+registered phone. The other phone is used for that call only and never replaces the registered one; a name matching
+several phones, or none, is refused with the list, never guessed.
+
 **No shared Wi-Fi network** (office PC on Ethernet only, with a Wi-Fi card): turn on the phone's hotspot and connect
 the PC to it, then, with the cable plugged in once, run `adb tcpip 5555`. The server records the phone's hotspot
 address and finds it there after the cable is removed. TCP mode lasts until the phone restarts (or `adb usb`). Raise

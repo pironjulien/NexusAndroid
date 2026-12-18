@@ -142,6 +142,7 @@ public sealed partial class NativeEngine
         videoTarget = FreePath(NativeSafety.PcPath(Path.Join(dest, filename), Bool(args, "confirm")));
         videoRemote = "/data/local/tmp/nexus-record-" + Guid.NewGuid().ToString("N") + ".mp4";
         videoOwner = NativeSafety.Session.Value ?? "stdio";
+        videoDevice = adb.RequestedSerial;
         if (adb.Shell("pidof screenrecord || true").Trim().Length > 0)
             throw new InvalidOperationException("Another screenrecord is active; nothing started");
         screen = Read();

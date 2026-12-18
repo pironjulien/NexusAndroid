@@ -507,7 +507,7 @@ internal static class ConnectionContracts
 sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.exe", statePath ?? Path.Join(TestPaths.Root, "connection-tests", "unused-fixture-state.json"))
 {
     public List<DeviceInfo> Devices = [];
-    public readonly Dictionary<string, string> Ids = [], ShellOutputs = [];
+    public readonly Dictionary<string, string> Ids = [], ShellOutputs = [], Names = [];
     public readonly List<string> Commands = [], Scans = [];
     public readonly List<string?> SelectionDuringHost = [];
     public readonly HashSet<string> Answers = [], ThrowConnect = [], Already = [];
@@ -594,6 +594,8 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
 
                 return (Ids.GetValueOrDefault(serial, "") + "@@NEXUS-DEVICE@@" + ShellOutputs.GetValueOrDefault("cat /proc/sys/kernel/random/boot_id", "00000000-0000-0000-0000-000000000001"), "");
             }
+            if (command.Contains("@@NEXUS-NAME@@"))
+                return (Ids.GetValueOrDefault(serial, "") + "\n@@NEXUS-NAME@@\n" + Names.GetValueOrDefault(serial, "null") + "\n@@NEXUS-NAME@@\n\n@@NEXUS-NAME@@\nSM-X000\n", "");
             return (command == "getprop ro.serialno" ? Ids.GetValueOrDefault(serial, "") : ShellOutputs.GetValueOrDefault(command, ""), "");
         }
         throw new Exception("Unexpected host command: " + arguments);

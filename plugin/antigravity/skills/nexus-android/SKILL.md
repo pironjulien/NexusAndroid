@@ -68,6 +68,9 @@ Do not create a question card just to report progress.
 - `apps` (info, stop, clear, uninstall, restore, install; destructive ones need `confirm=true`), `web` (read the
   page shown in Chrome or an app's WebView, read only), `functions` (actions apps expose to assistants: alarms,
   timers, reminders, notes, calendar...; `list` then `run`, works with the screen locked).
+- Several phones on ADB at once: every tool takes `device` (a name the phone shows, such as `"Redmi A5"`, or its
+  ADB serial; `checkup` lists them). Without it, the registered phone. A `[N]` belongs to the phone it was read on,
+  and an accord to the phone it was given for.
 
 ## Safeguards (enforced by the server)
 - Paying, sending, calling, publishing, deleting for good, formatting, uninstalling, resetting, cancelling or making

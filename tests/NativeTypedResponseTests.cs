@@ -22,27 +22,28 @@ public sealed class NativeTypedResponseTests
 
     /// <summary>SHA-256 of each tool's {name, inputSchema, outputSchema, annotations} in the Python reference
     /// (json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=True)), captured on 30/10/2026.</summary>
+    // 1.0.10: every tool takes `device` (several phones on ADB) on purpose.
     private static readonly Dictionary<string, string> ReferenceDigests = new(StringComparer.Ordinal)
     {
-        ["look"] = "8c872348a900617534935a4117cab00efc95fee00fc20296e57e57b3ee2a26de",
-        ["act"] = "90602f3144ecc96be7d844f3d73c09aebb8a6620932a5b142209392c698554e9",
-        ["launch"] = "89f80743ca0223917de14ec698fda9d5d24f817d311ca55e3a17a0006f358571",
-        ["messages"] = "9343da1448826ca7fcad794529c301c0b880ee6b8a1bd07d0b6f2249f91e370b",
-        ["draft"] = "3d45a1095efc03da151f129c8767003bb168971d51ad8c87175fc67bc22d3cb5",
-        ["notifications"] = "7472120017b5bed8516daff87ee5270ba5bcd623eb270d3b8f3858e43f5cd2e4",
-        ["files"] = "11da3c26434559089ef600b42f734dfe7142720c132f94a93632654133f05a25",
-        ["capture"] = "d5ca727ef4f19e8173260df48f23abfbd019efaa77acf49e660600d3fec97d49",
+        ["look"] = "85fd7c923bae9d26dbef762437917364dd7c0804f185aef75ce6f0ae38c6d68f",
+        ["act"] = "d9c4c6dee746e182a3ec5ec5dd90b43aa23c1d824521f01adcbb7d025f8cafcd",
+        ["launch"] = "4460d2ec488a394f38dfd476c33f32c8ce1f52e1d56043452b588e541d2203bf",
+        ["messages"] = "2794f66c869756f4819c30737ad0a25456da1ffb7de30c29015ae7610021e00b",
+        ["draft"] = "3b1d2c52dd7766e64f4bbe9554f9439992f8a1ad248c4bb3ab73239d746fbb3e",
+        ["notifications"] = "a69d8e696b97ed3101183aba3874d63194dd6be36a15b5146c4d7c0cbde44295",
+        ["files"] = "c753e6250e7784779ea5de732ccefb8a28a027e5c158fe4a34a51cc8d5aa1fcb",
+        ["capture"] = "0d7d13b6dff1463534ae984a2c600a977b3748e6d53e554931a829e85b486236",
         // 1.0.2: kind "tool" (the server's own journal) and `failures` added on purpose.
-        ["logs"] = "211952ab667972d6ad069d6365fbcb500663c31b806e1da8fe50fba8f8ccfee1",
-        ["clipboard"] = "d232922fdda1fd15488a091026ba2102f59322e5a52c302fff349c0c60526ed0",
-        ["info"] = "7a16694b881e38e625d85ad883273fe588229bdef3f4d3400cc52bc747f37df3",
-        ["settings"] = "6357b0d6d8edbc9e1c7ab2017a2bea8dc1363fa9debf545eb8e241e1c6787417",
-        ["functions"] = "4ea30c7e8528b6bdd9fd573833db8e93d7081428055867c505f2b870997280b4",
-        ["web"] = "4b1951daadafdfe12429cb878d6a973620b74ddb80e301431f1bb1859599a3d5",
-        ["apps"] = "846bc556202eef9c9ceb41ffce1af63e4f8dbbdd3c47bbe845e417e7c86d0eee",
-        ["map"] = "9e2176b840d7153bdbffa0af9160cb7a7bbd52f08618c8fe320cd7c426bf6a35",
-        ["phone"] = "5139bc0fe5709ec789b087c67e1d44e782b0f7a1eda4ee2fd5916f0beb713d68",
-        ["checkup"] = "fd2c777961d42251a22c6b3b0749a3d63ffe923ac3c2859707b85e514abf33e7",
+        ["logs"] = "60dc27d4eb3dbcdd827924011194f5c5b73348008892f5a0af85de59729d3550",
+        ["clipboard"] = "649a945c65845973201ba23f4c56cf0c09a04886a0e5e3609c93308ff2d0a765",
+        ["info"] = "6d14f85269c3e32381f9bc3bf5dec80c223b3fb620d1f96b352cbf1ecdb89978",
+        ["settings"] = "0815c3bf4c753ef4ada17b1b77edfe16778a74178e031e6f11e68f96ecdc3acf",
+        ["functions"] = "0a207634f0029705085ef0be2903e85cc07aebdb201c79cac341879b9932a9b2",
+        ["web"] = "c1584b62b72476a210a57f6c9d10dfb1e0a5a53e9c2e80dbf66581cc9bbbc245",
+        ["apps"] = "d08ea58ad2de16cf7fb8e9b9a29c17f0c930af98f657d5b99125eec9c04b73a7",
+        ["map"] = "383e503730ea1d14e0e7199b0ce762a44faf7b6d75abe88ae1e8d85ead2c4123",
+        ["phone"] = "a4a2edc19bcf1114bd2f8e55a6f010800fcb5a3ca332c63e1d0cf1ea73dbe35f",
+        ["checkup"] = "0122ca87c14f9f259ef512aa580a10ca285965dabb779e37147c2012775ebcb2",
     };
 
     /// <summary>Tools that advertise an outputSchema in the reference; every other tool has none.</summary>

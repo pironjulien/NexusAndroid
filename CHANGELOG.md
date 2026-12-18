@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-18
+
+### Added
+- Several phones on ADB at once: every tool takes `device`, the name a connected phone shows (its device name in
+  Settings, else its market name or model) or its ADB serial; without it, the registered phone as before. Until now a
+  second phone plugged in could not be reached at all. The other phone serves that call only and never replaces the
+  registered one; a name matching several phones, or none, is refused with the phones connected, never guessed.
+  `checkup` lists the phones when there are several.
+- A `look` belongs to the phone it was read on (its `[N]` never targets another), an accord to the phone it was given
+  for (the exact action names it), and a running video keeps calls on its phone until it is stopped. The screen kept
+  awake is restored on its own phone even when the last call used another.
+
 ## [1.0.9] - 2026-12-16
 
 ### Fixed
@@ -1921,7 +1933,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.9...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.10...HEAD
+[1.0.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.9...v1.0.10
 [1.0.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.8...v1.0.9
 [1.0.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.7...v1.0.8
 [1.0.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.6...v1.0.7

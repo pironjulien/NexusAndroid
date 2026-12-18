@@ -23,6 +23,28 @@ public partial class AdbClient
     public string? VerifiedSelectedHardwareIdentity { get { lock (connectionGate) return SelectedSerial == proofSerial && proofHardware.Length > 0 ? proofHardware : null; } }
 
     protected virtual string? ForcedDeviceSerial => Environment.GetEnvironmentVariable("NEXUS_ANDROID_SERIAL") is { Length: > 0 } value ? value : null;
+    /// <summary>Phone named by the current call's `device` argument (ResolveDevice), null for the registered phone. The
+    /// engine sets it, then clears it, around one call under its gate.</summary>
+    public string? RequestedSerial { get; set; }
+    private string? ExplicitSerial => RequestedSerial is { Length: > 0 } requested ? requested : ForcedDeviceSerial;
+    // The selected transport was named explicitly (device argument or NEXUS_ANDROID_SERIAL), not found as the
+    // registered phone: a later call without a name goes back to the registered phone.
+    private bool selectedExplicitly;
+    public bool SelectedExplicitly { get { lock (connectionGate) return selectedExplicitly; } }
+    /// <summary>No phone selected, or not the one this call names (another phone, or back to the registered one).</summary>
+    public bool NeedsSelection
+    {
+        get
+        {
+            lock (connectionGate)
+            {
+                var named = ExplicitSerial;
+                return SelectedSerial is null || named is { Length: > 0 } && named != SelectedSerial || named is null && selectedExplicitly;
+            }
+        }
+    }
+    /// <summary>Hardware identity of the registered phone, "" before the first one.</summary>
+    public string RegisteredIdentity() => KnownIdentity(ReadConnectionState());
     protected virtual double ConnectionClock => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     protected virtual void ConnectionWait(int milliseconds) => Task.Delay(milliseconds, NativeSafety.Cancellation.Value).GetAwaiter().GetResult();
 
@@ -211,6 +233,7 @@ public partial class AdbClient
             proofSerial = "";
             proofHardware = "";
             SelectedSerial = null;
+            selectedExplicitly = false;
             absentUntil = 0;
             if (stale is not null && IsWirelessSerial(stale))
                 DisconnectQuietly(stale);
@@ -262,9 +285,8 @@ public partial class AdbClient
     {
         lock (connectionGate)
         {
-            if (SelectedSerial is null || ForcedDeviceSerial is { Length: > 0 } forced && forced != SelectedSerial)
+            if (NeedsSelection || SelectedSerial is not { } serial)
                 return PickDevice()?.State == "device";
-            var serial = SelectedSerial;
             string proof;
             try
             {
@@ -295,7 +317,7 @@ public partial class AdbClient
                 throw new IOException("Selected Android transport changed during the status read; no stale status returned");
             var state = ReadConnectionState();
             var known = KnownIdentity(state);
-            var forced = ForcedDeviceSerial == serial;
+            var forced = ExplicitSerial == serial;
             if (hardwareIdentity.Length == 0 || !forced && (known.Length == 0 || hardwareIdentity != known))
             {
                 ConnectionLost(serial);
@@ -441,7 +463,7 @@ public partial class AdbClient
         lock (connectionGate)
         {
             NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
-            if (ForcedDeviceSerial is { Length: > 0 } forced)
+            if (ExplicitSerial is { Length: > 0 } forced)
             {
                 SafeSerial(forced);
                 var devices = GetDevices();
@@ -454,9 +476,11 @@ public partial class AdbClient
                 if (explicitDevice is null)
                 {
                     SelectedSerial = null;
-                    throw new IOException("Device set by NEXUS_ANDROID_SERIAL is unreachable");
+                    selectedExplicitly = false;
+                    throw new IOException(RequestedSerial is { Length: > 0 } ? $"Requested phone {forced} is no longer connected; no other phone used" : "Device set by NEXUS_ANDROID_SERIAL is unreachable");
                 }
                 SelectedSerial = explicitDevice.Serial;
+                selectedExplicitly = true;
                 return explicitDevice;
             }
             var remembered = ReadConnectionState();
@@ -477,6 +501,7 @@ public partial class AdbClient
             if (mine.Count == 0)
             {
                 SelectedSerial = null;
+                selectedExplicitly = false;
                 if (devicesNow.Any(d => d.State == "unauthorized"))
                     throw new IOException("Phone not authorized: accept Allow USB debugging on its screen");
                 if (devicesNow.Any(d => d.State == "no permissions"))
@@ -497,11 +522,74 @@ public partial class AdbClient
                 SaveConnectionState(new JsonObject { ["serialno"] = chosen.Identity, ["address"] = chosen.Device.Serial });
             }
             SelectedSerial = chosen.Device.Serial;
+            selectedExplicitly = false;
             absentUntil = 0;
             NoteBoot();
             proofSerial = chosen.Device.Serial;
             proofHardware = chosen.Identity;
             return chosen.Device;
         }
+    }
+
+    /// <summary>A connected phone as a person names it: the name set in its settings, else its market name or model.</summary>
+    public sealed record PhoneEntry(string Serial, string Identity, string Name, IReadOnlyList<string> Names, bool Registered, bool IsUsb);
+
+    private const string NameMark = "@@NEXUS-NAME@@";
+
+    /// <summary>Every phone ADB reaches right now (emulators only when NEXUS_ANDROID_SERIAL names one), read-only:
+    /// nothing is selected, connected or remembered.</summary>
+    public List<PhoneEntry> Phones()
+    {
+        lock (connectionGate)
+        {
+            var known = KnownIdentity(ReadConnectionState());
+            var phones = new List<PhoneEntry>();
+            foreach (var device in GetDevices().Where(d => d.State == "device" && (!d.Serial.StartsWith("emulator-", StringComparison.Ordinal) || d.Serial == ForcedDeviceSerial)))
+            {
+                string[] parts;
+                try
+                {
+                    parts = TargetedRead(device.Serial, "sh -c " + NativeSafety.Quote($"getprop ro.serialno; echo {NameMark}; settings get global device_name; echo {NameMark}; getprop ro.product.marketname; echo {NameMark}; getprop ro.product.model")).Split(NameMark).Select(part => part.Trim()).ToArray();
+                }
+                catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException)
+                {
+                    NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
+                    parts = [];
+                }
+                string Part(int index) => index < parts.Length && parts[index] is { Length: > 0 } value && value != "null" ? value : "";
+                var names = new[] { Part(1), Part(2), Part(3), device.Model }.Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+                var identity = Part(0);
+                phones.Add(new(device.Serial, identity, names.FirstOrDefault() ?? device.Serial, names, known.Length > 0 && identity == known, device.IsUsb));
+            }
+            return phones;
+        }
+    }
+
+    private static string NameKey(string name) => Regex.Replace(name.ToLowerInvariant(), "[^a-z0-9]", "");
+    public static string Describe(IEnumerable<PhoneEntry> phones) => string.Join(" · ", phones.Select(p => $"{p.Name} ({(p.Registered ? "registered, " : "")}{(p.IsUsb ? "USB" : "Wi-Fi")}, serial {p.Serial})")) is { Length: > 0 } list ? list : "none";
+
+    /// <summary>The phone a call's `device` argument names: its exact ADB serial, else a name it reports (whole name,
+    /// then part of it, case and spaces ignored). Null when nothing is named or the name is the registered phone's,
+    /// which then keeps its usual route (USB first, its Wi-Fi otherwise). Several phones matching, or none: refused,
+    /// with the phones connected, never a guess.</summary>
+    public PhoneEntry? ResolveDevice(string? wanted)
+    {
+        wanted = wanted?.Trim();
+        if (string.IsNullOrEmpty(wanted))
+            return null;
+        var phones = Phones();
+        var matches = phones.Where(p => p.Serial == wanted).ToList();
+        var key = NameKey(wanted);
+        if (matches.Count == 0 && key.Length > 0)
+            matches = phones.Where(p => p.Names.Any(n => NameKey(n) == key)).ToList();
+        if (matches.Count == 0 && key.Length >= 3)
+            matches = phones.Where(p => p.Names.Any(n => NameKey(n).Contains(key, StringComparison.Ordinal))).ToList();
+        if (matches.Count == 0)
+            throw new IOException($"No connected phone matches device \"{wanted}\"; nothing done. Connected: {Describe(phones)}");
+        // The same phone over USB and Wi-Fi is one phone: USB first, as for the registered phone.
+        if (matches.Select(m => m.Identity.Length > 0 ? m.Identity : m.Serial).Distinct(StringComparer.Ordinal).Count() > 1)
+            throw new IOException($"Several phones match device \"{wanted}\"; nothing done. Name one by its serial: {Describe(matches)}");
+        var chosen = matches.OrderBy(m => !m.IsUsb).First();
+        return chosen.Registered ? null : chosen;
     }
 }
