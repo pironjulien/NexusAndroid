@@ -147,6 +147,22 @@ public sealed class RegisterTests : IDisposable
     }
 
     [Fact]
+    public void ClaudeDesktopWithTheClaudeCodePluginGetsNoSecondServerAndNoEntryBack()
+    {
+        // 18/12/2026: the Claude app loaded the plugin and this entry (two servers per session); the entry the user
+        // removed came back at the next update.
+        WriteText(At(".claude", "settings.json"), """{"enabledPlugins": {"nexus-android@nexus-plugins": true}}""");
+        var data = At("AppData", "Local", "Claude-Data", "anthropicpbc.claude_x");
+        WriteText(Path.Join(data, "claude_desktop_config.json"), """{"preferences": {"theme": "dark"}, "mcpServers": {"nexus-android": {"command": "C:\\x\\NexusAndroid.exe", "args": ["--mcp"]}}}""");
+        Assert.Equal(Register.CodePlugin + " (our own entry removed)", Register.DeclareAll()["Claude Desktop"]);
+        var config = ReadJson(Path.Join(data, "claude_desktop_config.json"));
+        Assert.False(((JsonObject)config["mcpServers"]!).ContainsKey("nexus-android"));
+        AssertJson("""{"theme": "dark"}""", config["preferences"]);
+        Assert.Equal(Register.CodePlugin, Register.DeclareAll()["Claude Desktop"]);
+        Assert.False(((JsonObject)ReadJson(Path.Join(data, "claude_desktop_config.json"))["mcpServers"]!).ContainsKey("nexus-android"));
+    }
+
+    [Fact]
     public void UserEntriesAndPluginsKept()
     {
         WriteText(At(".claude", "settings.json"), """{"enabledPlugins": {"nexus-android@nexus-plugins": true}}""");

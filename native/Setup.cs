@@ -439,8 +439,28 @@ public static class Register
         var data = Path.Join(local, "Claude-Data");
         if (Directory.Exists(data))
             folders.AddRange(Directory.EnumerateDirectories(data).Order(StringComparer.Ordinal));
+        // The Claude app's Code tab loads this file AND the Claude Code plugins: with the nexus-android plugin on, an
+        // entry here gave every session two servers (18/12/2026), and one the user removed came back at the next
+        // update. Then our own entry is removed and none is written.
+        bool plugin = ClaudePluginEnabled();
         return folders.Where(f => Directory.Exists(f) && !Directory.EnumerateFiles(f, ".user-data-left.*").Any())
-            .Select(f => SetJsonServer(Path.Join(f, "claude_desktop_config.json"), Entry())).ToList();
+            .Select(f => plugin ? RemoveOwnJsonServer(Path.Join(f, "claude_desktop_config.json")) : SetJsonServer(Path.Join(f, "claude_desktop_config.json"), Entry())).ToList();
+    }
+
+    public const string CodePlugin = "provided by the nexus-android plugin of Claude Code, which the Claude app loads";
+
+    /// <summary>Our own entry of <paramref name="path"/> removed (backed up first); an entry written otherwise is kept.</summary>
+    public static string RemoveOwnJsonServer(string path)
+    {
+        var data = ReadJson(path);
+        if (data["mcpServers"] is not JsonObject servers || servers[Name] is not { } current)
+            return CodePlugin;
+        if (!Ours(current))
+            return Kept;
+        Backup(path);
+        servers.Remove(Name);
+        Write(path, data.ToJsonString(Indented) + "\n");
+        return CodePlugin + " (our own entry removed)";
     }
 
     private static readonly Regex TableHeader = new(@"^\s*\[(?<name>[^\[\]]+)\]\s*(#.*)?$", RegexOptions.Multiline);

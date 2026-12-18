@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-18
+
+### Fixed
+- With the nexus-android plugin of Claude Code on, the installer no longer declares the server in Claude Desktop's
+  `claude_desktop_config.json`, and removes its own entry there. The Claude app's Code tab loads that file and the
+  Claude Code plugins: every session had two nexus-android servers, and an entry the user removed came back at the
+  next update (18/12/2026). An entry written by the user is kept.
+
 ## [1.0.12] - 2026-12-18
 
 ### Fixed
@@ -1962,7 +1970,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.12...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.13...HEAD
+[1.0.13]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.12...v1.0.13
 [1.0.12]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.11...v1.0.12
 [1.0.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.10...v1.0.11
 [1.0.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.9...v1.0.10
