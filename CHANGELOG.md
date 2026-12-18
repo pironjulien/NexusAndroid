@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-12-18
+
+### Fixed
+- Review of 1.0.10 (several phones). The idle timer that restores the screen timeout no longer moves to another phone
+  while a video records: the video's foreground watch kept reading the phone the timer chose, so a protected app on
+  the recorded phone could go unseen. The timer and the engine's shutdown restore the timeout on the phone that owns
+  it, found by its hardware identity (not a USB or Wi-Fi address that may have changed).
+- A recording whose phone left ADB no longer blocks every call on the other phones: it is abandoned (nothing saved),
+  and stopping a video always goes to the phone it records. Videos and screen state follow a phone by its hardware
+  identity, so the same phone moving from USB to Wi-Fi is still the same phone.
+- The user's touch on one phone is no longer taken for the echo of the agent's last input on another (each phone
+  has its own): a gesture could be sent while the user held the second phone.
+- `device` with only spaces is refused instead of meaning the registered phone; names match without accents
+  ("Téléphone" is "telephone"); the registered phone stays itself when its identity cannot be read on its usual
+  address; the phone list names each phone once (USB and Wi-Fi of the same phone); `phone` on another phone no
+  longer takes the registered phone's reboot notice; the journal line names the foreground of the call's own phone.
+
 ## [1.0.10] - 2026-12-18
 
 ### Added
@@ -1933,7 +1950,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.10...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.11...HEAD
+[1.0.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.10...v1.0.11
 [1.0.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.9...v1.0.10
 [1.0.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.8...v1.0.9
 [1.0.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.7...v1.0.8

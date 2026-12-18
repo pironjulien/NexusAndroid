@@ -30,10 +30,12 @@ public sealed partial class NativeEngine
     }
 
     private readonly Dictionary<string, SessionState> sessions = [];
-    // Serial of the other phone the last call targeted, "" for the registered phone (set under the gate).
+    // The other phone the last call targeted (its hardware identity, else its serial), "" for the registered phone
+    // (set under the gate): keys the screen state and the last input of each phone.
     private string stateDevice = "";
-    // Phone a running video records (its RequestedSerial): no call targets another until it is stopped.
-    private string? videoDevice;
+    private static string PhoneKey(AdbClient.PhoneEntry? target) => target is null ? "" : target.Identity.Length > 0 ? target.Identity : target.Serial;
+    // Foreground of the call's phone when the call ended, for the journal line Execute writes outside the gate.
+    private static readonly AsyncLocal<string?> CallForeground = new();
     private SessionState Current
     {
         get
@@ -118,18 +120,19 @@ public sealed partial class NativeEngine
         var call = new NativeJournal.Call();
         var outer = NativeJournal.Current.Value;
         NativeJournal.Current.Value = call;
+        CallForeground.Value = null;
         try
         {
             var result = Run(name, args);
             // An act stopped by a failed or refused step did not do what was asked: the call says so, with the step's
             // cause, instead of "~" (not read back).
             var outcome = call.StepError is not null ? "✗" : result["structuredContent"]?["verified"]?.ToJsonString() == "false" ? "~" : "✓";
-            NativeJournal.WriteCall(name, lastScreen is null ? null : Foreground(lastScreen), outcome, began.Elapsed.TotalMilliseconds, call.StepError);
+            NativeJournal.WriteCall(name, CallForeground.Value, outcome, began.Elapsed.TotalMilliseconds, call.StepError);
             return result;
         }
         catch (Exception e)
         {
-            NativeJournal.WriteCall(name, lastScreen is null ? null : Foreground(lastScreen), "✗", began.Elapsed.TotalMilliseconds, e);
+            NativeJournal.WriteCall(name, CallForeground.Value, "✗", began.Elapsed.TotalMilliseconds, e);
             throw;
         }
         finally { NativeJournal.Current.Value = outer; }
@@ -150,7 +153,7 @@ public sealed partial class NativeEngine
             try
             {
                 recording.WaitForExitAsync(NativeSafety.Cancellation.Value).GetAwaiter().GetResult();
-                return Run("capture", new JsonObject { ["action"] = "stop", ["device"] = args["device"]?.DeepClone() });
+                return Run("capture", new JsonObject { ["action"] = "stop" });
             }
             catch (OperationCanceledException)
             {
@@ -168,13 +171,22 @@ public sealed partial class NativeEngine
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
-            var target = adb.ResolveDevice(Str(args, "device"));
-            // The video's foreground watch reads the selected phone: switching phones mid-recording would watch the wrong one.
-            if (video is not null && target?.Serial != videoDevice)
-                throw new InvalidOperationException("A video is recording on " + (videoDevice ?? "the registered phone") + "; stop it there first (capture action=stop" + (videoDevice is null ? "" : ", device=\"" + videoDevice + "\"") + "). Nothing done");
+            var stopping = name == "capture" && Str(args, "action") == "stop" && video is not null;
+            // Stopping a video always goes to the phone it records, whatever device says.
+            var target = stopping ? videoPhone : adb.ResolveDevice(args["device"]?.GetValue<string>());
+            var key = PhoneKey(target);
+            // The video's foreground watch reads the selected phone: switching phones mid-recording would watch the
+            // wrong one. A recording whose phone left is abandoned, so that phone's absence never blocks the others.
+            if (video is not null && key != videoKey)
+            {
+                if (VideoPhoneConnected())
+                    throw new InvalidOperationException("A video is recording on " + videoName + "; stop it first (capture action=stop). Nothing done");
+                AbandonVideo();
+            }
             adb.RequestedSerial = target?.Serial;
             NativeSafety.Device.Value = target is null ? null : $"{target.Name} ({target.Serial})";
-            stateDevice = target?.Serial ?? "";
+            stateDevice = key;
+            callTarget = target;
             if (name is not ("checkup" or "phone") && !adb.EnsureDevice())
                 throw new IOException("No authorized Android device connected; use checkup for connection details");
             verifiedHardwareForOperation = adb.VerifiedSelectedHardwareIdentity ?? "";
@@ -219,6 +231,7 @@ public sealed partial class NativeEngine
                 }
             }
             verifiedHardwareForOperation = "";
+            CallForeground.Value = lastScreen is null ? null : Foreground(lastScreen);
             adb.RequestedSerial = null;
             NativeSafety.Device.Value = null;
             Monitor.Exit(gate);
@@ -261,9 +274,14 @@ public sealed partial class NativeEngine
                 try
                 {
                     using var lease = new PhoneLease(phoneLockPath);
-                    RestoreExpiredAwake(forceOwn: true);
+                    if (SelectAwakeOwner())
+                        RestoreExpiredAwake(forceOwn: true);
                 }
-                finally { NativeSafety.Cancellation.Value = previous; }
+                finally
+                {
+                    adb.RequestedSerial = null;
+                    NativeSafety.Cancellation.Value = previous;
+                }
             }
         }
     }

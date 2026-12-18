@@ -50,7 +50,8 @@ public sealed partial class NativeEngine
         var awake = Regex.IsMatch(state.State, @"(?:mWakefulness=Awake|mInteractive=true|mScreenOn=true|mAwake=true)");
         var device = new DeviceInfo(serial, "device", model, !AdbClient.IsWirelessSerial(serial));
         var posture = Regex.Match(state.State, @"mCommittedState=Optional\[DeviceState\{identifier=\d+, name='(\w+)'").Groups[1].Value switch { "CLOSED" => "folded", "HALF_OPENED" => "half-open", "OPENED" => "open", _ => "" };
-        var rebooted = adb.ConsumeReboot();
+        // A reboot noted for the registered phone is reported to a status of that phone only, not taken by another's.
+        var rebooted = adb.RequestedSerial is null && adb.ConsumeReboot();
         string? awakeUntil = null;
         if (File.Exists(awakePath))
         {
@@ -123,7 +124,7 @@ public sealed partial class NativeEngine
         // Several phones: each by the name the device argument takes, so an agent can pick one.
         if (devices.Count(d => d.State == "device") > 1)
         {
-            var phones = adb.Phones();
+            var phones = AdbClient.OnePerPhone(adb.Phones());
             lines.Insert(1, "Phones connected (device=\"name or serial\"): " + AdbClient.Describe(phones));
             report["phones"] = new JsonArray(phones.Select(p => (JsonNode)new JsonObject { ["name"] = p.Name, ["serial"] = p.Serial, ["registered"] = p.Registered, ["transport"] = p.IsUsb ? "usb" : "wifi" }).ToArray());
         }

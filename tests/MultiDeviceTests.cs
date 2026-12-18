@@ -47,8 +47,40 @@ public sealed class MultiDeviceTests
     {
         var adb = TwoPhones();
         Assert.Null(adb.ResolveDevice("Main Phone"));
-        Assert.Null(adb.ResolveDevice(""));
         Assert.Null(adb.ResolveDevice(null));
+        // A blank name is a mistake, never silently the registered phone.
+        Assert.Throws<ArgumentException>(() => adb.ResolveDevice("   "));
+    }
+
+    [Fact]
+    public void NamesMatchWithoutAccentsCaseOrSpaces()
+    {
+        var adb = TwoPhones();
+        adb.Names["OTHER-USB"] = "Téléphone Pro";
+        Assert.Equal("OTHER-USB", adb.ResolveDevice("telephone pro")?.Serial);
+        Assert.Equal("OTHER-USB", adb.ResolveDevice("TELEPHONEPRO")?.Serial);
+    }
+
+    [Fact]
+    public void TheRegisteredPhoneStaysItselfWhenItsIdentityIsUnreadable()
+    {
+        var adb = TwoPhones();
+        adb.Ids.Remove("MY-USB");
+        var phones = adb.Phones();
+        Assert.True(phones.Single(p => p.Serial == "MY-USB").Registered);
+        Assert.Null(adb.ResolveDevice("MY-USB"));
+    }
+
+    [Fact]
+    public void ThePhoneListNamesEachPhoneOnce()
+    {
+        var adb = TwoPhones();
+        adb.Devices.Add(new("192.0.2.9:40000", "device", "Fixture", false));
+        adb.Ids["192.0.2.9:40000"] = "OTHER-HARDWARE";
+        adb.Names["192.0.2.9:40000"] = "Redmi A5";
+        var list = AdbClient.Describe(adb.Phones());
+        Assert.Equal(1, Regex.Count(list, "Redmi A5"));
+        Assert.Contains("Redmi A5 (USB, serial OTHER-USB)", list);
     }
 
     [Fact]
@@ -151,6 +183,27 @@ public sealed class MultiDeviceTests
     }
 
     [Fact]
+    public void AnInputOnOnePhoneIsNeverTakenForTheEchoOfATouchOnAnother()
+    {
+        var shell = new JsonObject { ["lastUserActivityTime"] = "lastUserActivityTime=1 (60000 ms ago)" };
+        var phone = new Engine.ConfiguredPhone(new JsonObject
+        {
+            ["xml"] = "<hierarchy><node text='Open' content-desc='' resource-id='open' package='com.example.app' class='android.widget.Button' bounds='[100,1500][500,1600]' enabled='true' clickable='true'/></hierarchy>",
+            ["shell"] = shell,
+        });
+        var adb = new TwoPhoneAdb(phone);
+        var engine = new NativeEngine(adb, phone, Path.Join(TestPaths.Root, "multi-device-" + Guid.NewGuid().ToString("N")), () => new Engine.ConfiguredControl(phone));
+        JsonObject Tap(string? device) => new() { ["steps"] = new JsonArray(new JsonObject { ["do"] = "tap", ["target"] = "Open" }), ["device"] = device };
+        engine.Execute("act", Tap(null));
+        Assert.Contains(adb.Sent, s => s.Serial == "fixture-device" && s.Command.Replace("'", "") == "input tap 300 1550");
+        // The user touches the other phone half a second later: the agent's tap on the first one is not that touch.
+        shell["lastUserActivityTime"] = "lastUserActivityTime=1 (500 ms ago)";
+        var held = engine.Execute("act", Tap("Redmi A5")).ToJsonString();
+        Assert.Contains("using the phone", held);
+        Assert.DoesNotContain(adb.Sent, s => s.Serial == "other-device" && s.Command.Replace("'", "").StartsWith("input ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AnUnknownDeviceStopsTheCallBeforeAnyCommand()
     {
         var phone = new Engine.ConfiguredPhone(new JsonObject { ["xml"] = "<hierarchy/>", ["shell"] = new JsonObject() });
@@ -158,7 +211,79 @@ public sealed class MultiDeviceTests
         var engine = new NativeEngine(adb, phone, Path.Join(TestPaths.Root, "multi-device-" + Guid.NewGuid().ToString("N")), () => new Engine.ConfiguredControl(phone));
         var error = Assert.Throws<IOException>(() => engine.Execute("settings", new JsonObject { ["name"] = "wifi", ["value"] = "off", ["device"] = "Pixel" }));
         Assert.Contains("Main Phone", error.Message);
-        Assert.Empty(adb.Sent);
+        // Only the read-only listing of the phones (devices, then each phone's names) ran.
+        Assert.All(adb.Sent, s => Assert.True(s.Command == "devices -l" || s.Command.Contains("@@NEXUS-NAME@@", StringComparison.Ordinal), s.Command));
+    }
+
+    private static (TwoPhoneAdb Adb, NativeEngine Engine, string State) VideoEngine(Func<IVideoRecorder> recorder)
+    {
+        var phone = new Engine.ConfiguredPhone(new JsonObject
+        {
+            ["xml"] = "<hierarchy><node text='Open' content-desc='' resource-id='open' package='com.example.app' class='android.widget.Button' bounds='[100,1500][500,1600]' enabled='true' clickable='true'/></hierarchy>",
+            ["shell"] = new JsonObject { ["dumpsys window"] = "mCurrentFocus=Window{1 u0 com.example.app/.Main}\n  mFocusedApp=ActivityRecord{2 u0 com.example.app/.Main t1}", ["getprop ro.serialno"] = "fixture-hardware", ["get system screen_off_timeout"] = "1800000" },
+        });
+        var adb = new TwoPhoneAdb(phone);
+        var state = Path.Join(TestPaths.Root, "multi-device-" + Guid.NewGuid().ToString("N"));
+        return (adb, new NativeEngine(adb, phone, state, () => new Engine.ConfiguredControl(phone), (remote, seconds, screen) => recorder()), state);
+    }
+
+    [Fact]
+    public void AVideoKeepsCallsOnItsPhoneUntilThatPhoneLeaves()
+    {
+        var recorder = new RunningRecorder();
+        var (adb, engine, state) = VideoEngine(() => recorder);
+        var previous = NativeSafety.Session.Value;
+        NativeSafety.Session.Value = "video-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            engine.Execute("capture", new JsonObject { ["action"] = "start", ["seconds"] = 30, ["dest"] = Path.Join(TestPaths.Transfers, "multi-video"), ["confirm"] = true, ["device"] = "Redmi A5" });
+            var refused = Assert.Throws<InvalidOperationException>(() => engine.Execute("look", new JsonObject()));
+            Assert.Contains("A video is recording on Redmi A5", refused.Message);
+            Assert.Equal("other-device", adb.SelectedSerial);
+            // The recorded phone leaves ADB: the video is abandoned and the registered phone answers again.
+            adb.Devices.RemoveAll(d => d.Serial == "other-device");
+            engine.Execute("look", new JsonObject());
+            Assert.True(recorder.Killed);
+            Assert.Equal("fixture-device", adb.SelectedSerial);
+        }
+        finally { NativeSafety.Session.Value = previous; }
+    }
+
+    [Fact]
+    public void TheIdleTimerNeverMovesTheSelectionUnderARunningVideo()
+    {
+        var recorder = new RunningRecorder();
+        var (adb, engine, state) = VideoEngine(() => recorder);
+        var previous = NativeSafety.Session.Value;
+        NativeSafety.Session.Value = "video-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            engine.Execute("capture", new JsonObject { ["action"] = "start", ["seconds"] = 30, ["dest"] = Path.Join(TestPaths.Transfers, "multi-video"), ["confirm"] = true, ["device"] = "Redmi A5" });
+            // The registered phone's raised screen timeout expired while the video records the other phone.
+            File.WriteAllText(Path.Join(state, "awake.json"), "{\"active\":true,\"original\":30000,\"last\":0,\"poked\":0,\"pid\":1,\"serial\":\"fixture-device\",\"phone\":\"fixture-hardware\"}");
+            adb.Sent.Clear();
+            engine.RestoreAwake();
+            Assert.Equal("other-device", adb.SelectedSerial);
+            Assert.DoesNotContain(adb.Sent, s => s.Command.Contains("screen_off_timeout", StringComparison.Ordinal));
+            engine.Execute("capture", new JsonObject { ["action"] = "stop" });
+            // Once it is stopped, the timer restores the registered phone's timeout on that phone.
+            adb.Sent.Clear();
+            engine.RestoreAwake();
+            Assert.Equal("fixture-device", adb.SelectedSerial);
+            Assert.Contains(adb.Sent, s => s.Serial == "fixture-device" && s.Command.Contains("screen_off_timeout", StringComparison.Ordinal));
+        }
+        finally { NativeSafety.Session.Value = previous; }
+    }
+
+    private sealed class RunningRecorder : IVideoRecorder
+    {
+        public bool Killed, Stopped;
+        public bool HasExited => Killed || Stopped;
+        // Still recording at its start check (1 s); ended by the stop, which waits 5 s for it.
+        public bool WaitForExit(int milliseconds) => HasExited || milliseconds >= 5000 && (Stopped = true);
+        public Task WaitForExitAsync(CancellationToken cancellation) => Task.CompletedTask;
+        public void Kill(bool children) => Killed = true;
+        public void Dispose() { }
     }
 
     /// <summary>Two phones on one fixture screen: the registered one and "Redmi A5", each command recorded with the
@@ -167,17 +292,29 @@ public sealed class MultiDeviceTests
     {
         private readonly Engine.ConfiguredAdb inner = new(phone);
         public readonly List<(string? Serial, string Command)> Sent = [];
-        public override List<DeviceInfo> GetDevices() => [new("fixture-device", "device", "Fixture Phone", true), new("other-device", "device", "Other Phone", true)];
-        public override bool EnsureDevice() => PickDevice() is not null;
-        public override DeviceInfo? PickDevice()
-        {
-            SelectedSerial = RequestedSerial ?? "fixture-device";
-            return GetDevices().Single(d => d.Serial == SelectedSerial);
-        }
+        public List<DeviceInfo> Devices = [new("fixture-device", "device", "Fixture Phone", true), new("other-device", "device", "Other Phone", true)];
+        // The real selection (ConnectRemembered, EnsureDevice, NeedsSelection) runs: only adb's answers are faked.
+        public override List<DeviceInfo> GetDevices() => [.. Devices];
         public override (string Stdout, string Stderr) RunHost(string arguments, int timeoutMs = 15000)
         {
-            var main = arguments.Split(' ')[1] == "fixture-device";
-            return ((main ? "fixture-hardware" : "other-hardware") + "\n@@NEXUS-NAME@@\n" + (main ? "Main Phone" : "Redmi A5") + "\n@@NEXUS-NAME@@\n\n@@NEXUS-NAME@@\nX1\n", "");
+            Sent.Add((null, arguments));
+            if (arguments == "devices -l")
+                return ("List of devices attached\n" + string.Join('\n', Devices.Select(d => d.Serial + "\tdevice model:Fixture")) + "\n", "");
+            var parts = arguments.Split(' ', 4);
+            if (parts.Length < 4 || parts[0] != "-s" || Devices.All(d => d.Serial != parts[1]))
+                throw new InvalidOperationException("ADB failed (exit 1): device '" + (parts.Length > 1 ? parts[1] : "") + "' not found");
+            var main = parts[1] == "fixture-device";
+            var identity = main ? "fixture-hardware" : "other-hardware";
+            var command = parts[3];
+            if (command.Contains("@@NEXUS-NAME@@", StringComparison.Ordinal))
+                return (identity + "\n@@NEXUS-NAME@@\n" + (main ? "Main Phone" : "Redmi A5") + "\n@@NEXUS-NAME@@\n\n@@NEXUS-NAME@@\nX1\n", "");
+            if (command.Contains("@@NEXUS-DEVICE@@", StringComparison.Ordinal))
+                return (identity + "\n@@NEXUS-DEVICE@@\n00000000-0000-0000-0000-000000000001\n", "");
+            if (command == "getprop ro.serialno")
+                return (identity + "\n", "");
+            if (command.Contains("boot_id", StringComparison.Ordinal))
+                return ("00000000-0000-0000-0000-000000000001\n", "");
+            return ("", "");
         }
         public override string Shell(string command, int timeoutMs = 15000)
         {

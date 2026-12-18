@@ -61,6 +61,44 @@ public sealed partial class NativeEngine
     private TaskCompletionSource? videoStop;
     private Task? videoMonitoring;
     private string videoOwner = "";
+    // Phone the video records: null and "" for the registered phone. No call targets another phone until it is
+    // stopped, and the stop goes to it.
+    private AdbClient.PhoneEntry? videoPhone, callTarget;
+    private string videoKey = "", videoName = "";
+    private bool VideoPhoneConnected()
+    {
+        try
+        {
+            return adb.Phones().Any(p => videoKey.Length == 0 ? p.Registered : PhoneKey(p) == videoKey);
+        }
+        catch (Exception e) when (NativeSafety.Recoverable(e)) { return true; /* unknown: the recording is kept, the call refused */ }
+    }
+    /// <summary>The phone of a running video left ADB: nothing can stop, check or collect it there any more. The local
+    /// end is ended and forgotten, so that phone's absence never blocks the other phones.</summary>
+    private void AbandonVideo()
+    {
+        var abandoned = video;
+        var remote = videoRemote;
+        videoStop?.TrySetResult();
+        // Its foreground watch ends before the selection moves to another phone.
+        try
+        {
+            videoMonitoring?.Wait(3000);
+        }
+        catch (AggregateException) {/* the watch failed closed on the lost link: nothing left to watch */}
+        try
+        {
+            abandoned?.Kill(true);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) {/* already ended */}
+        abandoned?.Dispose();
+        video = null;
+        videoRemote = "";
+        videoOwner = "";
+        videoStop = null;
+        videoMonitoring = null;
+        NativeJournal.Engine("recording abandoned: " + videoName + " is no longer connected; nothing saved, " + remote + " may remain on that phone");
+    }
     private static HashSet<string> ShownMediaPackages(NativeScreen screen)
     {
         var elements = ScreenParser.ParseXml(screen.Xml);
@@ -142,7 +180,9 @@ public sealed partial class NativeEngine
         videoTarget = FreePath(NativeSafety.PcPath(Path.Join(dest, filename), Bool(args, "confirm")));
         videoRemote = "/data/local/tmp/nexus-record-" + Guid.NewGuid().ToString("N") + ".mp4";
         videoOwner = NativeSafety.Session.Value ?? "stdio";
-        videoDevice = adb.RequestedSerial;
+        videoPhone = callTarget;
+        videoKey = stateDevice;
+        videoName = callTarget is null ? "the registered phone" : $"{callTarget.Name} ({callTarget.Serial})";
         if (adb.Shell("pidof screenrecord || true").Trim().Length > 0)
             throw new InvalidOperationException("Another screenrecord is active; nothing started");
         screen = Read();

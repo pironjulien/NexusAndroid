@@ -542,7 +542,8 @@ public partial class AdbClient
     {
         lock (connectionGate)
         {
-            var known = KnownIdentity(ReadConnectionState());
+            var state = ReadConnectionState();
+            var known = KnownIdentity(state);
             var phones = new List<PhoneEntry>();
             foreach (var device in GetDevices().Where(d => d.State == "device" && (!d.Serial.StartsWith("emulator-", StringComparison.Ordinal) || d.Serial == ForcedDeviceSerial)))
             {
@@ -559,14 +560,23 @@ public partial class AdbClient
                 string Part(int index) => index < parts.Length && parts[index] is { Length: > 0 } value && value != "null" ? value : "";
                 var names = new[] { Part(1), Part(2), Part(3), device.Model }.Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).ToList();
                 var identity = Part(0);
-                phones.Add(new(device.Serial, identity, names.FirstOrDefault() ?? device.Serial, names, known.Length > 0 && identity == known, device.IsUsb));
+                // An unreadable identity on the transport the registered phone was last seen on is still that phone:
+                // never "the other phone" with its own screen state and accords.
+                var registered = known.Length > 0 && (identity == known || identity.Length == 0 && (device.Serial == StateText(state, "usb") || device.Serial == StateText(state, "address")));
+                phones.Add(new(device.Serial, registered && identity.Length == 0 ? known : identity, names.FirstOrDefault() ?? device.Serial, names, registered, device.IsUsb));
             }
             return phones;
         }
     }
 
-    private static string NameKey(string name) => Regex.Replace(name.ToLowerInvariant(), "[^a-z0-9]", "");
-    public static string Describe(IEnumerable<PhoneEntry> phones) => string.Join(" · ", phones.Select(p => $"{p.Name} ({(p.Registered ? "registered, " : "")}{(p.IsUsb ? "USB" : "Wi-Fi")}, serial {p.Serial})")) is { Length: > 0 } list ? list : "none";
+    private static string PhoneKey(PhoneEntry phone) => phone.Identity.Length > 0 ? phone.Identity : phone.Serial;
+    /// <summary>One entry per phone (the same phone over USB and Wi-Fi counts once), USB first.</summary>
+    public static List<PhoneEntry> OnePerPhone(IEnumerable<PhoneEntry> phones) => phones.GroupBy(PhoneKey, StringComparer.Ordinal).Select(g => g.OrderBy(p => !p.IsUsb).First()).ToList();
+    /// <summary>Current ADB serial of a phone by its hardware identity, USB first; null when it is not connected.</summary>
+    public string? SerialOf(string identity) => Phones().Where(p => p.Identity == identity).OrderBy(p => !p.IsUsb).FirstOrDefault()?.Serial;
+    // Case, spaces, punctuation and accents ignored: "Téléphone pro" is "telephonepro".
+    private static string NameKey(string name) => NativeSafety.Normalize(name).Replace(" ", "", StringComparison.Ordinal);
+    public static string Describe(IEnumerable<PhoneEntry> phones) => string.Join(" · ", OnePerPhone(phones).Select(p => $"{p.Name} ({(p.Registered ? "registered, " : "")}{(p.IsUsb ? "USB" : "Wi-Fi")}, serial {p.Serial})")) is { Length: > 0 } list ? list : "none";
 
     /// <summary>The phone a call's `device` argument names: its exact ADB serial, else a name it reports (whole name,
     /// then part of it, case and spaces ignored). Null when nothing is named or the name is the registered phone's,
@@ -574,9 +584,12 @@ public partial class AdbClient
     /// with the phones connected, never a guess.</summary>
     public PhoneEntry? ResolveDevice(string? wanted)
     {
-        wanted = wanted?.Trim();
-        if (string.IsNullOrEmpty(wanted))
+        if (wanted is null)
             return null;
+        wanted = wanted.Trim();
+        // A blank name is a mistake, not "the registered phone": refused rather than sent to the wrong phone.
+        if (wanted.Length == 0)
+            throw new ArgumentException("device is blank: give a phone's name or serial, or leave it out for the registered phone");
         var phones = Phones();
         var matches = phones.Where(p => p.Serial == wanted).ToList();
         var key = NameKey(wanted);
@@ -587,7 +600,7 @@ public partial class AdbClient
         if (matches.Count == 0)
             throw new IOException($"No connected phone matches device \"{wanted}\"; nothing done. Connected: {Describe(phones)}");
         // The same phone over USB and Wi-Fi is one phone: USB first, as for the registered phone.
-        if (matches.Select(m => m.Identity.Length > 0 ? m.Identity : m.Serial).Distinct(StringComparer.Ordinal).Count() > 1)
+        if (matches.Select(PhoneKey).Distinct(StringComparer.Ordinal).Count() > 1)
             throw new IOException($"Several phones match device \"{wanted}\"; nothing done. Name one by its serial: {Describe(matches)}");
         var chosen = matches.OrderBy(m => !m.IsUsb).First();
         return chosen.Registered ? null : chosen;

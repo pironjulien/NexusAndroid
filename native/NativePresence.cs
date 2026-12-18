@@ -42,7 +42,10 @@ public sealed class PhoneLease : IDisposable
 
 public sealed partial class NativeEngine
 {
-    private DateTimeOffset lastInput = DateTimeOffset.MinValue;
+    // Last input the agents sent, per phone (stateDevice): an input on one phone never passes for the echo of a touch
+    // the user made on another.
+    private readonly Dictionary<string, DateTimeOffset> inputs = [];
+    private DateTimeOffset lastInput { get => inputs.GetValueOrDefault(stateDevice, DateTimeOffset.MinValue); set => inputs[stateDevice] = value; }
     private readonly string phoneLockPath;
     private readonly string awakePath;
     private Timer? awakeTimer;
@@ -206,21 +209,15 @@ public sealed partial class NativeEngine
         }
         catch (Exception e) when (e is IOException or InvalidOperationException) { presenceWarning += " Could not keep screen awake: " + NativeSafety.Mask(e.Message); }
     }
-    private void RestoreAwake()
+    internal void RestoreAwake()
     {
         if (!Monitor.TryEnter(gate))
             return;
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
-            // The phone kept awake may not be the one the last call used (device argument): restore it on that phone.
-            var state = ReadAwakeState();
-            var other = Str(state, "phone") is { Length: > 0 } phone && phone != adb.RegisteredIdentity();
-            if (other && Str(state, "serial") is { Length: > 0 } owner && owner != adb.SelectedSerial)
-                adb.RequestedSerial = owner;
-            if ((adb.RequestedSerial is not null || !other && adb.SelectedExplicitly) && !adb.EnsureDevice())
-                return;
-            RestoreExpiredAwake();
+            if (SelectAwakeOwner())
+                RestoreExpiredAwake();
         }
         catch (Exception error) when (NativeSafety.Recoverable(error)) { NativeJournal.Engine("screen timeout not restored by the idle timer (retried on the next call)", error); /* Timer callback boundary: never crash the host. Timer is read on the next call; transport failure must not fabricate a restored state. */ }
         finally
@@ -228,6 +225,26 @@ public sealed partial class NativeEngine
             adb.RequestedSerial = null;
             Monitor.Exit(gate);
         }
+    }
+    /// <summary>Outside a call (idle timer, shutdown), selects the phone whose screen timeout was raised: it may not be
+    /// the one the last call used (device argument). False when that phone is not connected, or when the selection
+    /// would move under a running video (its foreground watch reads the selected phone): restored later.</summary>
+    private bool SelectAwakeOwner()
+    {
+        var state = ReadAwakeState();
+        if (state["active"]?.GetValue<bool>() != true)
+            return true;
+        var phone = Str(state, "phone");
+        var other = phone.Length > 0 && phone != adb.RegisteredIdentity();
+        var serial = other ? adb.SerialOf(phone) : null;
+        if (other && serial is null)
+            return false;
+        if (!(other ? serial != adb.SelectedSerial : adb.SelectedExplicitly))
+            return true;
+        if (video is not null)
+            return false;
+        adb.RequestedSerial = serial;
+        return adb.EnsureDevice();
     }
     // Caller holds both the in-process and shared phone leases. A restarted daemon
     // must complete an expired keep-awake period rather than leaving it indefinitely.
