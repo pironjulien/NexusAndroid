@@ -14,37 +14,139 @@ namespace NexusAndroid;
 
 public sealed record DeviceInfo(string Serial, string State, string Model, bool IsUsb);
 
+/// <summary>adb ended with an error. Its own words may hold text of the phone or the agent's arguments, which no journal
+/// keeps; <see cref="Cause"/> comes from a closed list and can be written as it is.</summary>
+public interface IAdbFailure
+{
+    string Cause { get; }
+}
+/// <summary>An adb command ended with an error.</summary>
+public sealed class AdbFailure(int exitCode, string words) : InvalidOperationException($"ADB failed (exit {exitCode}): {NativeSafety.Mask(words)}"), IAdbFailure
+{
+    public string Cause { get; } = Classify(exitCode, words);
+
+    /// <summary>The cause of an ADB failure, also when another error wraps it; null for any other error.</summary>
+    public static string? CauseOf(Exception? error)
+    {
+        for (; error is not null; error = error.InnerException)
+            if (error is IAdbFailure failure)
+                return failure.Cause;
+        return null;
+    }
+    /// <summary>One of a fixed list of causes and the exit code, never adb's words.</summary>
+    internal static string Classify(int exitCode, string words)
+    {
+        bool Says(string pattern) => Regex.IsMatch(words, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var exit = "exit " + exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var cause = Says(@"device unauthorized") ? "unauthorized"
+            : Says(@"device offline") ? "offline"
+            : Says(@"device [^\r\n]*not found|no devices") ? "device not found"
+            : Says(@"more than one device") ? "several devices"
+            : Says(@"cannot connect to daemon|failed to start daemon|failed to check server version") ? "adb server unreachable"
+            : Says(@"protocol fault|connection reset|transport[^\r\n]*closed|error: closed") ? "link closed"
+            : Says(@"can't find service") ? "unknown service"
+            : Says(@"permission denied|permission denial|securityexception|operation not permitted") ? "permission denied"
+            : Says(@"no space left") ? "no space"
+            : Says(@"no such file or directory") ? "no such file"
+            : null;
+        return cause is null ? exit : cause + ", " + exit;
+    }
+    // "[ 4%] /sdcard/DCIM/photo.jpg": the progress adb prints, on the channel its error comes on too.
+    private static readonly Regex Progress = new(@"^\s*\[\s*\d{1,3}%\]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    /// <summary>What adb said went wrong: its error text, else its output, without transfer progress.</summary>
+    internal static string Words(string error, string output)
+    {
+        static string Clean(string text) => string.Join('\n', text.Split('\r', '\n').Where(line => line.Trim().Length > 0 && !Progress.IsMatch(line)));
+        return Clean(error) is { Length: > 0 } said ? said : Clean(output) is { Length: > 0 } printed ? printed : "adb gave no reason";
+    }
+}
+/// <summary>Reading bytes through adb (exec-out) ended with an error.</summary>
+public sealed class AdbReadFailure(int exitCode, string words) : IOException("ADB binary read failed: " + NativeSafety.Mask(words)), IAdbFailure
+{
+    public string Cause { get; } = AdbFailure.Classify(exitCode, words);
+}
+
 public partial class AdbClient
 {
     private static readonly Regex DeviceLineRegex = new(@"^([a-zA-Z0-9_\.\:\-]+)\s+(device|offline|unauthorized|no permissions)\b([^\r\n]*)", RegexOptions.Multiline | RegexOptions.Compiled);
 
-    private string? adbPath;
-    /// <summary>adb in use: the one given, NEXUS_ANDROID_ADB, else the first found (PATH, SDK, winget, the copy `setup` or
-    /// the server downloaded). Looked up again while none is found: a copy downloaded after start is used at once.</summary>
-    public string AdbPath => adbPath ?? (Environment.GetEnvironmentVariable("NEXUS_ANDROID_ADB") is { Length: > 0 } set ? adbPath = set
-        : FindAdb() is { } found ? adbPath = found : "adb.exe");
+    /// <summary>adb the caller or NEXUS_ANDROID_ADB named: used as it is, never replaced by another copy.</summary>
+    private readonly string? chosenAdb;
+    private string? foundAdb;
+    /// <summary>adb in use: the one given, NEXUS_ANDROID_ADB, else the one found (FindAdb). Looked up again while none is
+    /// found (a copy downloaded after start is used at once) and when the copy in use has gone (its program was updated or
+    /// removed while the engine runs).</summary>
+    public string AdbPath
+    {
+        get
+        {
+            if (chosenAdb is not null)
+                return chosenAdb;
+            var known = foundAdb;
+            return known is not null && File.Exists(known) ? known : (foundAdb = FindAdb()) ?? "adb.exe";
+        }
+    }
     public string? SelectedSerial { get; set; }
     public string ConnectionStatePath { get; }
 
     public AdbClient(string? customAdbPath = null, string? connectionStatePath = null)
     {
-        adbPath = customAdbPath;
+        chosenAdb = customAdbPath ?? (Environment.GetEnvironmentVariable("NEXUS_ANDROID_ADB") is { Length: > 0 } set ? set : null);
         ConnectionStatePath = connectionStatePath ?? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "nexus-android", "wifi.json");
     }
 
-    public static string? FindAdb()
+    /// <summary>adb of this PC: the first Platform Tools copy (PATH, SDK, winget, the one `setup` or the server
+    /// downloaded), else the first copy of any kind. scrcpy and other programs bundle an adb of their own, updated with
+    /// them and not with Android's fixes, and put it on the PATH.</summary>
+    public static string? FindAdb() => Preferred(InstalledAdbs());
+
+    // Every adb since Platform Tools 30 speaks the same server protocol (1.0.41): the copies share one server. An older
+    // one would stop the server of a newer copy, and have its own stopped in turn: it is not preferred to a bundled copy.
+    private const int SharedServerMajor = 30;
+    internal static string? Preferred(IEnumerable<string> installed)
+    {
+        string? first = null;
+        foreach (var adb in installed)
+        {
+            if (PlatformToolsVersion(adb) is { } version && version.Major >= SharedServerMajor)
+                return adb;
+            first ??= adb;
+        }
+        return first;
+    }
+    /// <summary>Version of the Platform Tools an adb comes from (source.properties next to it, links followed); null for
+    /// a copy bundled with another program.</summary>
+    internal static Version? PlatformToolsVersion(string adb)
+    {
+        try
+        {
+            var file = File.ResolveLinkTarget(adb, returnFinalTarget: true)?.FullName ?? adb;
+            var properties = Path.Join(Path.GetDirectoryName(file), "source.properties");
+            return File.Exists(properties) && Version.TryParse(Regex.Match(File.ReadAllText(properties), @"(?m)^Pkg\.Revision\s*=\s*(\d+(?:\.\d+){1,3})").Groups[1].Value, out var version) ? version : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; /* unreadable: judged like a bundled copy */ }
+    }
+    /// <summary>The newest Platform Tools adb of this PC when it is newer than <paramref name="inUse"/>, the version the
+    /// adb in use gives; null when there is none, or when the caller or NEXUS_ANDROID_ADB chose the copy.</summary>
+    public (string Path, Version Version)? NewerAdb(Version inUse) => chosenAdb is null ? Newer(InstalledAdbs(), inUse) : null;
+    internal static (string Path, Version Version)? Newer(IEnumerable<string> installed, Version inUse)
+    {
+        (string Path, Version Version)? newest = null;
+        foreach (var adb in installed)
+            if (PlatformToolsVersion(adb) is { } version && version > (newest?.Version ?? inUse))
+                newest = (adb, version);
+        return newest;
+    }
+    private static IEnumerable<string> InstalledAdbs()
     {
         // 1. PATH
         string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var p in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            try
-            {
-                string cand = Path.Join(p.Trim(), OperatingSystem.IsWindows() ? "adb.exe" : "adb");
-                if (File.Exists(cand))
-                    return cand;
-            }
-            catch (ArgumentException) { /* PATH entry with invalid characters: skip it */ }
+            // An entry with invalid characters does not exist either.
+            string cand = Path.Join(p.Trim(), OperatingSystem.IsWindows() ? "adb.exe" : "adb");
+            if (File.Exists(cand))
+                yield return cand;
         }
 
         // 2. Standard Android SDK locations
@@ -60,14 +162,15 @@ public partial class AdbClient
         foreach (var c in candidates)
         {
             if (File.Exists(c))
-                return c;
+                yield return c;
         }
 
         var winget = Path.Join(localAppData, "Microsoft", "WinGet", "Packages");
         if (Directory.Exists(winget) && Directory.EnumerateDirectories(winget, "Google.PlatformTools*").Select(dir => Path.Join(dir, "platform-tools", "adb.exe")).FirstOrDefault(File.Exists) is { } wingetAdb)
-            return wingetAdb;
+            yield return wingetAdb;
         // 3. Google's Platform Tools downloaded by `setup` (~\.nexus\nexus-android\tools\platform-tools-<version>)
-        return Tools.Downloaded();
+        if (Tools.Downloaded() is { } downloaded)
+            yield return downloaded;
     }
 
     public virtual List<DeviceInfo> GetDevices()
@@ -179,7 +282,7 @@ public partial class AdbClient
         var output = stdoutTask.GetAwaiter().GetResult();
         var error = stderrTask.GetAwaiter().GetResult();
         if (proc.ExitCode != 0)
-            throw new InvalidOperationException($"ADB failed (exit {proc.ExitCode}): {NativeSafety.Mask(error.Length > 0 ? error : output)}");
+            throw new AdbFailure(proc.ExitCode, AdbFailure.Words(error, output));
         return (output, error);
     }
 
@@ -240,7 +343,7 @@ public partial class AdbClient
         output.GetAwaiter().GetResult();
         var error = errors.GetAwaiter().GetResult();
         if (proc.ExitCode != 0)
-            throw new IOException("ADB binary read failed: " + NativeSafety.Mask(error));
+            throw new AdbReadFailure(proc.ExitCode, error);
         return ms.ToArray();
     }
 

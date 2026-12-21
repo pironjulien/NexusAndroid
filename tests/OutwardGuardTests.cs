@@ -105,7 +105,7 @@ public sealed class OutwardGuardTests
         Assert.Contains("? tap: link lost during the gesture, effect unknown", text);
         Assert.DoesNotContain("✗ tap", text);
         Assert.Contains("Screen not read after the gestures", text);
-        Assert.False(result["response"]!["result"]!["structuredContent"]!["verified"]!.GetValue<bool>());
+        Assert.Contains("1 later step(s) not run", text);
     }
 
     [Fact]

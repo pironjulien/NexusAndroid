@@ -24,6 +24,8 @@ internal static class EngineContracts
             }
             catch (Exception e) when (NativeSafety.Recoverable(e)) {/* assertion helper: observes whatever the engine throws */return e.Message.Contains(contains, StringComparison.OrdinalIgnoreCase); }
         }
+        // Every step has its effect read back: no "✗", "~" or "?" line in what the agent receives.
+        bool ReadBack(JsonObject result) => !Regex.IsMatch(Text(result), @"(?m)^[✗~?] ");
         string Text(JsonObject r) => string.Join('\n', r["content"]!.AsArray().OfType<JsonObject>().Select(c => c["text"]?.ToString() ?? ""));
         JsonObject Obj(string json) => JsonNode.Parse(json)!.AsObject();
         var fixture = new FakePhone();
@@ -139,7 +141,7 @@ internal static class EngineContracts
             engine.Execute("look", new());
             var result = engine.Execute("act", Obj("{\"steps\":[{\"do\":\"tap\",\"target\":\"[1]\"}]}"));
             Assert(adb.Inputs.Count == 1 && adb.Inputs[0].Contains("'150' '240'"), "wrong or missing tap");
-            Assert(result["structuredContent"]?["verified"]?.GetValue<bool>() == true, "effect not verified");
+            Assert(ReadBack(result), "effect not verified");
             fixture.Changed = false;
             fixture.ChangeOnInput = false;
         });
@@ -322,7 +324,7 @@ internal static class EngineContracts
             adb.Commands.Clear();
             fixture.FieldText = "input";
             var r = engine.Execute("act", Obj("{\"steps\":[{\"do\":\"clear\",\"target\":\"id:field\"}]}"));
-            Assert(fixture.FieldText.Length == 0 && r["structuredContent"]?["verified"]?.GetValue<bool>() == true, "clear did not target field");
+            Assert(fixture.FieldText.Length == 0 && ReadBack(r), "clear did not target field");
             fixture.FieldText = "input";
         });
         Test("act reports toasts shown during the gestures, codes masked, protected apps left out", () =>
@@ -338,8 +340,7 @@ internal static class EngineContracts
             fixture.ToastsOnInput.AddRange([("com.android.systemui", "Copié"), ("com.example.app", "Code de validation 482913"), ("com.example.bank", "Solde 1 234 €")]);
             engine.Execute("look", new());
             var r = engine.Execute("act", Obj("{\"steps\":[{\"do\":\"tap\",\"target\":\"[1]\"}]}"));
-            var toasts = r["structuredContent"]?["toasts"]?.AsArray();
-            Assert(Text(r).Contains("Toast com.android.systemui: Copié") && toasts?.Count == 2 && !Text(r).Contains("482913") && !Text(r).Contains("Solde") && !Text(r).Contains("Earlier"), "toasts missing, unmasked, protected or stale");
+            Assert(Text(r).Contains("Toast com.android.systemui: Copié") && Text(r).Split("Toast ").Length == 3 && !Text(r).Contains("482913") && !Text(r).Contains("Solde") && !Text(r).Contains("Earlier"), "toasts missing, unmasked, protected or stale");
             fixture.ChangeOnInput = false;
             fixture.Changed = false;
             fixture.ToastRows.Clear();
@@ -349,7 +350,7 @@ internal static class EngineContracts
         {
             fixture.FieldText = "input";
             var r = engine.Execute("act", Obj("{\"steps\":[{\"do\":\"type\",\"target\":\"id:field\",\"text\":\"café 🐱\"}]}"));
-            Assert(fixture.FieldText.Contains("café 🐱") && r["structuredContent"]?["verified"]?.GetValue<bool>() == true, "Unicode input lost");
+            Assert(fixture.FieldText.Contains("café 🐱") && ReadBack(r), "Unicode input lost");
             fixture.FieldText = "input";
         });
         Test("clipboard is restored even when paste acknowledgement fails", () =>
@@ -367,7 +368,7 @@ internal static class EngineContracts
             fixture.FieldText = "input";
             fixture.HintWhenEmpty = true;
             var r = engine.Execute("act", Obj("{\"steps\":[{\"do\":\"clear\",\"target\":\"id:field\"}]}"));
-            Assert(r["structuredContent"]?["verified"]?.GetValue<bool>() == true, "visible hint confused with contents");
+            Assert(ReadBack(r), "visible hint confused with contents");
             fixture.HintWhenEmpty = false;
             fixture.FieldText = "input";
         });
@@ -380,7 +381,7 @@ internal static class EngineContracts
             Assert(token.Length == 48, "proposal missing");
             a["steps"]![0]!["accord"] = token;
             var r = engine.Execute("act", a);
-            Assert(fixture.FieldText.Contains("hello\nworld") && r["structuredContent"]?["verified"]?.GetValue<bool>() == true, "agreement consumed twice");
+            Assert(fixture.FieldText.Contains("hello\nworld") && ReadBack(r), "agreement consumed twice");
             fixture.FieldText = "input";
         });
         Test("passwords never appear in outward agreement summaries", () =>
@@ -449,7 +450,7 @@ internal static class EngineContracts
             fixture.Label = "Code de validation 482913";
             adb.Commands.Clear();
             var waited = engine.Execute("act", Obj("{\"steps\":[{\"do\":\"wait\",\"text\":\"482913\",\"timeout\":0}]}"));
-            Assert(waited["structuredContent"]?["verified"]?.GetValue<bool>() == false, "wait matched raw code");
+            Assert(!ReadBack(waited), "wait matched raw code");
             engine.Execute("act", Obj("{\"steps\":[{\"do\":\"tap\",\"target\":\"Code de validation 482913\"}]}"));
             Assert(adb.Inputs.Count == 0, "target matched raw code");
             fixture.Label = "Open";

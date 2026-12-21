@@ -85,7 +85,7 @@ public sealed class McpServer
             var captured = request;
             pending.Add(Task.Run(() =>
             {
-                var response = HandleRequest(captured);
+                var response = AnswerStdio(captured);
                 if (response is not null)
                     lock (outputLock)
                         writer.WriteLine(response.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
@@ -99,7 +99,41 @@ public sealed class McpServer
         _engine.Shutdown();
     }
 
-    public JsonObject? HandleRequest(JsonObject req)
+    /// <summary>One request read on stdin: a stateless one (MCP 2026-07-28, announced by server/discover on every
+    /// transport) gets a stateless answer here too, the others an initialize-era one.</summary>
+    internal JsonObject? AnswerStdio(JsonObject request)
+    {
+        if (StatelessMcp.RequestedVersion(request) is not { } requested)
+            return HandleRequest(request);
+        // A message without an id is a notification: nothing answers it, not even an error.
+        if (!request.ContainsKey("id"))
+            return HandleRequest(request);
+        if (requested != StatelessMcp.Version)
+            return StatelessMcp.Unsupported(request["id"], requested);
+        if (NativeJournal.Identify(StatelessMcp.ClientName(request)) is { } agent)
+            agents[NativeSafety.Session.Value ?? stdioSession] = agent;
+        return HandleStateless(request);
+    }
+
+    /// <summary>The answer to a stateless request, whatever its transport. ping is not part of the 2026-07-28 revision:
+    /// it is not found, like any method the revision does not have.</summary>
+    private JsonObject? HandleStateless(JsonObject request, string connection = "", CancellationToken disconnected = default)
+    {
+        var method = request["method"]?.ToString();
+        if (method == "ping")
+            return StatelessMcp.Error(request["id"], -32601, "Method not found: ping");
+        var response = HandleRequest(request, connection, disconnected);
+        if (response is not null)
+            StatelessMcp.Complete(response, method);
+        return response;
+    }
+
+    public JsonObject? HandleRequest(JsonObject req) => HandleRequest(req, "", default);
+
+    /// <param name="connection">Sets apart the requests of one session key that come from several conversations, whose
+    /// JSON-RPC ids can be equal (stateless HTTP); empty when the session belongs to one client.</param>
+    /// <param name="disconnected">Cancelled when the client that sent the request has gone.</param>
+    private JsonObject? HandleRequest(JsonObject req, string connection, CancellationToken disconnected)
     {
         NativeSafety.Session.Value ??= stdioSession;
         string? method = req["method"]?.GetValue<string>();
@@ -176,8 +210,8 @@ public sealed class McpServer
             try
             {
                 NativeJournal.Agent.Value = agents.GetValueOrDefault(NativeSafety.Session.Value ?? stdioSession) ?? (NativeSafety.Session.Value == stdioSession ? NativeJournal.Identify(Environment.GetEnvironmentVariable("NEXUS_AGENT")) : null);
-                var requestKey = (NativeSafety.Session.Value ?? stdioSession) + ":" + id?.ToJsonString();
-                using var cancellation = new CancellationTokenSource();
+                var requestKey = (NativeSafety.Session.Value ?? stdioSession) + ":" + connection + id?.ToJsonString();
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(disconnected);
                 requests[requestKey] = cancellation;
                 if (cancelledRequests.TryRemove(requestKey, out _))
                 {
@@ -643,21 +677,67 @@ public sealed class McpServer
         if (agent is not null)
             agents[key] = agent;
         var method = request["method"]?.ToString();
-        // ping is not part of the 2026-07-28 revision: like any method it does not have, it answers 404.
-        if (method == "ping")
+        // On stateless HTTP a client cancels by closing its connection. That revision keeps notifications/cancelled for
+        // stdio: here its id could name the request of another conversation, so it cancels nothing.
+        var response = method switch
         {
-            await WriteHttpResponseAsync(stream, 404, "application/json", Encoding.UTF8.GetBytes(StatelessMcp.Error(id, -32601, "Method not found: ping").ToJsonString()));
-            return;
-        }
-        var response = HandleRequest(request);
+            "notifications/cancelled" => null,
+            "tools/call" => await CallWhileConnectedAsync(stream, request),
+            _ => HandleStateless(request),
+        };
         if (response is null)
         {
             await WriteHttpResponseAsync(stream, 202, "application/json", []);
             return;
         }
         var notFound = response["error"]?["code"]?.GetValue<int>() == -32601;
-        StatelessMcp.Complete(response, method);
         await WriteHttpResponseAsync(stream, notFound ? 404 : 200, "application/json", Encoding.UTF8.GetBytes(response.ToJsonString()));
+    }
+
+    /// <summary>Runs one tool call while watching its connection: a client that leaves cancels its own call, so no later
+    /// step reaches the phone (MCP 2026-07-28, Streamable HTTP).</summary>
+    private async Task<JsonObject?> CallWhileConnectedAsync(Stream stream, JsonObject request)
+    {
+        using var disconnected = new CancellationTokenSource();
+        using var answered = new CancellationTokenSource();
+        var watch = WatchDisconnectAsync(stream, disconnected, answered.Token);
+        try
+        {
+            return HandleStateless(request, Guid.NewGuid().ToString("N") + ":", disconnected.Token);
+        }
+        finally
+        {
+            // The watcher may be writing: the answer only starts once it has stopped.
+            answered.Cancel();
+            await watch;
+        }
+    }
+
+    private static readonly byte[] InterimResponse = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
+
+    /// <summary>Cancels <paramref name="disconnected"/> once the client has closed its connection, until
+    /// <paramref name="answered"/>. A reset says it at once. An orderly end of stream does not: closing the socket (what
+    /// HTTP clients do to abort) and closing only its sending side (a client that still waits for the answer) send the
+    /// same FIN. Only a write tells them apart: a closed socket answers it with a reset. So an end of stream, and nothing
+    /// else, is followed by interim responses (100 Continue, which HTTP lets a server send before any final response and
+    /// clients must skip): the reset they get cancels the call, and a client still reading keeps it.</summary>
+    private static async Task WatchDisconnectAsync(Stream stream, CancellationTokenSource disconnected, CancellationToken answered)
+    {
+        try
+        {
+            var ignored = new byte[256];
+            while (await stream.ReadAsync(ignored, answered) > 0)
+            {
+                // One request per connection (Connection: close): anything more the client sends is not read as one.
+            }
+            for (var wait = 50; ; wait = 1000)
+            {
+                await stream.WriteAsync(InterimResponse, CancellationToken.None);
+                await Task.Delay(wait, answered);
+            }
+        }
+        catch (OperationCanceledException) { /* the call ended first */ }
+        catch (Exception error) when (error is IOException or ObjectDisposedException) { disconnected.Cancel(); }
     }
 
     private void CloseSession(string session)

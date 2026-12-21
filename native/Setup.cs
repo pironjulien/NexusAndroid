@@ -10,7 +10,7 @@ using System.Xml.Linq;
 namespace NexusAndroid;
 
 /// <summary>Helper files the engine needs on this PC, outside the binary: Google's Platform Tools (adb) when none is
-/// installed, and the pinned scrcpy server (typing accents and emoji). Both are verified against published digests.</summary>
+/// installed, and the pinned scrcpy server (pinch zoom). Both are verified against published digests.</summary>
 public static class Tools
 {
     public const string Repository = "https://dl.google.com/android/repository/";
@@ -156,7 +156,7 @@ public static class Tools
             var data = Get(http, $"https://github.com/Genymobile/scrcpy/releases/download/v{ScrcpyVersion}/scrcpy-server-v{ScrcpyVersion}", 4L * 1024 * 1024);
             if (Convert.ToHexString(SHA256.HashData(data)) != ScrcpySha256)
             {
-                say("scrcpy server: unexpected SHA-256, file rejected (typing accents unavailable).");
+                say("scrcpy server: unexpected SHA-256, file rejected (pinch zoom unavailable).");
                 return false;
             }
             Directory.CreateDirectory(Folder);
@@ -168,7 +168,7 @@ public static class Tools
         }
         catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or TaskCanceledException or UnauthorizedAccessException)
         {
-            say($"scrcpy server not downloaded ({e.Message}); typing accents and emoji stays unavailable until setup runs again.");
+            say($"scrcpy server not downloaded ({e.Message}); pinch zoom stays unavailable until setup runs again.");
             return false;
         }
     }

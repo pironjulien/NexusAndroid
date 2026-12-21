@@ -32,14 +32,18 @@
 //     2, taille, octets                                                                      lecture d'écran
 //   `clip get` rend la colonne text (aucune ligne : vide ou pas du texte) ; `toasts` les colonnes seq, package, text,
 //   age_ms (âge en millisecondes à l'horloge du téléphone).
-//   Lecture d'écran (screen [--image none|scaled|full] [--max côté] [--format jpeg|lossless] [--quality q] [--quiet ms]),
-//   dans les octets :
+//   `clip keep` rend text, sensitive (1 : l'application qui a copié l'a marqué, Android 13+), plain (1 : texte brut
+//   seul) et garde le contenu entier ici ; `clip restore <texte>` le repose tel quel (image, fichier, mise en forme),
+//   le texte ne servant que si rien n'est gardé.
+//   `apps` : package, label (nom sous l'icône, dans la langue du téléphone) (vide sans icône), launcher (1 : a une icône)
+//   et activity (celle que l'icône ouvre) ; une ligne par icône, une par paquet sans icône.
+//   Lecture d'écran (screen [--image none|full]), dans les octets :
 //     état (sortie de STATUS_SH), rotation, largeur, hauteur de l'affichage 0,
 //     arbre : 0, nombre de nœuds, puis par nœud (ordre du document de `uiautomator dump`) texte, resource-id, classe,
-//             paquet, content-desc, drapeaux (bits dans l'ordre de walk), limites visibles x1 y1 x2 y2, profondeur
+//             paquet, content-desc, état (stateDescription, sinon position d'un curseur), drapeaux (bits dans l'ordre de walk), limites visibles x1 y1 x2 y2, profondeur
 //             (0 pour la racine), ordre de dessin parmi ses frères (getDrawingOrder) ; ou 1, message
-//     image : 0, largeur et hauteur de la capture, taille, octets (JPEG, ou avec --format lossless WebP sans perte dès
-//             Android 11, PNG avant ; --quality est alors l'effort de compression) ; 1, message ; 2 (non demandée)
+//     image : 0, largeur et hauteur de la capture, taille, octets (PNG) ; 1, message ; 2 (non demandée) ; 3 (l'écran a
+//             changé pendant chaque essai : aucune image, les zones à masquer pourraient être périmées)
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
@@ -49,7 +53,6 @@ import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.LocalServerSocket;
-import android.os.Build;
 import android.net.LocalSocket;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -90,8 +93,7 @@ public final class NexusQuery {
 
     // Lecteur d'écran.
     private static final long UI_IDLE_MS = 45_000;  // sans lecture d'écran : UiAutomation rendue aux autres outils
-    private static final long QUIET_MS = 1_000;  // calme attendu avant de lire l'arbre, comme `uiautomator dump`
-    private static final long SETTLE_MAX_MS = 3_000;  // écran jamais calme (vidéo) : arbre lu quand même après ce délai
+    private static final int IMAGE_TRIES = 3;  // écran qui bouge pendant la capture : nouvel essai, puis pas d'image
     private static final long STATUS_WAIT_MS = 3_000;
     private static final int MAX_NODES = 20_000;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;  // UiAutomation
@@ -99,7 +101,7 @@ public final class NexusQuery {
     // État lu dans le même échange : la commande STATE_SH de screen.py (mot pour mot, vérifié par les tests), puis le
     // pliage. Texte fixe : la requête n'y met rien. La ligne InsetsSource du clavier (type=ime, ITYPE_IME avant
     // Android 14) dit s'il est affiché et quelle zone il couvre : il n'est pas dans l'arbre (autre fenêtre).
-    static final String STATE_SH = "dumpsys power | grep mWakefulness=; { dumpsys window displays; dumpsys window "
+    static final String STATE_SH = "dumpsys power | grep -E 'mWakefulness=|lastUserActivityTime='; { dumpsys window displays; dumpsys window "
             + "policy; } | grep -E 'mCurrentFocus=|mFocusedApp=|isKeyguardShowing=|mShowingLockscreen=|"
             + "KeyguardShowing=|mIsShowing=|InsetsSource .*type=(ITYPE_IME|ime) '; true";
     static final String POSTURE_MARK = "@@NEXUS-POSTURE@@";
@@ -345,8 +347,11 @@ public final class NexusQuery {
         if ("clip".equals(argv[0])) {
             return clip(argv);
         }
+        if ("apps".equals(argv[0])) {
+            return apps();
+        }
         if (!"query".equals(argv[0])) { // lecture seule : ni insert, ni update, ni delete, ni call
-            return failure("Error: only `query`, `screen`, `toasts`, `clip` and `release` are served");
+            return failure("Error: only `query`, `screen`, `toasts`, `clip`, `apps` and `release` are served");
         }
         String uri = null, where = null, sort = null;
         String[] projection = null;
@@ -590,28 +595,127 @@ public final class NexusQuery {
         return buffer.toByteArray();
     }
 
+    // ---------------------------------------------------------------- applications du lanceur
+
+    private static Object packageManager;
+
+    /** Le gestionnaire de paquets avec les ressources des applications (leurs noms affichés) : il faut un contexte, que
+     *  scrcpy obtient de la même façon (ActivityThread du système). Créé une fois, sur un fil qui a son Looper. */
+    private static synchronized Object packages() throws Exception {
+        if (packageManager != null) {
+            return packageManager;
+        }
+        Object[] found = {null};
+        Throwable[] error = {null};
+        Thread starter = new Thread(() -> {
+            try {
+                Looper.prepare();
+                Class<?> type = Class.forName("android.app.ActivityThread");
+                Object system = type.getMethod("systemMain").invoke(null);
+                Object context = type.getMethod("getSystemContext").invoke(system);
+                found[0] = Class.forName("android.content.Context").getMethod("getPackageManager").invoke(context);
+            } catch (Throwable e) {
+                error[0] = e;
+            }
+        });
+        starter.start();
+        starter.join(QUERY_WAIT_MS);
+        if (found[0] == null) {
+            throw new IllegalStateException("package manager unavailable (" + error[0] + ")");
+        }
+        packageManager = found[0];
+        return packageManager;
+    }
+
+    private static byte[] apps() {
+        try {
+            Object manager = packages();
+            Class<?> intentType = Class.forName("android.content.Intent");
+            Object intent = intentType.getConstructor(String.class).newInstance("android.intent.action.MAIN");
+            intentType.getMethod("addCategory", String.class).invoke(intent, "android.intent.category.LAUNCHER");
+            Class<?> managerType = Class.forName("android.content.pm.PackageManager");
+            Class<?> resolveType = Class.forName("android.content.pm.ResolveInfo");
+            Method label = resolveType.getMethod("loadLabel", managerType);
+            List<String[]> rows = new ArrayList<>();
+            for (Object item : (List<?>) managerType.getMethod("queryIntentActivities", intentType, int.class)
+                    .invoke(manager, intent, 0)) {
+                Object activity = resolveType.getField("activityInfo").get(item);
+                String name = (String) activity.getClass().getField("packageName").get(activity);
+                rows.add(new String[] {name, String.valueOf(label.invoke(item, manager)), "1",
+                        (String) activity.getClass().getField("name").get(activity)});
+            }
+            // Les autres paquets (services, bibliothèques) n'ont pas de nom sous une icône : label vide, sans le coût de
+            // charger les ressources de chacun.
+            for (Object item : (List<?>) managerType.getMethod("getInstalledPackages", int.class).invoke(manager, 0)) {
+                String name = (String) item.getClass().getField("packageName").get(item);
+                if (rows.stream().noneMatch(row -> row[0].equals(name))) {
+                    rows.add(new String[] {name, "", "0", ""});
+                }
+            }
+            return table(new String[] {"package", "label", "launcher", "activity"}, rows);
+        } catch (InvocationTargetException e) {
+            return failure("Error: apps (" + e.getCause() + ")");
+        } catch (Throwable e) {
+            return failure("Error: apps (" + e + ")");
+        }
+    }
+
     // ---------------------------------------------------------------- presse-papiers
+
+    /** Contenu entier du presse-papiers le temps d'un collage : une image ou un fichier copié n'est pas du texte. */
+    private static volatile ClipData keptClip;
+
+    /** ClipDescription.EXTRA_IS_SENSITIVE : posé par les gestionnaires de mots de passe (Android 13+). */
+    private static boolean sensitive(ClipData clip) {
+        PersistableBundle extras = clip.getDescription().getExtras();
+        return extras != null && extras.getBoolean("android.content.extra.IS_SENSITIVE");
+    }
+
+    private static boolean plain(ClipData clip) {
+        return clip.getItemCount() == 1 && clip.getItemAt(0).getText() != null
+                && clip.getItemAt(0).getHtmlText() == null && clip.getItemAt(0).getUri() == null
+                && clip.getItemAt(0).getIntent() == null;
+    }
 
     private static byte[] clip(String[] argv) {
         try {
-            if (argv.length == 2 && "get".equals(argv[1])) {
+            if (argv.length == 2 && ("get".equals(argv[1]) || "keep".equals(argv[1]))) {
                 ClipData clip = (ClipData) clipboardCall("getPrimaryClip", null);
                 CharSequence value = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
                 List<String[]> rows = new ArrayList<>();
-                if (value != null) {
-                    rows.add(new String[] {value.toString()});
+                if ("get".equals(argv[1])) {
+                    if (value != null) {
+                        rows.add(new String[] {value.toString()});
+                    }
+                    return table(new String[] {"text"}, rows);
                 }
-                return table(new String[] {"text"}, rows);
+                keptClip = clip;
+                if (clip != null) {
+                    rows.add(new String[] {value == null ? "" : value.toString(), sensitive(clip) ? "1" : "0",
+                            plain(clip) ? "1" : "0"});
+                }
+                return table(new String[] {"text", "sensitive", "plain"}, rows);
             }
-            if (argv.length == 3 && "set".equals(argv[1])) {
-                ClipData clip = ClipData.newPlainText(null, argv[2]);
-                PersistableBundle extras = new PersistableBundle();
+            if (argv.length == 3 && ("set".equals(argv[1]) || "restore".equals(argv[1]))) {
+                // `set` colle un texte pendant que le contenu gardé attend : seul `restore` le rend, puis l'oublie.
+                boolean restore = "restore".equals(argv[1]);
+                ClipData clip = restore ? keptClip : null;
+                if (clip == null) {
+                    clip = ClipData.newPlainText(null, argv[2]);
+                }
+                PersistableBundle extras = clip.getDescription().getExtras();
+                if (extras == null) {
+                    extras = new PersistableBundle();
+                }
                 extras.putBoolean(SUPPRESS_OVERLAY, true);
                 clip.getDescription().setExtras(extras);
                 clipboardCall("setPrimaryClip", clip);
+                if (restore) {
+                    keptClip = null;
+                }
                 return empty();
             }
-            return failure("Error: clip get | clip set <text>");
+            return failure("Error: clip get | keep | set <text> | restore <text>");
         } catch (InvocationTargetException e) {
             return failure("Error: clipboard (" + e.getCause() + ")");
         } catch (Throwable e) {
@@ -663,35 +767,14 @@ public final class NexusQuery {
     }
 
     private static byte[] screen(String[] argv) {
-        String image = "none", format = "jpeg";
-        int maxSide = 1280, quality = 90;
-        long quietMs = QUIET_MS;  // --quiet 0 : arbre de l'instant (relecture entre les deux appuis d'un double appui)
-        for (int i = 1; i < argv.length; i += 2) {
-            if (i + 1 >= argv.length) {
-                return failure("Error: missing value for " + argv[i]);
-            }
-            try {
-                switch (argv[i]) {
-                    case "--image": image = argv[i + 1]; break;
-                    case "--max": maxSide = Integer.parseInt(argv[i + 1]); break;
-                    case "--format": format = argv[i + 1]; break;
-                    case "--quality": quality = Integer.parseInt(argv[i + 1]); break;
-                    case "--quiet": quietMs = Long.parseLong(argv[i + 1]); break;
-                    default: return failure("Error: unsupported option " + argv[i]);
-                }
-            } catch (NumberFormatException e) {
-                return failure("Error: bad number for " + argv[i]);
-            }
-        }
-        if (!image.equals("none") && !image.equals("scaled") && !image.equals("full")
-                || !format.equals("jpeg") && !format.equals("lossless") && !format.equals("png")
-                || maxSide < 16 || quality < 0 || quality > 100 || quietMs < 0 || quietMs > QUIET_MS) {
-            return failure("Error: bad screen options");
+        boolean image = argv.length == 3 && "full".equals(argv[2]);
+        if (argv.length != 1 && (argv.length != 3 || !"--image".equals(argv[1]) || !image && !"none".equals(argv[2]))) {
+            return failure("Error: screen [--image none|full]");
         }
         synchronized (SCREEN_LOCK) {
             lastScreen = System.currentTimeMillis();
             try {
-                return snapshot(image, maxSide, format, quality, quietMs);
+                return snapshot(image);
             } catch (Throwable e) {
                 return failure("Error: screen read failed (" + e + ")");
             } finally {
@@ -700,7 +783,27 @@ public final class NexusQuery {
         }
     }
 
-    private static byte[] snapshot(String image, int maxSide, String format, int quality, long quietMs) throws Exception {
+    /** Une lecture de l'écran : état, taille de l'affichage 0 et arbre. */
+    private static final class View {
+        String state;
+        int rotation, width, height, count;
+        byte[] nodes;
+        String error;
+
+        /** Même écran, à l'heure du dernier toucher près (elle avance toute seule). */
+        boolean same(View other) {
+            return error == null && other.error == null && rotation == other.rotation && width == other.width
+                    && height == other.height && Arrays.equals(nodes, other.nodes)
+                    && steady(state).equals(steady(other.state));
+        }
+
+        private static String steady(String state) {
+            return state == null ? "" : state.replaceAll("(?m)^.*lastUserActivityTime=.*$", "");
+        }
+    }
+
+    private static View view() {
+        View view = new View();
         Process status = null;
         try {
             status = new ProcessBuilder("sh", "-c", STATUS_SH).redirectErrorStream(true).start();
@@ -708,104 +811,97 @@ public final class NexusQuery {
         } catch (IOException e) {
             // état relu par le PC
         }
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        DataOutputStream body = new DataOutputStream(buffer);
-        int rotation = 0, width = 0, height = 0;
         try {
             Object global = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance")
                     .invoke(null);
             Display display = (Display) global.getClass().getMethod("getRealDisplay", int.class).invoke(global, 0);
-            rotation = display.getRotation();
+            view.rotation = display.getRotation();
             Point size = new Point();
             display.getRealSize(size);
-            width = size.x;
-            height = size.y;
+            view.width = size.x;
+            view.height = size.y;
         } catch (Throwable e) {
             // taille inconnue : le PC repasse par uiautomator (limites non rognables)
         }
-        UiAutomation ua = null;
         ByteArrayOutputStream tree = new ByteArrayOutputStream();
-        DataOutputStream nodes = new DataOutputStream(tree);
-        String treeError = null;
         int[] count = {0};
         try {
-            if (width <= 0 || height <= 0) {
+            if (view.width <= 0 || view.height <= 0) {
                 throw new IllegalStateException("display 0 size unknown");
             }
-            ua = connect();
-            if (quietMs > 0) {
-                try {
-                    ua.waitForIdle(quietMs, SETTLE_MAX_MS);
-                } catch (TimeoutException e) {
-                    // écran toujours en mouvement : arbre de l'instant présent
-                }
-            }
-            AccessibilityNodeInfo root = ua.getRootInActiveWindow();
+            AccessibilityNodeInfo root = connect().getRootInActiveWindow();
             if (root == null) {
-                treeError = "ERROR: null root node returned by UiTestAutomationBridge.";
+                view.error = "ERROR: null root node returned by UiTestAutomationBridge.";
             } else {
-                walk(root, nodes, count, width, height, 0);
+                walk(root, new DataOutputStream(tree), count, view.width, view.height, 0);
             }
         } catch (Throwable e) {
-            treeError = "UI tree unavailable (" + e + ")";
-            ua = null;
+            view.error = "UI tree unavailable (" + e + ")";
             release();  // connexion douteuse : rouverte à la prochaine lecture, ou laissée à `uiautomator dump`
         }
-        byte[] encoded = null;
-        int shotWidth = 0, shotHeight = 0;
+        view.nodes = tree.toByteArray();
+        view.count = count[0];
+        view.state = status == null ? null : statusOutput(status);
+        return view;
+    }
+
+    /**
+     * L'écran et, à la demande, sa capture : l'arbre et l'état sont relus juste après la capture, avant la compression
+     * (la partie longue), et l'image n'est rendue que si rien n'a bougé entre les deux.
+     */
+    private static byte[] snapshot(boolean image) throws Exception {
+        View view = view();
+        Bitmap shot = null;
         String imageError = null;
-        if (!image.equals("none")) {
+        boolean moving = false;
+        for (int attempt = 0; image && attempt < IMAGE_TRIES; attempt++) {
             try {
-                if (ua == null) {
-                    ua = connect();
-                }
-                Bitmap shot = ua.takeScreenshot();
-                if (shot == null) {
-                    imageError = "no screenshot";
-                } else {
-                    shotWidth = shot.getWidth();
-                    shotHeight = shot.getHeight();
-                    Bitmap pixels = shot.getConfig() == Bitmap.Config.HARDWARE
-                            ? shot.copy(Bitmap.Config.ARGB_8888, false) : shot;
-                    double factor = image.equals("full") ? 1.0
-                            : Math.min(1.0, (double) maxSide / Math.max(shotWidth, shotHeight));
-                    if (factor < 1.0) {
-                        // Arrondi au pair le plus proche, comme round() de Python : la taille que viserait le PC.
-                        pixels = Bitmap.createScaledBitmap(pixels, (int) Math.rint(shotWidth * factor),
-                                (int) Math.rint(shotHeight * factor), true);
-                    }
-                    ByteArrayOutputStream out = new ByteArrayOutputStream(256 * 1024);
-                    // Sans perte : le PC noircit les codes, dessine les numéros puis réencode en WebP ; un JPEG ici
-                    // laissait ses artefacts sur le petit texte (double compression). WebP sans perte dès Android 11.
-                    Bitmap.CompressFormat how = format.equals("png") ? Bitmap.CompressFormat.PNG : !format.equals("lossless") ? Bitmap.CompressFormat.JPEG
-                            : Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSLESS : Bitmap.CompressFormat.PNG;
-                    pixels.compress(how, quality, out);
-                    encoded = out.toByteArray();
-                }
+                shot = connect().takeScreenshot();
             } catch (Throwable e) {
                 imageError = "screenshot failed (" + e + ")";
+                break;
             }
+            if (shot == null) {
+                imageError = "no screenshot";
+                break;
+            }
+            View after = view();
+            moving = view.error == null && !view.same(after);
+            if (!moving) {
+                break;
+            }
+            shot = null;
+            view = after;
         }
-        text(body, status == null ? null : statusOutput(status));
-        body.writeInt(rotation);
-        body.writeInt(width);
-        body.writeInt(height);
-        if (treeError == null) {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        DataOutputStream body = new DataOutputStream(buffer);
+        text(body, view.state);
+        body.writeInt(view.rotation);
+        body.writeInt(view.width);
+        body.writeInt(view.height);
+        if (view.error == null) {
             body.writeInt(0);
-            body.writeInt(count[0]);
-            tree.writeTo(body);
+            body.writeInt(view.count);
+            body.write(view.nodes);
         } else {
             body.writeInt(1);
-            text(body, treeError);
+            text(body, view.error);
         }
-        if (image.equals("none")) {
+        if (!image) {
             body.writeInt(2);
-        } else if (encoded != null) {
+        } else if (shot != null) {
+            Bitmap pixels = shot.getConfig() == Bitmap.Config.HARDWARE
+                    ? shot.copy(Bitmap.Config.ARGB_8888, false) : shot;
+            ByteArrayOutputStream out = new ByteArrayOutputStream(256 * 1024);
+            // Sans perte : le PC noircit les codes, dessine les numéros puis réencode en WebP.
+            pixels.compress(Bitmap.CompressFormat.PNG, 100, out);
             body.writeInt(0);
-            body.writeInt(shotWidth);
-            body.writeInt(shotHeight);
-            body.writeInt(encoded.length);
-            body.write(encoded);
+            body.writeInt(shot.getWidth());
+            body.writeInt(shot.getHeight());
+            body.writeInt(out.size());
+            out.writeTo(body);
+        } else if (moving) {
+            body.writeInt(3);
         } else {
             body.writeInt(1);
             text(body, imageError);
@@ -851,6 +947,7 @@ public final class NexusQuery {
         text(out, xmlSafe(node.getClassName()));
         text(out, xmlSafe(node.getPackageName()));
         text(out, xmlSafe(node.getContentDescription()));
+        text(out, xmlSafe(state(node)));
         int flags = (node.isCheckable() ? 1 : 0) | (node.isChecked() ? 1 << 1 : 0) | (node.isClickable() ? 1 << 2 : 0)
                 | (node.isEnabled() ? 1 << 3 : 0) | (node.isFocusable() ? 1 << 4 : 0) | (node.isFocused() ? 1 << 5 : 0)
                 | (node.isScrollable() ? 1 << 6 : 0) | (node.isLongClickable() ? 1 << 7 : 0)
@@ -879,10 +976,46 @@ public final class NexusQuery {
         int children = node.getChildCount();
         for (int i = 0; i < children; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null && child.isVisibleToUser()) {
+            // Compose marque parfois « non visible » le support d'une vue Android dont le contenu, lui, est affiché.
+            if (child != null && (child.isVisibleToUser() || String.valueOf(child.getClassName())
+                    .startsWith("androidx.compose.ui.viewinterop"))) {
                 walk(child, out, count, width, height, depth + 1);
             }
         }
+    }
+
+    private static final Method STATE_DESCRIPTION = nodeMethod("getStateDescription");  // Android 11+
+
+    private static Method nodeMethod(String name) {
+        try {
+            return AccessibilityNodeInfo.class.getMethod(name);
+        } catch (NoSuchMethodException e) {
+            return null;
+        }
+    }
+
+    /** État dit par l'application (« 50 % », « Lecture en cours »), sinon la position d'un curseur ou d'une jauge. */
+    private static CharSequence state(AccessibilityNodeInfo node) {
+        if (STATE_DESCRIPTION != null) {
+            try {
+                CharSequence said = (CharSequence) STATE_DESCRIPTION.invoke(node);
+                if (said != null && said.length() > 0) {
+                    return said;
+                }
+            } catch (ReflectiveOperationException e) {
+                // état illisible : la position suffit
+            }
+        }
+        AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
+        if (range == null || !(range.getMax() > range.getMin()) || Float.isInfinite(range.getMax())
+                || Float.isInfinite(range.getMin())) {
+            return null;
+        }
+        return number(range.getCurrent()) + " (" + number(range.getMin()) + "-" + number(range.getMax()) + ")";
+    }
+
+    private static String number(float value) {
+        return value == Math.rint(value) ? String.valueOf((long) value) : String.valueOf(Math.round(value * 100) / 100f);
     }
 
     /** Texte comme l'écrit `uiautomator dump` : vide pour null, caractères interdits en XML remplacés par un point. */

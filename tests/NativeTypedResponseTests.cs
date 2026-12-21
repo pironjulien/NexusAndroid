@@ -22,28 +22,29 @@ public sealed class NativeTypedResponseTests
 
     /// <summary>SHA-256 of each tool's {name, inputSchema, outputSchema, annotations} in the Python reference
     /// (json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=True)), captured on 30/10/2026.</summary>
-    // 1.0.10: every tool takes `device` (several phones on ADB) on purpose.
+    // 1.0.10: every tool takes `device` (several phones on ADB) on purpose. Then its text was shortened, `apps` gained
+    // action list and query, and settings' `changed` compares the value before and after.
     private static readonly Dictionary<string, string> ReferenceDigests = new(StringComparer.Ordinal)
     {
-        ["look"] = "85fd7c923bae9d26dbef762437917364dd7c0804f185aef75ce6f0ae38c6d68f",
-        ["act"] = "d9c4c6dee746e182a3ec5ec5dd90b43aa23c1d824521f01adcbb7d025f8cafcd",
-        ["launch"] = "4460d2ec488a394f38dfd476c33f32c8ce1f52e1d56043452b588e541d2203bf",
-        ["messages"] = "2794f66c869756f4819c30737ad0a25456da1ffb7de30c29015ae7610021e00b",
-        ["draft"] = "3b1d2c52dd7766e64f4bbe9554f9439992f8a1ad248c4bb3ab73239d746fbb3e",
-        ["notifications"] = "a69d8e696b97ed3101183aba3874d63194dd6be36a15b5146c4d7c0cbde44295",
-        ["files"] = "c753e6250e7784779ea5de732ccefb8a28a027e5c158fe4a34a51cc8d5aa1fcb",
-        ["capture"] = "0d7d13b6dff1463534ae984a2c600a977b3748e6d53e554931a829e85b486236",
+        ["look"] = "c82507e9366c4d61cd6765e0eacab1c36b95cb7341614bb5524daf8f70b0f79e",
+        ["act"] = "face88b944b1fc2ff58785f06b0b19868982fac4d72b5778b910416ce4e7ac1f",
+        ["launch"] = "43aad38bd1df75399ce57514dd82a9b74834d365b2ffbdbde2f2462b5ad52ec4",
+        ["messages"] = "8d260b2fb6ca108a94a0911dec555f556fd6c9585e4a0523689aad902a64c594",
+        ["draft"] = "2bfc7f073482b847deae683eb3b51d053425e96a94379d8d5fdc04437f98e3b3",
+        ["notifications"] = "635cd964556e7baefb39f92ebf9ad62bda6bb282c6024a2bc61ee2c33a6c92d3",
+        ["files"] = "7ec9424e5b2feeaa3af78def2cb354e8dd965f967d6bb49ff87665cc2f3fef81",
+        ["capture"] = "53e6f8bf694c3123727bc7d2a778107eb6a2c77fb0c7a2a00234eaab9bca2a03",
         // 1.0.2: kind "tool" (the server's own journal) and `failures` added on purpose.
-        ["logs"] = "60dc27d4eb3dbcdd827924011194f5c5b73348008892f5a0af85de59729d3550",
-        ["clipboard"] = "649a945c65845973201ba23f4c56cf0c09a04886a0e5e3609c93308ff2d0a765",
-        ["info"] = "6d14f85269c3e32381f9bc3bf5dec80c223b3fb620d1f96b352cbf1ecdb89978",
-        ["settings"] = "0815c3bf4c753ef4ada17b1b77edfe16778a74178e031e6f11e68f96ecdc3acf",
-        ["functions"] = "0a207634f0029705085ef0be2903e85cc07aebdb201c79cac341879b9932a9b2",
-        ["web"] = "c1584b62b72476a210a57f6c9d10dfb1e0a5a53e9c2e80dbf66581cc9bbbc245",
-        ["apps"] = "d08ea58ad2de16cf7fb8e9b9a29c17f0c930af98f657d5b99125eec9c04b73a7",
-        ["map"] = "383e503730ea1d14e0e7199b0ce762a44faf7b6d75abe88ae1e8d85ead2c4123",
-        ["phone"] = "a4a2edc19bcf1114bd2f8e55a6f010800fcb5a3ca332c63e1d0cf1ea73dbe35f",
-        ["checkup"] = "0122ca87c14f9f259ef512aa580a10ca285965dabb779e37147c2012775ebcb2",
+        ["logs"] = "36a7af4af6fba76fec09e245196cc4977a88e9ceaf018876880c2aab19189b14",
+        ["clipboard"] = "aa87300042c4d15147358de213125e58a9a01f8c0c1570effa42888861908fcf",
+        ["info"] = "7d99f7efa32ebbc7eb3ae79c397c41b2355612a265c8922a437e0db7de614f18",
+        ["settings"] = "6382efe4845ef85fba101b9bbcaa90aa25bb5d4d9709a117de4eb0c24d81df0d",
+        ["functions"] = "a4ce35eff685ec003ed5e4906f10598f8bf1442d1ae6ca37b074afdaecbed3ec",
+        ["web"] = "2fe5a7b72fd5df1a6669ab5acc5e484dbf06e390cbed2693c5d43f81f317be3c",
+        ["apps"] = "71207c5a942cb2e068dd918ed0f95075401d52f3dce45c6e47cb75cce3c272a2",
+        ["map"] = "ec11840611be0ff1ceae199315aad17fe4b7c279c9d857e23203e8e1e3dd95e9",
+        ["phone"] = "626789b3a61210943eb40086d478b9f45c76c5b49f5c2158562258b686e81248",
+        ["checkup"] = "3cdb88cf8c80eab944d9b38533b4ba070a949e55237d972b2e2d540c497ce031",
     };
 
     /// <summary>Tools that advertise an outputSchema in the reference; every other tool has none.</summary>

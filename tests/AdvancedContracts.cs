@@ -123,7 +123,7 @@ internal static class AdvancedContracts
         {
             using var page = new DevToolsFixture("https://paypal.com/account", "https://paypal.com/account", "fixture must stay private");
             adb.Port = page.Port;
-            Check(Refused(() => engine.Execute("web", new()), "before DevTools"), "protected catalog read");
+            Check(Refused(() => engine.Execute("web", new JsonObject { ["tab"] = 1 }), "before DevTools"), "protected catalog read");
             Check(page.Evaluations == 0, "protected script executed");
             Check(adb.Commands.Count(c => c.StartsWith("forward tcp:0", StringComparison.Ordinal)) == adb.Commands.Count(c => c.StartsWith("forward --remove", StringComparison.Ordinal)), "forward leaked");
             adb.Port = 0;
@@ -132,7 +132,7 @@ internal static class AdvancedContracts
         {
             using var page = new DevToolsFixture("https://example.org/article", "https://franceconnect.gouv.fr/", "fixture protected destination");
             adb.Port = page.Port;
-            Check(Refused(() => engine.Execute("web", new()), "nothing returned"), "protected redirect returned");
+            Check(Refused(() => engine.Execute("web", new JsonObject { ["tab"] = 1 }), "nothing returned"), "protected redirect returned");
             Check(page.Evaluations == 1, "read fixture did not exercise CDP");
             adb.Port = 0;
         });
@@ -141,9 +141,9 @@ internal static class AdvancedContracts
             using var page = new DevToolsFixture("https://example.org/article", "https://example.org/article", "Contact fixtureperson@example.org\nVotre code :\n482913\nPublic value 1889");
             adb.Port = page.Port;
             foreach (var secret in new[] { "fixtureperson", "482913" })
-                Check(Text(engine.Execute("web", new JsonObject { ["query"] = secret })).Length == 0, "masked query inferred secret line");
-            Check(Text(engine.Execute("web", new JsonObject { ["query"] = "1889" })).Contains("1889"), "public query broken");
-            var all = Text(engine.Execute("web", new()));
+                Check(Text(engine.Execute("web", new JsonObject { ["tab"] = 1, ["query"] = secret })) == "com.android.chrome · Fixture article\nhttps://example.org/article\n(no line matches the query)", "masked query inferred secret line");
+            Check(Text(engine.Execute("web", new JsonObject { ["tab"] = 1, ["query"] = "1889" })).Contains("1889"), "public query broken");
+            var all = Text(engine.Execute("web", new JsonObject { ["tab"] = 1 }));
             Check(!all.Contains("fixtureperson") && !all.Contains("482913") && all.Contains("https://example.org/next") && !all.Contains("javascript:"), "read output did not mask/filter links");
             adb.Port = 0;
         });
@@ -160,7 +160,7 @@ internal static class AdvancedContracts
         {
             using var page = new DevToolsFixture("https://example.org/article", "https://example.org/article", "Été à Noël, l'œuvre de 東京");
             adb.Port = page.Port;
-            var all = Text(engine.Execute("web", new()));
+            var all = Text(engine.Execute("web", new JsonObject { ["tab"] = 1 }));
             Check(all.Contains("Été à Noël, l'œuvre de 東京") && !all.Contains("\\u00"), "page text escaped: " + all);
             adb.Port = 0;
         });
@@ -168,9 +168,9 @@ internal static class AdvancedContracts
         {
             using var page = new DevToolsFixture("https://example.org/article", "", "fixture absent URL");
             adb.Port = page.Port;
-            Check(Refused(() => engine.Execute("web", new()), "nothing returned"), "missing actual URL returned");
+            Check(Refused(() => engine.Execute("web", new JsonObject { ["tab"] = 1 }), "nothing returned"), "missing actual URL returned");
             page.Exception = true;
-            Check(Refused(() => engine.Execute("web", new()), "refused"), "CDP exception hidden");
+            Check(Refused(() => engine.Execute("web", new JsonObject { ["tab"] = 1 }), "refused"), "CDP exception hidden");
             adb.Port = 0;
         });
 
@@ -365,7 +365,7 @@ sealed class FixtureAdb(FixturePhone phone) : AdbClient("offline-fixture-never-s
         if (command.Contains("execute-app-function"))
             return "answer";
         if (command.Contains("'/proc/net/unix'"))
-            return Port > 0 ? "0 0 0 @chrome_devtools_remote\n" : "";
+            return Port > 0 ? "0000000000000000: 00000002 00000000 00010000 0001 01 4242 @chrome_devtools_remote\n" : "";
         if (command.Contains("'dumpsys' 'activity' 'activities'"))
             return Activity.Length > 0 ? Activity : "topResumedActivity=ActivityRecord{x u0 " + phone.Package + "/.Main t1}";
         if (command.Contains("'settings' 'list' 'system'"))

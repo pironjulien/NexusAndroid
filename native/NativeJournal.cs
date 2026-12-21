@@ -18,6 +18,12 @@ public static class NativeJournal
         public string? Last { get; set; }
         /// <summary>The error that stopped an act on a failed or refused step (link lost excluded: effect unknown).</summary>
         public Exception? StepError { get; set; }
+        /// <summary>The call sent something whose effect was not read back (an act step, a launch that did not arrive).</summary>
+        public bool Unverified { get; set; }
+        /// <summary>Time the call was held because the user had the phone in hand, in milliseconds (added up by the
+        /// engine). The call's line gives the total, each step's line its own share.</summary>
+        public double WaitedMs { get; set; }
+        internal double WaitedWritten { get; set; }
     }
     public static readonly AsyncLocal<Call?> Current = new();
     private static readonly object Gate = new();
@@ -73,7 +79,23 @@ public static class NativeJournal
         text = text.TrimEnd('.', ',', ';', ' ', '-');
         return text.Length == 0 ? null : text;
     }
+    /// <summary>Same for an error: what adb said is cut with the rest, so its cause from a closed list is added back.</summary>
+    internal static string? Detail(Exception error)
+    {
+        var start = Detail(error.Message);
+        return AdbFailure.CauseOf(error) is { } cause ? (start is null ? "" : start + ": ") + cause : start;
+    }
     public static void Write(string action, string? package, string outcome, double milliseconds, Exception? error = null)
+    {
+        var waited = 0.0;
+        if (Current.Value is { } call)
+        {
+            waited = call.WaitedMs - call.WaitedWritten;
+            call.WaitedWritten = call.WaitedMs;
+        }
+        WriteRow(action, package, outcome, milliseconds, error, waited);
+    }
+    private static void WriteRow(string action, string? package, string outcome, double milliseconds, Exception? error, double waited)
     {
         if (Off)
             return;
@@ -92,8 +114,15 @@ public static class NativeJournal
             if (error is not null)
             {
                 row["exception"] = error.GetType().Name;
-                row["detail"] = Detail(error.Message);
+                row["detail"] = Detail(error);
+                // Closed lists, never text of the screen or the phone: what adb failed on, which rule refused.
+                if (AdbFailure.CauseOf(error) is { } adb)
+                    row["adb"] = adb;
+                if (error is NativeSafety.GuardRefusal { Motif: { } motif })
+                    row["motif"] = motif;
             }
+            if (waited >= 1)
+                row["attente_ms"] = (int)Math.Round(waited);
             var folder = Path.Join(Home, "android", agent);
             lock (Gate)
             {
@@ -110,7 +139,7 @@ public static class NativeJournal
     {
         if (Current.Value is { } call)
             call.Step = call.Last;
-        Write(action, package, outcome, milliseconds, error);
+        WriteRow(action, package, outcome, milliseconds, error, Current.Value?.WaitedMs ?? 0);
     }
     /// <summary>The engine's own log, ~\.nexus\nexus-android\engine.log: start-up, restarts, clean-ups and the errors
     /// the engine keeps going after, which used to reach stderr only (lost with the AI app's console). Bounded: one
@@ -122,7 +151,7 @@ public static class NativeJournal
             return;
         try
         {
-            var line = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture) + " " + Program.Version + " pid " + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + " " + NativeSafety.Mask(what.Replace('\r', ' ').Replace('\n', ' '), personal: true) + (error is null ? "" : " · " + error.GetType().Name + (Detail(error.Message) is { } detail ? " " + detail : ""));
+            var line = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture) + " " + Program.Version + " pid " + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + " " + NativeSafety.Mask(what.Replace('\r', ' ').Replace('\n', ' '), personal: true) + (error is null ? "" : " · " + error.GetType().Name + (Detail(error) is { } detail ? " " + detail : ""));
             if (line.Length > 400)
                 line = line[..400];
             var path = EngineLogPath;
@@ -135,6 +164,26 @@ public static class NativeJournal
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException) {/* Logging never stops the engine. */}
+    }
+    private static readonly Dictionary<string, string> repeated = new(StringComparer.Ordinal);
+    /// <summary>A failure met again at each retry (idle timer): one line per cause, and another only once the cause
+    /// changes or after <see cref="EngineSettled"/>.</summary>
+    public static void EngineOnce(string what, Exception error)
+    {
+        var cause = error.GetType().Name + " " + Detail(error);
+        lock (Gate)
+        {
+            if (repeated.TryGetValue(what, out var last) && last == cause)
+                return;
+            repeated[what] = cause;
+        }
+        Engine(what, error);
+    }
+    /// <summary>What <see cref="EngineOnce"/> reported works again: its next failure is a new one.</summary>
+    public static void EngineSettled(string what)
+    {
+        lock (Gate)
+            repeated.Remove(what);
     }
     /// <summary>A server message: on stderr as before, and in engine.log.</summary>
     public static void Notice(string message)

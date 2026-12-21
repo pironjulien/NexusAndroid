@@ -2,5 +2,6 @@
 package android.os;
 
 public final class Looper {
+    public static void prepare() { throw new RuntimeException("stub"); }
     public static void prepareMainLooper() { throw new RuntimeException("stub"); }
 }

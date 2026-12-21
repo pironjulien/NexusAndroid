@@ -6,6 +6,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-12-21
+
+### Added
+- The element list says what a person sees: switches on or off, selected and disabled items, the value of a slider or a
+  gauge (`= 50 %`), and the description beside the text when it says something else.
+- `apps(action="list", query=…)` lists apps by the name under their icon and their package.
+- `look` names the routines of the app in front; a report counts the later steps a stopped batch did not run and says
+  when a gesture waited for the user to leave the phone.
+- The journal names the rule behind a refusal and the time a call was held because the user had the phone.
+
+### Changed
+- `act` answers with its text only (reports, then the updated list): Claude Code showed the structured part alone, so
+  the list and the notes never reached Claude, and two acts in three were followed by a `look`.
+- A gesture is judged when its effect shows, not at the first thing that moves on screen; before a following step, the
+  screen must also stand still. A `[N]` whose element only moved is followed when nothing else resembles it and it is
+  neither a send nor a payment button.
+- The summary to approve before a send, a call or a payment is a few readable lines instead of the whole screen in JSON;
+  the token stays bound to the whole screen.
+- Apps are found by the name under their icon (case and accents ignored) as well as by package; an ambiguous or unknown
+  name gives the candidates.
+- The engine prefers Google's Platform Tools adb to a copy bundled with another program such as scrcpy, and looks for adb
+  again when the copy in use was updated or removed; `checkup` names a newer installed copy. `NEXUS_ANDROID_ADB` keeps
+  priority.
+- The phone's screen timeout and last touch are no longer asked for around every gesture (two adb commands less).
+- `files` says how many entries are left out of a long folder, `notifications` how many are not shown, `look` how many
+  elements, `web` how much of a long page; `messages`, `notifications` and `web` answers stay under 50,000 characters.
+
+### Fixed
+- `swipe` is read back like the other gestures: it was always reported "~", which stopped the batch.
+- A gesture already sent is reported "?" when the screen cannot be read afterwards, no longer "✗"; the same for a scroll
+  or a paste cut by the link. An empty screen read while an app redraws no longer counts as an effect, nor as a text
+  that is gone.
+- `look` no longer announces a dialog on an ordinary page made of small controls, with the advice to go back.
+- A button and the label inside it, both with the same words, are one target; other ambiguous targets are listed.
+- `type` and `clear` wait up to 0.8 s for the field to take the focus; clearing an empty field is a success.
+- Typing gives back the image, the file or the styled text the user had copied, or says it could not.
+- A screen timeout of 5 or 30 minutes chosen by the user is no longer replaced by an older value.
+- `scroll` stays inside the list that was named and never starts on the on-screen keyboard.
+- A scroll, a swipe or the end of a drag may pass over a disabled element.
+- `open_url` says when the link did not open; `wait` needs a text and names it when it does not come.
+- `then="changes"` counts the unchanged elements and gives the full list when most of the screen is new;
+  `act(remember="name", steps=[])` forgets a routine: both were documented and missing.
+- A screen that keeps moving gives its text without an image instead of failing; `launch` and `draft` no longer report a
+  failure after the app was opened.
+- `launch` and `draft` on a phone that stays locked answer at once that the user must unlock it.
+- `draft` returns the exact step that sends it; its accord holds however the button is named.
+- Over HTTP (MCP 2026-07-28), closing the connection cancels the call: the phone receives no later step of an act the
+  user stopped. Two conversations whose requests have the same number no longer cancel each other, and each one gets its
+  image even when another conversation received the same.
+- The direct stdio server answers MCP 2026-07-28 requests in the form that revision asks for, as it announces.
+- `web` no longer reads a page of another app when the app in front has none: it lists the open pages. App, title and
+  address always come first, an empty search says so, and each listening DevTools socket is asked once, the app in front
+  first, with 10 seconds at most for the page lists.
+- `settings` waits up to 2 seconds for the requested value and says when it is not there.
+- `functions` says it needs Android 16 on older phones instead of calling a missing service.
+- The journal records successful waits and links; when adb fails, the journal and engine.log say why (offline,
+  unauthorized, unknown service, no space...) without keeping any text of the phone; a restore that keeps failing is
+  logged once per cause.
+- A price in a long product or mail text, "Commander vos appareils", and a scroll over a price no longer ask for an
+  accord; page up, page down, home and end keys neither.
+- The year of a written date and a postcode followed by its town are no longer masked as codes on a screen that says
+  "confirm" or "valid".
+
+### Security
+- A point given as `x,y` on the on-screen keyboard is refused: the keys are not in the element tree, so a press on Enter
+  or Send was judged on whatever lay behind the keyboard and could pass without the accord.
+- A label inside a button or a card is judged on that button: tapping "Total" inside a "Pay" card needs the accord.
+- Send, pay, buy, order, call and publish buttons are recognised in Spanish, Portuguese, German and Italian, and the most
+  common ones in Chinese, Japanese, Korean, Russian and Arabic, besides French and English; French gaps closed ("Je
+  commande", "Régler" on a payment screen, "Rejoindre l'appel", "Commenter").
+- More payment, bank, broker and password-manager apps are protected (Trade Republic, Robinhood, eToro, Venmo, Cash App,
+  Klarna, Chase, 1Password, LastPass, Dashlane, NordPass, Proton Pass...).
+- A lone password or token in the clipboard is hidden again, as documented, and so is any content its app marked
+  sensitive; file names, versions, links and addresses stay visible.
+- Text that looks like instructions aimed at an AI is flagged again in the response, as documented.
+- Cards, IBANs, tokens and codes drawn on photos received by SMS/RCS are blacked out like those of the screen.
+- `files pull` refuses the PowerShell profile folders, whose scripts run at the next shell.
+
 ## [1.0.14] - 2026-12-18
 
 ### Fixed
@@ -1977,7 +2055,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.14...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.15...HEAD
+[1.0.15]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.12...v1.0.13
 [1.0.12]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.11...v1.0.12

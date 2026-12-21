@@ -14,12 +14,13 @@ Do not create a question card just to report progress.
 
 ## Fast loop
 1. `phone` once if unsure the link is up (USB or paired Wi-Fi, model, screen, foreground app).
-2. `look` → numbered elements `[N] role "text" [states] @x,y`, text first: the image (same `[N]` drawn on it,
+2. `look` → numbered elements `[N] role "text" (description) = value [on|off|selected|disabled…] @x,y`, text first: the image (same `[N]` drawn on it,
    `marks`: `auto`, `all`, `none`) is joined only when nothing is readable, or on request (`show="both"` or
    `"image"`, `region` to zoom).
-   The header also says when a dialog is in front (what lies behind is not reachable) and when the app offers
+   The header also says when a dialog is in front (what lies behind is not reachable), which routines exist for the app
+   (`act(routine="name")`), and when the app offers
    AppFunctions, a structured path through `functions` that needs no screen.
-3. `act(steps=[...])` → several gestures in one call, stops at the first error, returns the updated screen;
+3. `act(steps=[...])` → several gestures in one call, stops at the first error, returns the updated screen (no `look` needed after it);
    `then="changes"` returns only what changed since the last list (added, changed, removed), numbers kept.
    - Target: `"[N]"` (brackets) from the last `look`, visible text (`"Settings"`), or `"x,y"` in pixels of the last
      full image.
@@ -27,11 +28,11 @@ Do not create a question card just to report progress.
      `clear`, `key` (`back`, `home`, `recent`, arrows; `enter` needs `confirm=true` and an accord), `scroll` (`direction` = reading
      direction; about a third of the screen per notch, stopping where the finger stops, no fling), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`, or `gone=true`), `open_url`.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says
-     so; nothing to do yourself. A point given as `x,y` is pressed as is.
+     so; nothing to do yourself. A point given as `x,y` on the keyboard is refused: use `type`, or `key`.
    - Direct links with `open_url`: `geo:0,0?q=address`, `google.navigation:q=address`, `tel:...` (opens the dialer,
      does not call), `mailto:`, `https://`.
-4. Reports: ✓ effect read back, ~ sent but not verified (the image is joined only if the screen did not change; otherwise `look(show="both")`), ✗ failed or refused, ? link lost during the
-   gesture. A transport error after input may also mean an unknown effect: stop the batch, reconnect if needed,
+4. Reports: ✓ effect read back, ~ sent but not verified (the image is joined only if the screen did not change; otherwise `look(show="both")`), ✗ failed or refused, ? sent, or link lost
+   during the gesture: effect unknown. A transport error after input may also mean an unknown effect: stop the batch, reconnect if needed,
    then inspect a fresh `look` before deciding what remains to do. Never replay the failed gesture automatically.
    When the app crashed on the gesture, the ~ or ✗ line names it (`<app> crashed: <exception> · <its line>`) and the
    batch stops there: report it, and read `logs` for the full trace instead of trying again.
@@ -39,15 +40,14 @@ Do not create a question card just to report progress.
    user was in), unless the user asked to keep that screen open.
 
 ## Other tools
-- `launch(app)`: package name or part of the app name; it can also open a precise screen or link (an action such as
+- `launch(app)`: name under its icon, package, or part of either (several matches: the error lists them); it can also open a precise screen or link (an action such as
   `android.settings.WIFI_SETTINGS`, `data`, simple `extras`). Calls, direct sends, payments and power actions need
   `confirm=true`; banking and identity apps are refused.
 - `clipboard(action="read"|"write")`: read (codes and secrets masked) or replace the phone's clipboard.
 - `messages()`: recent SMS/RCS conversations; `messages(contact="Alice")` or `messages(conversation=N)` reads one,
-  with recent photos. Security codes are masked.
+  with recent photos. Security codes, cards and IBANs are masked, on the photos too.
 - `draft(to, text, app="sms"|"whatsapp")`: opens the conversation with the reply already written. Sending happens
-  only when the user explicitly says "send" for this draft: `draft` returns the exact action and an accord token;
-  then `act` tap on Send with `confirm=true` and that `accord`, and check that it left (`look(show="both")`). If the draft
+  only when the user explicitly says "send" for this draft: `draft` returns the exact `act` step (target, `confirm=true`, accord): send it as is, and check that it left (`look(show="both")`). If the draft
   changed, the token is refused: show the new summary and ask again.
 - `capture`: save a screenshot (codes blacked out) or a screen video (`record` with `seconds`, or `start`/`stop`;
   180 s max, codes NOT masked) to `~\Downloads\Telephone`; the response gives the path. A protected app visibly
@@ -61,13 +61,13 @@ Do not create a question card just to report progress.
   `logs(kind="tool", failures=true, since="1h")`; an act and its steps share one call id.
 - `notifications`, `files` (shared storage only; pull, push, never overwrites or deletes), `info` (location, calls,
   contacts, agenda; read-only), `settings` (Wi-Fi, Bluetooth, data, location, NFC, do not disturb, brightness,
-  volume; read back after change), `checkup` (health report; one more line names a
+  volume; read back for up to 2 s after a change: "not verified" means the value is not there), `checkup` (health report; one more line names a
   risky or outdated ADB link and what to update, nothing when all is well).
 - `map`: where something is set, from the user's words (`find`), then `open` that screen; `snapshot`/`diff` save
   and compare the phone state. Use it before searching Settings on screen.
-- `apps` (info, stop, clear, uninstall, restore, install; destructive ones need `confirm=true`), `web` (read the
-  page shown in Chrome or an app's WebView, read only), `functions` (actions apps expose to assistants: alarms,
-  timers, reminders, notes, calendar...; `list` then `run`, works with the screen locked).
+- `apps` (list with `query`, info, stop, clear, uninstall, restore, install; destructive ones need `confirm=true`), `web` (the
+  page of the app in front, Chrome or a WebView, read only; none there: it lists the open pages, then `tab=N`), `functions` (actions apps expose to assistants: alarms,
+  timers, reminders, notes, calendar...; Android 16 or later; `list` then `run`, works with the screen locked).
 - Several phones on ADB at once: every tool takes `device` (a name the phone shows, such as `"Redmi A5"`, or its
   ADB serial; `checkup` lists them). Without it, the registered phone. A `[N]` belongs to the phone it was read on,
   and an accord to the phone it was given for.

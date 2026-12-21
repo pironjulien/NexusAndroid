@@ -49,6 +49,8 @@ public sealed partial class NativeEngine
     private readonly string phoneLockPath;
     private readonly string awakePath;
     private Timer? awakeTimer;
+    // When each phone's own screen timeout was last read (see KeepScreenAwake).
+    private readonly Dictionary<string, DateTime> timeoutRead = [];
     private string presenceWarning = "";
     // Seconds without a gesture or a look of any agent before the original screen timeout is restored
     // (NEXUS_ANDROID_AWAKE_IDLE, default 120); the raised timeout always outlasts it by a minute, 5 minutes at least.
@@ -94,15 +96,34 @@ public sealed partial class NativeEngine
     // agent open an app over a conversation the user was reading (2026-11-06); after a look, 3 s keeps hand-overs fast.
     internal const double OwnerQuietSeconds = 15;
     internal const double OwnerActiveSeconds = 3;
-    private void WaitForOwner(NativeScreen screen)
+    /// <summary>True when it had to wait: the screen read before is then the user's past, not what a gesture may aim at.</summary>
+    private bool WaitForOwner(NativeScreen screen)
     {
         if (!Awake(screen))
-            return;
+            return false;
+        var held = System.Diagnostics.Stopwatch.StartNew();
+        var waited = false;
+        try
+        {
+            HoldForOwner(screen, ref waited);
+            return waited;
+        }
+        finally
+        {
+            if (waited && NativeJournal.Current.Value is { } call)
+                call.WaitedMs += held.Elapsed.TotalMilliseconds;
+        }
+    }
+    private void HoldForOwner(NativeScreen screen, ref bool waited)
+    {
         var until = DateTime.UtcNow.AddSeconds(20);
+        var fresh = screen.Idle is not null;
         while (true)
         {
-            var asked = DateTimeOffset.UtcNow;
-            var idle = Idle();
+            // The screen just read says when the phone was last touched; asked again only while waiting.
+            var asked = fresh ? screen.ReadAt : DateTimeOffset.UtcNow;
+            var idle = fresh ? screen.Idle : Idle();
+            fresh = false;
             if (idle is null)
             {
                 presenceWarning = "Phone does not report last touch; user-presence check unavailable on this device.";
@@ -121,6 +142,7 @@ public sealed partial class NativeEngine
             if (DateTime.UtcNow >= until)
                 throw new NativeSafety.UserActive("The user is using the phone right now; no action sent");
             NativeSafety.StopGuard();
+            waited = true;
             Thread.Sleep(160);
         }
     }
@@ -180,19 +202,32 @@ public sealed partial class NativeEngine
             return;
         try
         {
+            var state = ReadAwakeState();
+            // The phone's own setting is read on the first gesture, then once a minute, not around every one.
+            var active = state["active"]?.GetValue<bool>() == true && AwakeMatches(state);
+            if (active && state["pid"]?.GetValue<int>() == Environment.ProcessId && timeoutRead.TryGetValue(stateDevice, out var read) && DateTime.UtcNow - read < TimeSpan.FromMinutes(1))
+            {
+                var used = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+                state[nameof(last)] = used;
+                state["poked"] = used;
+                WriteAwakeState(state);
+                awakeTimer?.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
+                return;
+            }
             var currentText = Shell("settings", "get", "system", "screen_off_timeout").Trim();
             if (!int.TryParse(currentText, out var current))
             {
                 presenceWarning += " Screen timeout unavailable; it was not changed.";
                 return;
             }
-            var state = ReadAwakeState();
             if (state["active"]?.GetValue<bool>() == true && !AwakeMatches(state))
             {
                 presenceWarning += " Another phone owns the saved screen timeout; it was not replaced.";
                 return;
             }
-            var original = OurTimeout(current) ? state["original"]?.GetValue<int>() ?? current : current;
+            // A raised value is ours only while a saved one is waiting to be put back (this process or one that died);
+            // otherwise the user chose it.
+            var original = active && OurTimeout(current) ? state["original"]?.GetValue<int>() ?? current : current;
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
             state["active"] = true;
             state["original"] = original;
@@ -204,11 +239,13 @@ public sealed partial class NativeEngine
             WriteAwakeState(state);
             if (current != RaisedTimeout)
                 Shell("settings", "put", "system", "screen_off_timeout", RaisedTimeout.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            timeoutRead[stateDevice] = DateTime.UtcNow;
             awakeTimer ??= new Timer(_ => RestoreAwake(), null, TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
             awakeTimer.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException) { presenceWarning += " Could not keep screen awake: " + NativeSafety.Mask(e.Message); }
     }
+    private const string NotRestored = "screen timeout not restored by the idle timer (retried later)";
     internal void RestoreAwake()
     {
         if (!Monitor.TryEnter(gate))
@@ -221,13 +258,16 @@ public sealed partial class NativeEngine
         {
             using var lease = new PhoneLease(phoneLockPath);
             if (SelectAwakeOwner())
+            {
                 RestoreExpiredAwake();
+                NativeJournal.EngineSettled(NotRestored);
+            }
             else
                 RetryAwakeLater();
         }
         catch (Exception error) when (NativeSafety.Recoverable(error))
         {
-            NativeJournal.Engine("screen timeout not restored by the idle timer (retried later)", error); /* Timer callback boundary: never crash the host; transport failure must not fabricate a restored state. */
+            NativeJournal.EngineOnce(NotRestored, error); /* Timer callback boundary: never crash the host; transport failure must not fabricate a restored state. */
             RetryAwakeLater();
         }
         finally
@@ -304,6 +344,8 @@ public sealed partial class NativeEngine
             Shell("settings", "put", "system", "screen_off_timeout", state["original"]!.ToString());
         }
         state["active"] = false;
+        state.Remove("original");
+        timeoutRead.Clear();
         WriteAwakeState(state);
     }
     private void ExtendAwake(NativeScreen screen)

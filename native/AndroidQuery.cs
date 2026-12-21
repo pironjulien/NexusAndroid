@@ -35,7 +35,18 @@ public sealed class NetworkReader(byte[] data)
     }
 }
 
-public sealed record NativeScreen(string State, string Xml, int Width, int Height, byte[]? Image, string Error = "");
+/// <param name="Idle">Seconds since the phone's last user activity (touch or injected input), dated by ReadAt; null when
+/// the read does not say.</param>
+public sealed record NativeScreen(string State, string Xml, int Width, int Height, byte[]? Image, string Error = "")
+{
+    public double? Idle { get; init; }
+    public DateTimeOffset ReadAt { get; init; }
+}
+/// <summary>The screen kept changing while it was captured: no image, since the zones to black out could be stale. The
+/// text of the screen can still be read.</summary>
+public sealed class ScreenMovingException() : IOException("Screen changed during screenshot; image not returned because redaction bounds could be stale");
+
+public sealed record ClipContent(string Text, bool Sensitive, bool PlainText);
 
 public interface IAndroidQuery
 {
@@ -46,6 +57,16 @@ public interface IAndroidQuery
     string ClipboardGet() => throw new NotSupportedException("Clipboard needs the phone helper");
     /// <summary>Sets the clipboard as the shell with SystemUI's overlay suppression: no floating preview, no "Copied" toast.</summary>
     void ClipboardSet(string text) => throw new NotSupportedException("Clipboard needs the phone helper");
+    /// <summary>What the clipboard holds: its text, whether the app that copied it flagged it as sensitive (Android 13+:
+    /// password managers do), and whether it is plain text only (an image, a file or a styled clip is not).</summary>
+    ClipContent Clip() => new(ClipboardGet(), false, true);
+    /// <summary>Same as Clip, and the phone keeps the whole clip (image, file, styled text) for ClipboardRestore.</summary>
+    ClipContent ClipboardKeep() => Clip();
+    /// <summary>Puts back what ClipboardKeep kept; an IOException means Android refused it.</summary>
+    void ClipboardRestore(string text) => ClipboardSet(text);
+    /// <summary>Installed apps as the launcher names them (package, label, launcher "1" when it has an icon, activity that
+    /// icon opens): one row per icon, one per package without any (empty label).</summary>
+    List<Dictionary<string, string>> Apps() => [];
     /// <summary>Hands the helper's accessibility connection back to other tools now instead of after 45 s idle.</summary>
     void Release() { }
 }
@@ -189,14 +210,18 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         if (r.Number() != 0)
             throw new IOException("Phone helper refused release: " + r.Text());
     }
-    public NativeScreen Screen(bool image) => Screen(image, true);
-    private NativeScreen Screen(bool image, bool retry)
+    private static readonly Regex UserActivity = new(@"(?m)^.*lastUserActivityTime=\d+ \((\d+) ms ago\).*\n?", RegexOptions.Compiled);
+    public NativeScreen Screen(bool image)
     {
-        var r = new NetworkReader(Send(["screen", "--image", image ? "full" : "none", "--format", "png", "--quiet", "0"]));
+        var asked = DateTimeOffset.UtcNow;
+        var r = new NetworkReader(Send(["screen", "--image", image ? "full" : "none"]));
         if (r.Number() != 2)
             throw new IOException("Phone screen helper refused: " + r.Text());
         var s = new NetworkReader(r.Bytes(r.Number()));
         var state = s.Text();
+        // The last touch moves by itself: out of the state, which says whether two reads show the same screen.
+        double? idle = UserActivity.Match(state) is { Success: true } touched ? double.Parse(touched.Groups[1].Value, CultureInfo.InvariantCulture) / 1000 : null;
+        state = UserActivity.Replace(state, "");
         s.Number();
         var width = s.Number();
         var height = s.Number();
@@ -213,7 +238,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             ancestry.Push((root, -1));
             for (var i = 0; i < count; i++)
             {
-                var node = new XElement("node", new XAttribute("text", s.Text()), new XAttribute("resource-id", s.Text()), new XAttribute("class", s.Text()), new XAttribute("package", s.Text()), new XAttribute("content-desc", s.Text()));
+                var node = new XElement("node", new XAttribute("text", s.Text()), new XAttribute("resource-id", s.Text()), new XAttribute("class", s.Text()), new XAttribute("package", s.Text()), new XAttribute("content-desc", s.Text()), new XAttribute("state", s.Text()));
                 var bits = s.Number();
                 var x1 = s.Number();
                 var y1 = s.Number();
@@ -247,9 +272,12 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         }
         else if (kind == 1)
             error += " " + s.Text();
+        else if (kind == 3)
+            throw new ScreenMovingException();
         if (image)
         {
             // The helper states the capture size; only the adb fallback needs a decode to learn it.
+            var fallback = picture is null;
             if (picture is null)
             {
                 picture = adb.CaptureScreenPng();
@@ -259,17 +287,12 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             }
             if (shotWidth != width || shotHeight != height)
                 throw new IOException("Captured display geometry does not match the observed UI; no image returned");
-            var after = Screen(false);
-            if (after.Xml != root.ToString() || after.Width != width || after.Height != height || after.State != state)
-            {
-                // A ticking screen (timer, video, minute change) moves the tree between the two reads: one more full
-                // capture, then refuse rather than return redaction bounds that may be stale.
-                if (retry)
-                    return Screen(true, false);
-                throw new IOException("Screen changed during screenshot; image not returned because redaction bounds could be stale");
-            }
+            // The helper itself reads the tree again right after its capture and answers 3 when it moved; the adb capture
+            // comes after its answer, so it is checked here.
+            if (fallback && Screen(false) is var after && (after.Xml != root.ToString() || after.Width != width || after.Height != height || after.State != state))
+                throw new ScreenMovingException();
         }
-        return new(state, root.ToString(), width, height, picture, error);
+        return new(state, root.ToString(), width, height, picture, error) { Idle = idle, ReadAt = asked };
     }
     public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "")
     {
@@ -288,6 +311,14 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
     }
     public List<Dictionary<string, string>> Toasts(long after) => Table("Phone toasts: ", "toasts", "--after", after.ToString(System.Globalization.CultureInfo.InvariantCulture));
     public string ClipboardGet() => Table("Phone clipboard: ", "clip", "get").FirstOrDefault()?.GetValueOrDefault("text") ?? "";
+    public ClipContent Clip() => ClipboardKeep();
+    public ClipContent ClipboardKeep()
+    {
+        var row = Table("Phone clipboard: ", "clip", "keep").FirstOrDefault();
+        return row is null ? new("", false, true) : new(row.GetValueOrDefault("text") ?? "", row.GetValueOrDefault("sensitive") == "1", row.GetValueOrDefault("plain") == "1");
+    }
+    public void ClipboardRestore(string text) => Table("Phone clipboard: ", "clip", "restore", Encoding.UTF8.GetByteCount(text) > 256 * 1024 - 18 ? "" : text);
+    public List<Dictionary<string, string>> Apps() => Table("Phone apps: ", "apps");
     public void ClipboardSet(string text)
     {
         if (Encoding.UTF8.GetByteCount(text) > 256 * 1024 - 14)

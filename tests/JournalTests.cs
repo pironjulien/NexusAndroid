@@ -354,4 +354,93 @@ public sealed class JournalTests
         Assert.DoesNotContain(Typed, text, StringComparison.Ordinal);
         Assert.Contains("Engine log", text, StringComparison.Ordinal);
     }
+
+    /// <summary>An adb that ends with an error: cmd.exe in its place, printing what adb would and leaving with its code.</summary>
+    private static InvalidOperationException AdbError(string script) =>
+        Assert.ThrowsAny<InvalidOperationException>(() => new AdbClient(Path.Join(Environment.SystemDirectory, "cmd.exe"), ConnectionFixtureState.New()).RunAdbArgs(["/c", script]));
+
+    [Theory]
+    [InlineData("adb.exe: device 'fixture-device' not found", "device not found, exit 1")]
+    [InlineData("adb.exe: device offline", "offline, exit 1")]
+    [InlineData("adb.exe: device unauthorized.\nThis adb server's $ADB_VENDOR_KEYS is not set", "unauthorized, exit 1")]
+    [InlineData("cmd: Can't find service: app_function", "unknown service, exit 1")]
+    [InlineData("java.lang.SecurityException: Permission Denial: writing " + Typed, "permission denied, exit 1")]
+    [InlineData("adb: error: failed to copy '" + Typed + "': remote No space left on device", "no space, exit 1")]
+    [InlineData("* daemon not running; starting now at tcp:5037\n* daemon started successfully\n" + Typed, "exit 1")]
+    public void AnAdbFailureKeepsItsCauseFromAClosedList(string words, string cause)
+    {
+        // 18 to 21/12/2026: 45 lines said "ADB failed" and nothing else; the cut that protects private text took the cause.
+        Exception[] errors = [new AdbFailure(1, words), new AdbReadFailure(1, words), new NativeSafety.LinkLost("lost", new AdbFailure(1, words))];
+        var home = WithJournal(_ =>
+        {
+            NativeJournal.Agent.Value = "claude";
+            foreach (var error in errors)
+            {
+                NativeJournal.Write("tap", App, "✗", 3, error);
+                NativeJournal.Engine("something kept going", error);
+            }
+        });
+        var rows = Rows(home, "claude");  // checks that no typed text is there
+        Assert.All(rows, row => Assert.Equal(cause, row["adb"]!.GetValue<string>()));
+        Assert.Equal("ADB failed: " + cause, rows[0]["detail"]!.GetValue<string>());
+        var log = File.ReadAllLines(Path.Join(home, "profile", ".nexus", "nexus-android", "engine.log"));
+        Assert.Equal(errors.Length, log.Length);
+        Assert.All(log, line => Assert.EndsWith(cause, line, StringComparison.Ordinal));
+        Assert.DoesNotContain(Typed, string.Join('\n', log), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnAdbErrorIsTypedAndCarriesNoTransferProgress()
+    {
+        // 21/12/2026: a cut photo pull answered "ADB failed (exit 1): [  4%] /sdcard/...", its reason after or missing.
+        var cut = AdbError("(echo [  4%] /sdcard/DCIM/photo.jpg& echo adb: error: device offline) 1>&2& exit 1");
+        Assert.Equal("ADB failed (exit 1): adb: error: device offline", cut.Message.TrimEnd());
+        Assert.Equal("offline, exit 1", AdbFailure.CauseOf(cut));
+        Assert.True(AdbClient.LinkLost(cut.Message));
+        var silent = AdbError("echo [  4%] /sdcard/DCIM/photo.jpg& exit 3");
+        Assert.Equal("ADB failed (exit 3): adb gave no reason", silent.Message);
+        Assert.Equal("exit 3", AdbFailure.CauseOf(silent));
+    }
+
+    [Fact]
+    public void ARefusalNamesItsRuleAndAHeldCallItsWait()
+    {
+        var home = WithJournal(_ =>
+        {
+            NativeJournal.Agent.Value = "claude";
+            var call = NativeJournal.Current.Value = new NativeJournal.Call();
+            try
+            {
+                call.WaitedMs += 4200.4;
+                NativeJournal.Write("tap", App, "✓", 5000);
+                NativeJournal.Write("key", App, "✗", 3, new NativeSafety.GuardRefusal("Exact action requiring the user's agreement: " + Typed, "enter"));
+                call.WaitedMs += 1000;
+                NativeJournal.WriteCall("act", App, "✗", 6000, new NativeSafety.GuardRefusal("Exact action requiring the user's agreement: " + Typed));
+            }
+            finally { NativeJournal.Current.Value = null; }
+        });
+        var rows = Rows(home, "claude");
+        // Each step has its own share of the wait, the call the total; a line without a wait or a rule has no such key.
+        Assert.Equal([4200, null, 5200], rows.Select(r => r["attente_ms"]?.GetValue<int>()));
+        Assert.Equal([null, "enter", null], rows.Select(r => r["motif"]?.GetValue<string>()));
+        Assert.False(rows[1].ContainsKey("attente_ms"));
+    }
+
+    [Fact]
+    public void ARepeatedFailureIsLoggedOncePerCause()
+    {
+        // 21/12/2026: the idle timer wrote the same "screen timeout not restored" line every 2 minutes.
+        var home = WithJournal(_ =>
+        {
+            const string What = "fixture timer failed";
+            var (offline, gone) = (new AdbFailure(1, "device offline"), new AdbFailure(1, "device 'x' not found"));
+            foreach (var error in new[] { offline, offline, gone, gone, offline })
+                NativeJournal.EngineOnce(What, error);
+            NativeJournal.EngineSettled(What);
+            NativeJournal.EngineOnce(What, offline);
+            NativeJournal.EngineSettled(What);
+        });
+        var log = File.ReadAllLines(Path.Join(home, "profile", ".nexus", "nexus-android", "engine.log"));
+        Assert.Equal(["offline", "device not found", "offline", "offline"], log.Select(l => l.Split("ADB failed: ")[1].Split(',')[0]));
+    }
 }

@@ -360,11 +360,16 @@ public sealed class GestureTests
     }
 
     [Fact]
-    public void APointGivenOnTheImageIsNotMovedByTheKeyboard()
+    public void APointOnTheKeyboardIsRefusedAsAKeyItCannotJudge()
     {
-        // x,y was read on the image, which shows the keyboard: nothing is closed on its behalf.
-        var result = Act(KeyboardFixture(FormBelow, State(KeyboardHidden)), """{"steps": [{"do": "tap", "target": "300,1550"}]}""");
-        Assert.Equal(["input tap 300 1550"], Inputs(result));
+        // The keys are not in the tree: a tap on Enter or Send would be judged on the element hidden behind them.
+        foreach (var step in new[] { """{"do": "tap", "target": "300,1550"}""", """{"do": "long_press", "target": "300,1550", "confirm": true}""", """{"do": "swipe", "target": "300,300", "to": "300,1550"}""" })
+        {
+            var result = Act(KeyboardFixture(FormBelow, State(KeyboardHidden)), "{\"steps\": [" + step + "]}");
+            Assert.Empty(Inputs(result));
+            Assert.Contains("Point on the on-screen keyboard: nothing pressed", Text(result));
+        }
+        Assert.Equal(["input tap 540 300"], Inputs(Act(KeyboardFixture(FormBelow, State(KeyboardShown)), """{"steps": [{"do": "tap", "target": "540,300"}]}""")));
     }
 
     [Fact]
@@ -401,7 +406,7 @@ public sealed class GestureTests
         Assert.Contains("~ tap sent, then com.example.app crashed: java.lang.IllegalStateException: broken · at com.example.app.Main.onClick(Main.kt:42); do not repeat; full trace: logs", Text(result));
         Assert.DoesNotContain("performClick", Text(result));
         Assert.Equal(["input tap 300 1550"], Inputs(result));
-        Assert.Equal("false", result["response"]!["result"]!["structuredContent"]!["verified"]!.ToJsonString());
+        Assert.Contains("1 later step(s) not run", Text(result));
     }
 
     [Fact]

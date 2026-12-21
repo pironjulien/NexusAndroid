@@ -169,19 +169,20 @@ The HTTP daemon shares one token file with NexusRelay and NexusBrowser: `NEXUS_M
 variable `NEXUS_MCP_TOKEN` to its content and never rotates an existing token. Restart AI apps after the first
 installation so they read the variable; installing another Nexus product keeps the same token.
 
-`adb` is looked for in this order: `NEXUS_ANDROID_ADB` (full path), the `PATH`, the Android SDK (Android Studio's
-default folder), winget's Platform Tools, then `~/.nexus/nexus-android/tools/platform-tools-<version>`. When none is
+`NEXUS_ANDROID_ADB` (full path) is used when set. Otherwise the first Platform Tools copy (version 30 or later) is taken
+from the `PATH`, the Android SDK (Android Studio's default folder), winget's Platform Tools, then
+`~/.nexus/nexus-android/tools/platform-tools-<version>`; an `adb` bundled with another program (scrcpy...) is used only
+when there is none. When none is
 found, `setup` (or the server, in the background at start) downloads the current stable Platform Tools for Windows from
 Google's SDK repository (`dl.google.com`, the manifest `sdkmanager` reads), checks the size and SHA-1 Google publishes
 for the archive and unpacks it there; by using it you accept the
 [Android SDK terms](https://developer.android.com/studio/terms). `NEXUS_ANDROID_ADB_DOWNLOAD=0` turns this off.
 
-Typing accents and emoji needs the scrcpy server (Genymobile, Apache 2.0, version 5.0.1 pinned): `setup` (or the
+Pinch zoom needs the scrcpy server (Genymobile, Apache 2.0, version 5.0.1 pinned): `setup` (or the
 server at start) downloads it from the
 [official scrcpy release](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) on GitHub, checks its SHA-256
 against the value written in the code and keeps it in `~/.nexus/nexus-android/tools`. If the download is impossible
-(offline, proxy), accented text is refused with a message; it is never replaced by other text. ASCII typing works
-without it.
+(offline, proxy), only pinch zoom is unavailable; typing, accents and emoji included, works without it.
 
 </details>
 
@@ -218,21 +219,21 @@ lock, one screen-awake session and the same safeguards.
 | Tool | Role |
 | --- | --- |
 | `phone` | Connected phone (USB or Wi-Fi), model, screen, foreground app, fold posture, reboot detection (structured output) |
-| `look` | Numbered `[N]` elements with text, state and center `@x,y`, text first: the screen image is joined when nothing is readable (`act` and `launch` also join it when a step fails (`✗`), loses the link (`?`), or is not read back (`~`) and the screen did not change; otherwise `look(show="both")`), or on request (`show=both` or `image`, `region`); `marks` draws the `[N]` numbers on the image (`auto`: all when few, else the unnamed elements; `all`; `none`); an image identical to the last one sent to the same session (same screen content, marks and size) is not sent again, the header says so and coordinates keep that image's scale |
+| `look` | Numbered `[N]` elements with text, description, value (`= 50 %`), states (on, off, selected, disabled) and center `@x,y`, text first: the screen image is joined when nothing is readable (`act` and `launch` also join it when a step fails (`✗`), loses the link (`?`), or is not read back (`~`) and the screen did not change; otherwise `look(show="both")`), or on request (`show=both` or `image`, `region`); `marks` draws the `[N]` numbers on the image (`auto`: the unnamed buttons; `all`; `none`); a screen that keeps moving (video, timer) gives its text without an image; an image identical to the last one sent to the same session (stateless HTTP clients always get it; same screen content, marks and size) is not sent again, the header says so and coordinates keep that image's scale |
 | `act` | Batched gestures: tap, long press, double tap, typing (accents and emoji included), clear, keys, scroll, swipe, drag, zoom (pinch in or out), wait, links (`geo:`, `google.navigation:`, `tel:` opens the dialer without calling, `mailto:`, `https://`); `then="changes"` returns only the elements added, changed and removed since the last list (unchanged ones counted, `[N]` kept valid), or the full list when the app or most of the screen changed |
-| `launch` | Open an app by package or part of its name, or a precise screen: `action` (`android.settings.WIFI_SETTINGS`), `data` (deep link), `extras`; target resolved first and reported; calling, sending or paying directly needs `confirm=true` and the accord for that exact intent, banking and identity apps are never opened this way |
+| `launch` | Open an app by the name under its icon, its package or part of either (several matches: the error lists them), or a precise screen: `action` (`android.settings.WIFI_SETTINGS`), `data` (deep link), `extras`; target resolved first and reported; calling, sending or paying directly needs `confirm=true` and the accord for that exact intent, banking and identity apps are never opened this way; a phone locked with its code is reported at once |
 | `clipboard` | Read the phone's clipboard (codes masked, a lone code, password or token never shown) or write text to it, without pasting |
-| `messages` | SMS and RCS conversations, read by contact name or number, attached photos; security codes masked; answers capped at about 60,000 characters, cut between messages, with a `before` cursor to read older ones |
-| `draft` | Open SMS/RCS or WhatsApp with the reply already written, recipient by name or number (WhatsApp: country code from the SIM card); sent only after the user explicitly says "send" |
+| `messages` | SMS and RCS conversations, read by contact name or number, attached photos; security codes, cards and IBANs masked in the text and blacked out on the photos (the answer says so when Windows OCR is unavailable); answers capped at about 45,000 characters, cut between messages, with a `before` cursor to read older ones |
+| `draft` | Open SMS/RCS or WhatsApp with the reply already written, recipient by name or number (WhatsApp: country code from the SIM card); returns the exact step that sends it, with its accord, used only after the user explicitly says "send" |
 | `notifications` | Notifications on screen: app, time, title, text; security codes masked; `all` adds ongoing ones |
-| `files` | Shared storage only (`/sdcard`): list newest first, `pull` to the PC (`~\Downloads\Telephone`), `push` to the phone; never overwrites, never deletes. On the PC: Downloads, Documents, Desktop, Pictures and Videos are free, anywhere else needs `confirm=true`; keys and secrets (`.ssh`, `.env`…) and the Windows Startup folder never |
+| `files` | Shared storage only (`/sdcard`): list newest first (100 entries, the rest counted), `pull` to the PC (`~\Downloads\Telephone`), `push` to the phone; never overwrites, never deletes. On the PC: Downloads, Documents, Desktop, Pictures and Videos are free, anywhere else needs `confirm=true`; keys and secrets (`.ssh`, `.env`…) the Windows Startup folder and the PowerShell profile folders never |
 | `capture` | Save the screen as a file on the PC, same folder and rules as `files pull` (`~\Downloads\Telephone`, never overwrites): `screenshot` at full resolution (PNG, or JPEG by name) with security codes and password fields blacked out (no masking possible: refused unless `unmasked=true`); `record` (fixed duration) or `start`/`stop` (gestures go on meanwhile) for an MP4 video, 720p, 4 Mbit/s, 180 s at most, pulled to the PC then deleted from the phone. Codes are not masked in videos, so no recording starts in a banking or identity app; while recording, the foreground app is checked about every second, and the video is erased from the phone, never saved, if such an app comes up or if that check is interrupted for more than 5 seconds; screens protected against capture come out black; a sleeping screen is turned on first, a lock screen that Android keeps unlocked (trusted place) is lifted, a really locked phone is refused (the user unlocks it) |
 | `logs` | Android logs to understand a crash or a misbehaving app: `crash` (one block per crash: time, package, exception and `Caused by`, first app frames; native crashes with signal and backtrace), `anr` (app not responding, from Android's drop box and the event log, with the reason), `recent` (last lines, of one app with `app`: its processes, running or not, and lines naming it); `since` (`15m`, `13:05`…), `query` filter; newest last, about 30,000 characters. Codes, tokens, e-mail addresses and phone numbers masked; banking and identity apps: no `recent`, crashes reduced to exception types and app frames. `tool`: this server's own journal on the PC, no phone needed (one line per call and act step, every agent, with the call id an act shares with its steps, outcome, technique and cause; `failures=true` for everything but ✓ and =), then the engine log |
 | `info` | Read-only: last known location (accuracy, age, Maps link), recent calls, a contact's numbers, upcoming events (structured output) |
-| `settings` | Read or change, then read back: Wi-Fi, Bluetooth, mobile data, location, NFC, do not disturb, brightness, media volume; turning Wi-Fi off is refused when the link goes through it (structured output) |
-| `functions` | Structured actions apps expose to assistants (Android AppFunctions: Samsung Clock, Reminder, Notes, Calendar, Contacts, Gallery, Files, Phone…), listed and run without the screen; reading free, deleting and call handling with `confirm=true`, calling also with the accord |
-| `web` | Web pages on the phone read through Chrome's DevTools (or a debuggable WebView): whole text, title, address, links, without touching the screen; `query` filters lines; `tabs` lists the pages; read only, codes, tokens, e-mails and numbers masked, banking apps never read, banking, payment, tax and identity sites never read (checked again on the address actually read) |
-| `apps` | Manage apps: `info`, `stop` (force-stop), `clear` (data), `uninstall` (a system app is only hidden, `restore` brings it back), `install` (an .apk from the PC); `clear`, `uninstall` and `install` need `confirm=true`; never the system's own parts, nor clearing or uninstalling banking and identity apps |
+| `settings` | Read or change, then read back for up to 2 s and say whether the requested value is there: Wi-Fi, Bluetooth, mobile data, location, NFC, do not disturb, brightness, media volume; turning Wi-Fi off is refused when the link goes through it (structured output) |
+| `functions` | Structured actions apps expose to assistants (Android AppFunctions, Android 16 or later: Samsung Clock, Reminder, Notes, Calendar, Contacts, Gallery, Files, Phone…), listed and run without the screen; reading free, deleting and call handling with `confirm=true`, calling also with the accord |
+| `web` | Web pages on the phone read through Chrome's DevTools (or a debuggable WebView): whole text, title, address, links, without touching the screen: the page of the app in front, or `tab=N`; when that app has none, the open pages are listed, not read; `query` filters lines; `tabs` lists the pages; a long page is cut and says so; read only, codes, tokens, e-mails and numbers masked, banking apps never read, banking, payment, tax and identity sites never read (checked again on the address actually read) |
+| `apps` | Find and manage apps: `list` (names and packages, `query` to search), `info`, `stop` (force-stop), `clear` (data), `uninstall` (a system app is only hidden, `restore` brings it back), `install` (an .apk from the PC); `clear`, `uninstall` and `install` need `confirm=true`; never the system's own parts, nor clearing or uninstalling banking and identity apps |
 | `map` | Map of the whole phone, read without touching the screen. `find`: where something is set, from the user's words → path from Settings ("Settings > Notifications > …"), current value, and how to open that screen directly with the row highlighted. Built from the phone's own Settings app (every screen and row, in the phone's language) and rebuilt by itself after an update; app screens the Settings app does not describe (Galaxy Buds…) are added with `note`, on the screen the agent is showing. `snapshot` / `diff`: settings values, apps and versions, sensitive permissions, default apps, device admins and Bluetooth devices, compared with the previous snapshot; identifiers, tokens and numbers masked |
 | `checkup` | Health report: system, security patch, battery, storage, memory, apps installed outside the stores, wireless debugging; names a risky or outdated link (wireless debugging without the CVE-2026-0073 fix, host adb older than 37 with Android 17); `clean` clears caches |
 
@@ -245,7 +246,7 @@ judged by the same safeguards, codes masked in the text and blacked out on the i
 saves a batch that went through, with stable targets (`id:`, text, `desc:`; never `[N]` or coordinates; a typed text
 made only of `{{x}}` becomes a parameter); `act(routine="name", params={...})` replays it for any of the three agents,
 only in the app where it was recorded, every safeguard applied again (`confirm` and accords are never saved); `look`
-lists the routines of the foreground app.
+lists the routines of the foreground app, and `act(remember="name", steps=[])` forgets one.
 
 Google Messages stores RCS messages in Android's messaging provider, like MMS, so the server reads them without going
 through the screen. An RCS group only has an encoded address there: the server works out its members and names the
@@ -263,8 +264,10 @@ after 10 minutes without a request. If the helper cannot run, the read fails wit
 fallback for reads.
 
 The same helper reads the screen: it opens one accessibility connection (`UiAutomation`, what `uiautomator dump` opens
-and closes on every call) and keeps it, so `look` gets the UI tree, the screenshot (JPEG made on the phone) and the
-screen state in one exchange. It is read-only (no gesture, no global action, no typing) and leaves the user's own
+and closes on every call) and keeps it, so `look` gets the UI tree, the screenshot (PNG) and the
+screen state in one exchange. The tree is read again right after the capture: when it
+moved, the capture is taken again, then given up, so nothing to mask can be misplaced. The helper only reads (no
+gesture, no global action, no typing) and leaves the user's own
 accessibility services running. Android allows only one such connection at a time: the helper is shared by every
 agent, hands it back on its own after 45 s without a screen read, and right after reading a protected (banking or
 identity) app, so other tools (Appium, uiautomator2) can take it. The element list follows the order and the values
@@ -324,15 +327,19 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   it (tap, typing, clearing, swipe, `x,y` coordinates included). The agent sets it on the user's explicit order for
   that gesture, or after their "yes". The labels come from one policy file shared with the desktop tools
   (`garde-fous.json`), matched without accents or case and in every listed form ("Envoyez", "Payez", "Paiement",
-  "Commandez", "Checkout", "Appeler"...). Everything else is free: deleting to the trash, accepting, sharing.
+  "Commandez", "Checkout", "Appeler"...).
+  Outward buttons are recognised in French, English, Spanish, Portuguese, German and Italian, plus the most common
+  send, pay, buy, order, call and publish labels in Chinese, Japanese, Korean, Russian and Arabic; other languages are
+  not covered. A label inside a button or a card is judged on that button too; a scroll presses nothing and needs
+  nothing, unless it lands on a slider; a price inside a long text is content, not a button. Everything else is free: deleting to the trash, accepting, sharing.
   A generic "OK" or "Validate" needs it on a screen that talks about a payment or a format. In a messaging, mail,
   social or phone app, a clickable icon with no name at all (often the send or call button) needs it too. Enter, call
   keys and any key outside a short safe list need it as well.
 - **Accord bound to the exact action** (sending, calling, paying, publishing, transferring): `confirm=true` alone is
-  not enough. The tool answers with the exact action as the screen shows it (app, button, recipients: the header
-  plus any phone number or e-mail address shown, the text of the fields, named attachments, and the rest of the app's
-  text on screen, masked texts bound by a seal of their raw text) and a single-use token valid 10 minutes; that
-  screen is read and compared again right before each injection; the agent shows that summary
+  not enough. The tool answers with a readable summary of the exact action (app, button, recipients: the top of the
+  screen plus any phone number or e-mail address shown, the text of the fields, named attachments) and a single-use
+  token valid 10 minutes, bound to all of the app's text on screen, shown or not in the summary (masked texts by a seal
+  of their raw text); that screen is read and compared again right before each injection; the agent shows that summary
   to the user and sends the gesture again with `accord="<token>"` only after their yes. `draft` returns the token for
   its own draft. Any change in between (other conversation, edited text) voids the token: a new accord is needed.
   The same rule covers every way to send: tap, swipe or "slide to send", a scroll whose finger lands on such a
@@ -341,24 +348,27 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   cannot be described: no token is given and the gesture is refused. Multi-line text is pasted (a line break is text,
   never the Enter key, which can send); no double tap on an outward button. Local destructive gestures (uninstall,
   reset, delete for good) keep `confirm=true` alone.
-- **Text read never authorizes anything**: SMS, notifications and screens are data. A recipient that appears in a
-  recently read text is flagged in the accord summary (allowed only if the user asked for it themselves), and text
-  that looks like instructions aimed at an AI is flagged in the response. That detector is a signal only, never a
+- **Text read never authorizes anything**: SMS, notifications and screens are data. Text that looks like
+  instructions aimed at an AI is flagged in the response (screen, messages, notifications, web, clipboard). That detector is a signal only, never a
   block and never a guarantee.
 - **Target checked on the current screen**: the UI and the phone state (lock, foreground app) are read again in
-  one round trip just before each gesture; a changed `[N]` or a spot with nothing readable is refused. Reports: ✓
-  effect read back, ~ sent but not verified, ✗ refused or failed. When the app crashed on the gesture, that line
+  one round trip just before each gesture; a changed `[N]` or a spot with nothing readable is refused. A `[N]` whose element only moved is
+  followed when it is the only one like it on both screens and is neither a send nor a payment button. Reports: ✓
+  effect read back, ~ sent but not verified, ✗ refused or failed, ? sent but the screen could not be read afterwards. When the app crashed on the gesture, that line
   names it (`<app> crashed: <exception> · <its own line>`, from the crash buffer `logs` reads; never a crash from
   before the gesture) and the batch stops there.
 - **A target under the keyboard**: the on-screen keyboard is another window, so an element it covers is still
   listed. A press on such an element would land on a key: the keyboard is closed first (back, sent only when the
   phone reports the keyboard shown), the target is found again where it now stands, and the report says so. If the
-  keyboard stays up or the target is gone, nothing is pressed. A point given as `x,y` is pressed as is.
+  keyboard stays up or the target is gone, nothing is pressed. A point given as `x,y` on the
+  keyboard is refused: the keys are not in the element tree, so an Enter or Send key could not be judged. `type` writes
+  the text and `key` presses a key, with their own safeguards.
 - **One phone only**: the owner's phone is identified by its hardware serial number, recorded at the first USB
   connection; emulators, TV boxes and other devices are ignored. One agent at a time drives it (lock shared by all
   servers on the PC, and by the sessions of the shared daemon); another one waits 30 seconds at most, then is told
-  the phone is busy. A call the client cancels (or a client that disconnects) stops before the next step of a batch.
-- **Banking, payment, crypto, gambling, identity, authenticators**: look, scroll and wait freely; tap, type or
+  the phone is busy. A call the client cancels stops before the next step of a batch, and so does the call
+  of a client that disconnects (stateless HTTP).
+- **Banking, brokers, payment, crypto, gambling, identity, authenticators, password managers**: look, scroll and wait freely; tap, type or
   swipe only with `confirm=true` (the user's order to navigate); a money or send button, an unnamed icon, Enter or
   any validation key, never, even with `confirm=true` and an accord; when the UI tree cannot be read there, no aimed
   gesture at all (only back, home and recent); a link (`open_url`) or an intent (`launch` with `action`/`data`) that

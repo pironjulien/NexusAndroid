@@ -21,6 +21,12 @@ public class AccessibilityNodeInfo {
     public boolean isPassword() { throw new RuntimeException("stub"); }
     public boolean isSelected() { throw new RuntimeException("stub"); }
     public boolean isEditable() { throw new RuntimeException("stub"); }
+    public RangeInfo getRangeInfo() { throw new RuntimeException("stub"); }
+    public static final class RangeInfo {
+        public float getCurrent() { throw new RuntimeException("stub"); }
+        public float getMin() { throw new RuntimeException("stub"); }
+        public float getMax() { throw new RuntimeException("stub"); }
+    }
     public int getDrawingOrder() { throw new RuntimeException("stub"); }
     public void getBoundsInScreen(android.graphics.Rect outBounds) { throw new RuntimeException("stub"); }
 }

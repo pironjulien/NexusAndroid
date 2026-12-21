@@ -38,7 +38,9 @@ public sealed record UiElement(
     bool IsOcr = false,
     string ZPath = "",
     bool Selected = false,
-    bool ShowingHint = false
+    bool ShowingHint = false,
+    bool Checkable = false,
+    string State = ""
 );
 
 public static class ScreenParser
@@ -74,7 +76,8 @@ public static class ScreenParser
                 var showingHint = node.Attribute("showing-hint")?.Value == "true";
                 var rawText = showingHint ? "" : text;
                 var rawDescription = desc;
-                if (isPassword || SensitiveKeywordRegex.IsMatch(resId))
+                var hidden = isPassword || SensitiveKeywordRegex.IsMatch(resId);
+                if (hidden)
                 {
                     if (!string.IsNullOrEmpty(text))
                         text = "[MASKED]";
@@ -115,7 +118,9 @@ public static class ScreenParser
                         false,
                         string.Join('/', node.AncestorsAndSelf().Reverse().Where(e => e.Name == "node").Select(e => Math.Max(0, int.TryParse(e.Attribute("drawing-order")?.Value, out var order) ? order : 0).ToString("D8", CultureInfo.InvariantCulture) + ":" + e.ElementsBeforeSelf("node").Count().ToString("D8", CultureInfo.InvariantCulture))),
                         node.Attribute("selected")?.Value == "true",
-                        showingHint
+                        showingHint,
+                        node.Attribute("checkable")?.Value == "true",
+                        hidden ? "" : node.Attribute("state")?.Value ?? ""
                     ));
                 }
             }
@@ -127,7 +132,7 @@ public static class ScreenParser
 
         var context = NativeSafety.HasCodeKeyword(string.Join(' ', elements.Select(e => e.RawText + " " + e.RawDescription)));
         for (var i = 0; i < elements.Count; i++)
-            elements[i] = elements[i] with { Text = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].Text), context), ContentDesc = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].ContentDesc), context) };
+            elements[i] = elements[i] with { Text = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].Text), context), ContentDesc = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].ContentDesc), context), State = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].State), context) };
         return elements;
     }
 
@@ -159,10 +164,22 @@ public static class ScreenParser
                 flags.Add("focus");
             if (el.IsPassword)
                 flags.Add("pwd");
+            if (el.Checkable)
+                flags.Add(el.Checked ? "on" : "off");
+            if (el.Selected)
+                flags.Add("selected");
+            if (!el.Enabled)
+                flags.Add("disabled");
 
             string flagStr = flags.Count > 0 ? $" [{string.Join(",", flags)}]" : "";
             string label = !string.IsNullOrEmpty(el.Text) ? $"\"{el.Text}\"" : (!string.IsNullOrEmpty(el.ContentDesc) ? $"desc:\"{el.ContentDesc}\"" : el.ClassName);
 
+            // The description names what the text does not say ("Mute" on a button showing "12:04"), once.
+            if (el.Text.Length > 0 && el.ContentDesc.Length > 0 && !NativeSafety.Comparable(el.Text).Contains(NativeSafety.Comparable(el.ContentDesc), StringComparison.Ordinal))
+                label += $" ({el.ContentDesc})";
+            // On and off already say what a switch's own state text repeats.
+            if (el.State.Length > 0 && !el.Checkable)
+                label += $" = {el.State}";
             label = NativeSafety.Mask(label);
             sb.AppendLine($"[{el.Id.TrimStart('e')}] {el.ClassName.Split('.').Last()} {label}{flagStr} @{(int)Math.Round(el.CenterX * scaleX)},{(int)Math.Round(el.CenterY * scaleY)}" + (el.ResourceId.Length > 0 ? $" #{el.ResourceId}" : ""));
         }

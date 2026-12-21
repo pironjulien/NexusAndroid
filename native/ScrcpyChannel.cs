@@ -9,13 +9,19 @@ namespace NexusAndroid;
 
 public interface IPhoneControl : IDisposable
 {
-    string Get(); void Set(string text, bool paste); void Zoom(int x, int y, int width, int height, bool inward, int amount);
+    string Get(); void Set(string text, bool paste);
+    /// <summary>What the clipboard holds, kept whole on the phone until Restore puts it back.</summary>
+    ClipContent Keep() => new(Get(), false, true);
+    void Restore(ClipContent kept) => Set(kept.Text, false);
+    void Zoom(int x, int y, int width, int height, bool inward, int amount);
 }
 /// <summary>Clipboard through the phone helper (no floating preview nor "Copied" toast), paste and zoom as gestures.</summary>
 public sealed class PhoneControl(AdbClient adb, IAndroidQuery query) : IPhoneControl
 {
     private ScrcpyChannel? channel;
     public string Get() => query.ClipboardGet();
+    public ClipContent Keep() => query.ClipboardKeep();
+    public void Restore(ClipContent kept) => query.ClipboardRestore(kept.Text);
     public void Set(string text, bool paste)
     {
         query.ClipboardSet(text);

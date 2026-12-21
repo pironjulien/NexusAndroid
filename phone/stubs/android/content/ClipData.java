@@ -3,6 +3,9 @@ package android.content;
 
 public class ClipData {
     public static class Item {
+        public String getHtmlText() { throw new RuntimeException("stub"); }
+        public android.net.Uri getUri() { throw new RuntimeException("stub"); }
+        public Intent getIntent() { throw new RuntimeException("stub"); }
         public CharSequence getText() { throw new RuntimeException("stub"); }
     }
     public static ClipData newPlainText(CharSequence label, CharSequence text) { throw new RuntimeException("stub"); }

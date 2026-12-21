@@ -134,6 +134,16 @@ public sealed partial class NativeEngine
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException) { presenceWarning += " Protected recording was discarded; producer cleanup is unconfirmed: " + NativeSafety.Mask(e.Message); }
     }
+    /// <summary>Reads the text drawn on an image: Windows OCR, replaced in tests (a build machine may have no OCR language).</summary>
+    internal Func<byte[], List<OcrLine>> OcrReader { get; set; } = NativeOcr.Read;
+    /// <summary>The one rule for every image that leaves the engine (screens, saved captures, message photos): the lines
+    /// read on it, and the box of each one that shows a card, an IBAN, a token or a security code.</summary>
+    private (List<OcrLine> Lines, List<(int, int, int, int)> Boxes) DrawnSecrets(byte[] image)
+    {
+        var lines = OcrReader(image);
+        var context = NativeSafety.HasCodeKeyword(string.Join(' ', lines.Select(l => l.Text)));
+        return (lines, lines.Where(l => NativeSafety.MaskCodes(NativeSafety.Mask(l.Text), context) != l.Text).Select(l => (l.Left, l.Top, l.Right, l.Bottom)).ToList());
+    }
     private JsonObject Capture(JsonObject args)
     {
         var action = Str(args, "action", "screenshot");
@@ -169,10 +179,7 @@ public sealed partial class NativeEngine
             var boxes = elements.Where(Sensitive).Select(e => (e.Left, e.Top, e.Right, e.Bottom)).ToList();
             try
             {
-                var ocr = NativeOcr.Read(screen.Image);
-                var context = NativeSafety.HasCodeKeyword(string.Join(' ', ocr.Select(l => l.Text)));
-                foreach (var line in ocr.Where(l => NativeSafety.MaskCodes(NativeSafety.Mask(l.Text), context) != l.Text))
-                    boxes.Add((line.Left, line.Top, line.Right, line.Bottom));
+                boxes.AddRange(DrawnSecrets(screen.Image).Boxes);
             }
             catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { if (!Bool(args, "unmasked")) throw new IOException("OCR unavailable: unmasked=true only on explicit agreement to save a capture without drawn-code masking", e); }
             var image = ImageChain.ProcessEncodedImage(screen.Image, maxEdge: 16384, maxBytes: 64 * 1024 * 1024, preferredLosslessFormat: "png", maxRawPixels: 64 * 1024 * 1024, blackouts: boxes);

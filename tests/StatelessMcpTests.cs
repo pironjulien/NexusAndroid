@@ -69,4 +69,23 @@ public sealed class StatelessMcpTests
         Assert.Equal("2099-01-01", error["data"]!["requested"]!.ToString());
         Assert.Equal(StatelessMcp.Supported.Length, error["data"]!["supported"]!.AsArray().Count);
     }
+
+    /// <summary>On stdin too: server/discover announces 2026-07-28 there, so its requests get stateless answers.</summary>
+    [Fact]
+    public void StdioAnswersStatelessRequestsAsAnnounced()
+    {
+        var server = new McpServer("fixture-adb.exe");
+        foreach (var method in new[] { "server/discover", "tools/list" })
+        {
+            var result = server.AnswerStdio(Request(method))!["result"]!;
+            Assert.Equal("complete", result["resultType"]!.ToString());
+            Assert.Equal("nexus-android", result["_meta"]![StatelessMcp.MetaServerInfo]!["name"]!.ToString());
+        }
+        var unsupported = server.AnswerStdio(Request("tools/list", version: "2099-01-01"))!["error"]!;
+        Assert.Equal(StatelessMcp.UnsupportedProtocolVersion, unsupported["code"]!.GetValue<int>());
+        Assert.Equal(-32601, server.AnswerStdio(Request("ping"))!["error"]!["code"]!.GetValue<int>());
+        // An initialize-era client keeps the answers of its revision.
+        Assert.Null(server.AnswerStdio(Request("tools/list", version: null))!["result"]!["resultType"]);
+        Assert.NotNull(server.AnswerStdio(Request("ping", version: null))!["result"]);
+    }
 }
