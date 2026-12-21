@@ -33,8 +33,9 @@
 //   `clip get` rend la colonne text (aucune ligne : vide ou pas du texte) ; `toasts` les colonnes seq, package, text,
 //   age_ms (âge en millisecondes à l'horloge du téléphone).
 //   `clip keep` rend text, sensitive (1 : l'application qui a copié l'a marqué, Android 13+), plain (1 : texte brut
-//   seul) et garde le contenu entier ici ; `clip restore <texte>` le repose tel quel (image, fichier, mise en forme),
-//   le texte ne servant que si rien n'est gardé.
+//   seul), linked (1 : image ou fichier prêté par son application, qu'Android ne laisse pas reposer) et garde le contenu
+//   ici ; `clip restore <texte>` le repose avec sa mise en forme, le texte ne servant que si rien n'est gardé, et dit
+//   quand Android l'a refusé.
 //   `apps` : package, label (nom sous l'icône, dans la langue du téléphone) (vide sans icône), launcher (1 : a une icône)
 //   et activity (celle que l'icône ouvre) ; une ligne par icône, une par paquet sans icône.
 //   Lecture d'écran (screen [--image none|full]), dans les octets :
@@ -671,6 +672,16 @@ public final class NexusQuery {
         return extras != null && extras.getBoolean("android.content.extra.IS_SENSITIVE");
     }
 
+    /** Un élément au moins est un fichier prêté par son application (image, document) : le shell ne peut pas le reposer. */
+    private static boolean linked(ClipData clip) {
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            if (clip.getItemAt(i).getUri() != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean plain(ClipData clip) {
         return clip.getItemCount() == 1 && clip.getItemAt(0).getText() != null
                 && clip.getItemAt(0).getHtmlText() == null && clip.getItemAt(0).getUri() == null
@@ -692,9 +703,9 @@ public final class NexusQuery {
                 keptClip = clip;
                 if (clip != null) {
                     rows.add(new String[] {value == null ? "" : value.toString(), sensitive(clip) ? "1" : "0",
-                            plain(clip) ? "1" : "0"});
+                            plain(clip) ? "1" : "0", linked(clip) ? "1" : "0"});
                 }
-                return table(new String[] {"text", "sensitive", "plain"}, rows);
+                return table(new String[] {"text", "sensitive", "plain", "linked"}, rows);
             }
             if (argv.length == 3 && ("set".equals(argv[1]) || "restore".equals(argv[1]))) {
                 // `set` colle un texte pendant que le contenu gardé attend : seul `restore` le rend, puis l'oublie.
@@ -712,6 +723,11 @@ public final class NexusQuery {
                 clipboardCall("setPrimaryClip", clip);
                 if (restore) {
                     keptClip = null;
+                    // Android accepte puis vide le presse-papiers quand le contenu tient à un fichier que seule son
+                    // application peut prêter : aucune erreur, il faut relire.
+                    if (clipboardCall("getPrimaryClip", null) == null) {
+                        return failure("Error: Android emptied the clipboard instead of taking the clip back");
+                    }
                 }
                 return empty();
             }

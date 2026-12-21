@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-12-21
+
+### Fixed
+- Typing no longer loses an image or a file the user had copied, which 1.0.15 announced and did not do: Android accepts
+  it back from nobody but its own app, and empties the clipboard without an error. Plain ASCII text is now written with
+  key events in that case, the clipboard untouched; accents and emoji still need it, and the report then says that what
+  was copied is lost. Seen on a real phone (Android 17) with an image copied in Chrome; styled text is still given back.
+
 ## [1.0.15] - 2026-12-21
 
 ### Added
@@ -2055,7 +2063,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.15...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.16...HEAD
+[1.0.16]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.15...v1.0.16
 [1.0.15]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.12...v1.0.13

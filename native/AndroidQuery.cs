@@ -46,7 +46,8 @@ public sealed record NativeScreen(string State, string Xml, int Width, int Heigh
 /// text of the screen can still be read.</summary>
 public sealed class ScreenMovingException() : IOException("Screen changed during screenshot; image not returned because redaction bounds could be stale");
 
-public sealed record ClipContent(string Text, bool Sensitive, bool PlainText);
+/// <param name="Linked">An image or a file lent by its app: Android empties the clipboard when anyone else puts it back.</param>
+public sealed record ClipContent(string Text, bool Sensitive, bool PlainText, bool Linked = false);
 
 public interface IAndroidQuery
 {
@@ -60,7 +61,7 @@ public interface IAndroidQuery
     /// <summary>What the clipboard holds: its text, whether the app that copied it flagged it as sensitive (Android 13+:
     /// password managers do), and whether it is plain text only (an image, a file or a styled clip is not).</summary>
     ClipContent Clip() => new(ClipboardGet(), false, true);
-    /// <summary>Same as Clip, and the phone keeps the whole clip (image, file, styled text) for ClipboardRestore.</summary>
+    /// <summary>Same as Clip, and the phone keeps the whole clip (styled text, sensitive mark) for ClipboardRestore.</summary>
     ClipContent ClipboardKeep() => Clip();
     /// <summary>Puts back what ClipboardKeep kept; an IOException means Android refused it.</summary>
     void ClipboardRestore(string text) => ClipboardSet(text);
@@ -315,7 +316,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
     public ClipContent ClipboardKeep()
     {
         var row = Table("Phone clipboard: ", "clip", "keep").FirstOrDefault();
-        return row is null ? new("", false, true) : new(row.GetValueOrDefault("text") ?? "", row.GetValueOrDefault("sensitive") == "1", row.GetValueOrDefault("plain") == "1");
+        return row is null ? new("", false, true) : new(row.GetValueOrDefault("text") ?? "", row.GetValueOrDefault("sensitive") == "1", row.GetValueOrDefault("plain") == "1", row.GetValueOrDefault("linked") == "1");
     }
     public void ClipboardRestore(string text) => Table("Phone clipboard: ", "clip", "restore", Encoding.UTF8.GetByteCount(text) > 256 * 1024 - 18 ? "" : text);
     public List<Dictionary<string, string>> Apps() => Table("Phone apps: ", "apps");

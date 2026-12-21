@@ -459,7 +459,9 @@ listed as tested has been run here. Report your device in an
 - Gestures go through the real screen, on purpose: the user sees the agent working. No invisible virtual display.
 - Text is typed through the clipboard (Android's `input text` only takes ASCII): the phone helper sets it as the
   shell with SystemUI's overlay suppression (no floating preview, no "Copied" toast), `KEYCODE_PASTE` pastes it, then
-  the previous clipboard text is put back. Samsung's clipboard history may keep the pasted text.
+  the previous content is put back, styled text included. A copied image or file cannot be (Android takes it from its
+  own app only): plain ASCII text is then written with `input text`, the clipboard untouched; accents and emoji lose
+  that copy, and the report says so. Samsung's clipboard history may keep the pasted text.
 - Notifications: Android only keeps the app name of dismissed ones, not their text.
 - An app protected by `FLAG_SECURE` produces a black screenshot; the server says so and the `[N]` elements stay
   readable.

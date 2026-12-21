@@ -204,16 +204,33 @@ public sealed class ActReportTests
     }
 
     [Fact]
-    public void WhatTheUserCopiedIsPutBackWholeOrSaidLost()
+    public void WhatTheUserCopiedIsPutBackLeftAloneOrSaidLost()
     {
         var field = Screen(Node("", 0, 200, 1080, 300, "android.widget.EditText", "field", "clickable='true' focused='true'"));
-        var picture = new ClipContent("", false, PlainText: false);
-        var (engine, phone, _, _) = Start((_, _) => field);
+        static string Type(string text) => $$"""[{"do": "type", "target": "id:field", "text": "{{text}}"}]""";
+        // Styled text comes back as it was.
+        var styled = new ClipContent("bold", false, PlainText: false);
+        var (engine, phone, adb, _) = Start((_, _) => field);
+        phone.Held = styled;
+        Act(engine, Type("hello"));
+        Assert.Same(styled, phone.Held);
+        // An image belongs to its app and Android takes it from nobody else: key events write what they can, the
+        // clipboard is not touched.
+        var picture = new ClipContent("", false, PlainText: false, Linked: true);
         phone.Held = picture;
-        Act(engine, """[{"do": "type", "target": "id:field", "text": "hello"}]""");
-        Assert.Same(picture, phone.Held);
         phone.RefuseRestore = true;
-        Assert.Contains("an image, a file or styled text) could not be put back", Act(engine, """[{"do": "type", "target": "id:field", "text": "hello"}]"""));
+        adb.Commands.Clear();
+        Act(engine, Type("hello world"));
+        Assert.Same(picture, phone.Held);
+        Assert.Equal(["input text hello%sworld"], adb.Sent);
+        // Accents need the clipboard: the loss is said. "%" too, which `input text` would change.
+        foreach (var text in new[] { "été", "100 %s" })
+        {
+            phone.Held = picture;
+            adb.Commands.Clear();
+            Assert.Contains("is no longer in the clipboard: Android refused to take it back", Act(engine, Type(text)));
+            Assert.Empty(adb.Sent);
+        }
     }
 
     [Fact]

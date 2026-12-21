@@ -1558,6 +1558,14 @@ public sealed partial class NativeEngine
     {
         using var clip = control();
         var kept = clip.Keep();
+        // An image or a file the user copied cannot be put back by anyone but its app: text the key events can write
+        // goes without the clipboard. "%" is left out, since `input text` reads "%s" as a space.
+        if (kept.Linked && text.Length <= 1000 && text.All(c => c is >= ' ' and <= '~' and not '%'))
+        {
+            NativeJournal.Via("adb:input");
+            Shell("input", "text", text.Replace(" ", "%s", StringComparison.Ordinal));
+            return;
+        }
         try
         {
             NativeSafety.StopGuard();
@@ -1577,7 +1585,7 @@ public sealed partial class NativeEngine
             }
             catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
             {
-                presenceWarning += kept.PlainText ? " The clipboard could not be restored after typing; do not repeat the paste." : " What the user had copied (an image, a file or styled text) could not be put back in the clipboard; tell them. Do not repeat the paste.";
+                presenceWarning += kept.PlainText ? " The clipboard could not be restored after typing; do not repeat the paste." : " What the user had copied (an image, a file or styled text) is no longer in the clipboard: Android refused to take it back; tell them. Do not repeat the paste.";
             }
         }
     }
