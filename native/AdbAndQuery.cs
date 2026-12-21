@@ -88,11 +88,17 @@ public partial class AdbClient
     }
     public string? SelectedSerial { get; set; }
     public string ConnectionStatePath { get; }
+    /// <summary>The adb server spoken to directly, null to run adb.exe for everything. Never set for an adb given by the
+    /// caller, nor for a NEXUS_ANDROID_ADB that is not a Platform Tools copy sharing that server: such a program is
+    /// the only one meant to answer.</summary>
+    internal AdbServer? Server { get; init; }
 
     public AdbClient(string? customAdbPath = null, string? connectionStatePath = null)
     {
         chosenAdb = customAdbPath ?? (Environment.GetEnvironmentVariable("NEXUS_ANDROID_ADB") is { Length: > 0 } set ? set : null);
         ConnectionStatePath = connectionStatePath ?? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "nexus-android", "wifi.json");
+        if (customAdbPath is null && (chosenAdb is null || PlatformToolsVersion(chosenAdb) is { Major: >= SharedServerMajor }))
+            Server = AdbServer.FromEnvironment();
     }
 
     /// <summary>adb of this PC: the first Platform Tools copy (PATH, SDK, winget, the one `setup` or the server
@@ -175,7 +181,8 @@ public partial class AdbClient
 
     public virtual List<DeviceInfo> GetDevices()
     {
-        var (stdout, _) = RunHost("devices -l", timeoutMs: 5000);
+        const int timeoutMs = 5000;
+        var stdout = (Server is { } server ? OnServer(server.DevicesAsync, timeoutMs) : null) ?? RunHost("devices -l", timeoutMs).Stdout;
         var list = new List<DeviceInfo>();
 
         foreach (Match m in DeviceLineRegex.Matches(stdout))
@@ -201,10 +208,15 @@ public partial class AdbClient
             fullArgs = $"-s {SelectedSerial} {arguments}";
         }
 
+        return NotingLoss(() => RunProcess(fullArgs, timeoutMs));
+    }
+    /// <summary>One command to the selected device: a link lost meanwhile unselects it.</summary>
+    private T NotingLoss<T>(Func<T> command)
+    {
         var selected = SelectedSerial;
         try
         {
-            return RunProcess(fullArgs, timeoutMs);
+            return command();
         }
         catch (TimeoutException)
         {
@@ -230,21 +242,7 @@ public partial class AdbClient
         }
         foreach (var argument in arguments)
             psi.ArgumentList.Add(argument);
-        var selected = SelectedSerial;
-        try
-        {
-            return RunProcess(psi, timeoutMs);
-        }
-        catch (TimeoutException)
-        {
-            ConnectionLost(selected);
-            throw;
-        }
-        catch (InvalidOperationException e) when (LinkLost(e.Message))
-        {
-            ConnectionLost(selected);
-            throw;
-        }
+        return NotingLoss(() => RunProcess(psi, timeoutMs));
     }
     private (string Stdout, string Stderr) RunProcess(string fullArgs, int timeoutMs)
         => RunProcess(new ProcessStartInfo(AdbPath, fullArgs), timeoutMs);
@@ -274,9 +272,7 @@ public partial class AdbClient
                 proc.Kill();
             }
             catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { /* best-effort: the process may already be gone */ }
-            if (NativeSafety.Cancellation.Value.IsCancellationRequested)
-                throw new IOException("ADB call cancelled during transport; input outcome may be unknown, observe before any new decision");
-            throw new TimeoutException($"ADB command timed out after {timeoutMs}ms; input outcome may be unknown");
+            throw Interrupted(timeoutMs);
         }
 
         var output = stdoutTask.GetAwaiter().GetResult();
@@ -284,6 +280,38 @@ public partial class AdbClient
         if (proc.ExitCode != 0)
             throw new AdbFailure(proc.ExitCode, AdbFailure.Words(error, output));
         return (output, error);
+    }
+    private static Exception Interrupted(int timeoutMs) => NativeSafety.Cancellation.Value.IsCancellationRequested
+        ? new IOException("ADB call cancelled during transport; input outcome may be unknown, observe before any new decision")
+        : new TimeoutException($"ADB command timed out after {timeoutMs}ms; input outcome may be unknown");
+
+    /// <summary>A call to the adb server within the time and cancellation of adb.exe calls; giving up closes its socket,
+    /// which ends the command as killing adb.exe does.</summary>
+    private static T OnServer<T>(Func<CancellationToken, Task<T>> call, int timeoutMs)
+    {
+        using var timeout = new CancellationTokenSource(timeoutMs);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, NativeSafety.Cancellation.Value);
+        try
+        {
+            return Task.Run(() => call(cancellation.Token), cancellation.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) { throw Interrupted(timeoutMs); }
+    }
+    /// <summary>Output of a shell command run through the adb server, the same as adb.exe gives; null when it was not
+    /// sent and adb.exe must run it.</summary>
+    private string? ServerShell(string? serial, string command, int timeoutMs)
+    {
+        if (Server is not { } server || string.IsNullOrEmpty(serial) || !AdbServer.Takes(command)
+            || OnServer(token => server.ShellAsync(serial, command, token), timeoutMs) is not { } answer)
+            return null;
+        var output = ConsoleText(answer.Output);
+        return answer.ExitCode == 0 ? output : throw new AdbFailure(answer.ExitCode, AdbFailure.Words(ConsoleText(answer.Error), output));
+    }
+    /// <summary>Text as read from adb.exe, which writes each line feed of the phone as a Windows line end.</summary>
+    private static string ConsoleText(byte[] bytes)
+    {
+        using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8);
+        return reader.ReadToEnd().Replace("\n", "\r\n", StringComparison.Ordinal);
     }
 
     public byte[] CaptureScreenPng(int timeoutMs = 10000)
@@ -310,6 +338,10 @@ public partial class AdbClient
 
     public virtual byte[] ExecOut(string command, int timeoutMs = 15000)
     {
+        if (Server is { } server && SelectedSerial is { Length: > 0 } serial && AdbServer.Takes(command)
+            && NotingLoss(() => OnServer(token => server.ExecAsync(serial, command, token), timeoutMs)) is { } answer)
+            return answer.ExitCode == 0 ? answer.Output : throw new AdbReadFailure(answer.ExitCode, Encoding.UTF8.GetString(answer.Error));
+
         string fullArgs = "exec-out " + command;
         if (!string.IsNullOrEmpty(SelectedSerial))
         {
@@ -349,6 +381,8 @@ public partial class AdbClient
 
     public virtual string Shell(string command, int timeoutMs = 15000)
     {
+        if (NotingLoss(() => ServerShell(SelectedSerial, command, timeoutMs)) is { } answer)
+            return answer;
         // One argument, escaped for Windows by the runtime: adb.exe hands the phone's shell the command as written. Passed
         // as a raw command line, adb.exe parsed it again with Windows rules first: every " was dropped and runs of
         // spaces or tabs became one space, inside the phone-side quotes too (a draft saying "yes", a file name with

@@ -40,7 +40,8 @@ public sealed record UiElement(
     bool Selected = false,
     bool ShowingHint = false,
     bool Checkable = false,
-    string State = ""
+    string State = "",
+    int Web = -1
 );
 
 public static class ScreenParser
@@ -120,7 +121,8 @@ public static class ScreenParser
                         node.Attribute("selected")?.Value == "true",
                         showingHint,
                         node.Attribute("checkable")?.Value == "true",
-                        hidden ? "" : node.Attribute("state")?.Value ?? ""
+                        hidden ? "" : node.Attribute("state")?.Value ?? "",
+                        int.TryParse(node.Attribute("web")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var web) ? web : -1
                     ));
                 }
             }

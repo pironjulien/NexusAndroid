@@ -27,6 +27,10 @@ public class AccessibilityNodeInfo {
         public float getMin() { throw new RuntimeException("stub"); }
         public float getMax() { throw new RuntimeException("stub"); }
     }
+    public boolean refresh() { throw new RuntimeException("stub"); }
+    public int getTextSelectionStart() { throw new RuntimeException("stub"); }
+    public int getTextSelectionEnd() { throw new RuntimeException("stub"); }
+    public boolean performAction(int action, android.os.Bundle arguments) { throw new RuntimeException("stub"); }
     public int getDrawingOrder() { throw new RuntimeException("stub"); }
     public void getBoundsInScreen(android.graphics.Rect outBounds) { throw new RuntimeException("stub"); }
 }

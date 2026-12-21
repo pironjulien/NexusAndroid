@@ -1786,22 +1786,24 @@ public sealed partial class NativeEngine
         var (view, read) = LookAfter("both");
         if (observed && read && lastScreen is not null && Foreground(lastScreen) == expected)
         {
-            var send = last.FirstOrDefault(e => e.PackageName == expected && (NativeSafety.Outward(e.RawText) || NativeSafety.Outward(e.ContentDesc) || NativeSafety.Outward(e.RawText + " " + e.ContentDesc) || Regex.IsMatch(e.ResourceId, @"(?i)send|compose_message_send")));
             var step = new JsonObject { ["do"] = "tap" };
-            if (send is not null)
-                try
+            try
+            {
+                var send = last.FirstOrDefault(e => e.PackageName == expected && (NativeSafety.Outward(e.RawText) || NativeSafety.Outward(e.ContentDesc) || NativeSafety.Outward(e.RawText + " " + e.ContentDesc) || Regex.IsMatch(e.ResourceId, @"(?i)send|compose_message_send")));
+                if (send is not null)
                 {
                     step["target"] = SendTarget(send);
                     Resolve(step["target"], last);
                     Guard(lastScreen, last, step, send, "tap");
                 }
-                catch (InvalidOperationException e) when (Regex.Match(e.Message, "accord=([a-f0-9]{48})") is { Success: true } token)
-                {
-                    step["confirm"] = true;
-                    step["accord"] = token.Groups[1].Value;
-                    notes += "\n" + e.Message + "\nTo send it once the user said yes, exactly: act(steps=[" + step.ToJsonString(Readable) + "])";
-                }
-                catch (Exception e) when (e is ArgumentException or (InvalidOperationException and not NativeSafety.EmergencyStop)) {/* No agreement for a covered or ambiguous send target. */}
+            }
+            catch (InvalidOperationException e) when (Regex.Match(e.Message, "accord=([a-f0-9]{48})") is { Success: true } token)
+            {
+                step["confirm"] = true;
+                step["accord"] = token.Groups[1].Value;
+                notes += "\n" + e.Message + "\nTo send it once the user said yes, exactly: act(steps=[" + step.ToJsonString(Readable) + "])";
+            }
+            catch (Exception e) when (e is ArgumentException or (InvalidOperationException and not NativeSafety.EmergencyStop)) {/* No agreement for a covered or ambiguous send target. */}
         }
         view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(notes + " Verify recipient before approving this exact draft.\n" + output) });
         return view;

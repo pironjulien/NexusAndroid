@@ -118,14 +118,17 @@ public partial class AdbClient
         }
     }
 
-    private string TargetedRead(string serial, string command, int timeout = 8000) => RunHost("-s " + SafeSerial(serial) + " shell " + command, timeout).Stdout;
+    private string TargetedRead(string serial, string command, int timeout = 8000) => ServerShell(SafeSerial(serial), command, timeout) ?? RunHost("-s " + SafeSerial(serial) + " shell " + command, timeout).Stdout;
+
+    // A live link answers in a tenth of a second; a dead one that adb still lists answers nothing, and is given up early.
+    private const int IdentityMs = 3000;
 
     private string DeviceIdentity(string serial)
     {
         NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
         try
         {
-            return TargetedRead(serial, "getprop ro.serialno").Trim();
+            return TargetedRead(serial, "getprop ro.serialno", IdentityMs).Trim();
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException)
         {
@@ -190,7 +193,7 @@ public partial class AdbClient
         return accepted;
     }
 
-    private bool TryWifi(string address, string known)
+    private bool TryWifi(string address, string known, bool registered = false)
     {
         SafeSerial(address);
         // A link this call did not open is not this call's to close: another device the user connected themselves
@@ -202,8 +205,17 @@ public partial class AdbClient
             if (!result.Contains("connected to", StringComparison.OrdinalIgnoreCase))
                 return false;
             foreign = result.Contains("already connected", StringComparison.OrdinalIgnoreCase);
-            if (DeviceIdentity(address) == known)
+            var identity = DeviceIdentity(address);
+            if (identity == known)
                 return true;
+            // The registered phone's own address, listed but silent: a dead link adb has not noticed yet. Opened afresh, once.
+            if (registered && foreign && identity.Length == 0)
+            {
+                DisconnectQuietly(address);
+                foreign = false;
+                if (RunHost("connect " + address, 8000).Stdout.Contains("connected to", StringComparison.OrdinalIgnoreCase) && DeviceIdentity(address) == known)
+                    return true;
+            }
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException)
         {
@@ -290,7 +302,7 @@ public partial class AdbClient
             string proof;
             try
             {
-                proof = TargetedRead(serial, "sh -c " + NativeSafety.Quote("getprop ro.serialno; echo " + DeviceProofMark + "; cat /proc/sys/kernel/random/boot_id"));
+                proof = TargetedRead(serial, "sh -c " + NativeSafety.Quote("getprop ro.serialno; echo " + DeviceProofMark + "; cat /proc/sys/kernel/random/boot_id"), IdentityMs);
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException)
             {
@@ -433,7 +445,7 @@ public partial class AdbClient
         var address = StateText(remembered, "address");
         if (address.Length > 0 && !TryAddress(address, out _))
             throw new IOException("Saved Android Wi-Fi address is invalid; no network scan attempted");
-        if (address.Length > 0 && TryWifi(address, known))
+        if (address.Length > 0 && TryWifi(address, known, registered: true))
             return Mine(GetDevices(), known);
         string mdns;
         try
@@ -445,9 +457,19 @@ public partial class AdbClient
             NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
             mdns = "";
         }
-        foreach (var candidate in MdnsAddresses(mdns).Where(a => a != address))
+        var announced = MdnsAddresses(mdns);
+        foreach (var candidate in announced.Where(a => a != address))
             if (TryWifi(candidate, known))
                 return Mine(GetDevices(), known);
+        // A phone whose link has just dropped still ends the old session: it takes the handshake, then hangs up once. Still
+        // announcing itself at that very address, it is asked a second time.
+        if (address.Length > 0 && announced.Contains(address))
+        {
+            ConnectionWait(500);
+            NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
+            if (TryWifi(address, known))
+                return Mine(GetDevices(), known);
+        }
         if (!scan)
             return [];
         if (TryAddress(address, out var host) && SameWifiSubnet(host))

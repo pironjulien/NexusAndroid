@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
+### Added
+- Web pages are readable and usable again: since version 158, Chrome gives its pages to Android's accessibility tree only
+  when an accessibility service runs, and `look` saw one empty "Web View". The page on screen is now read through the
+  browser's DevTools socket, in a world of its own that the page can neither see nor change, and its buttons, links,
+  fields and texts are listed, pressed, typed in and judged like an app's; where that is not possible (Firefox, protected
+  sites), its words are read on the image.
+- In a dialog or a sheet that deletes for good ("Delete this note? This can't be undone."), any button except a refusal
+  needs `confirm=true`, whatever it is called. "No", "Cancel", "Close" stay free, and so does moving something to the bin.
+  "It can be restored" is not taken for a deletion for good, nor a folder named "bin" for the bin.
+- Send, pay, buy, publish and call are recognised in more languages (Dutch, Polish, Turkish, Ukrainian, more Russian,
+  Chinese, Japanese and Korean forms, compounds included), and so are emptying the bin, uninstalling and deleting for good.
+
+### Changed
+- The screen is read about three times faster and its image too: the phone's state is asked of its services at once
+  instead of four commands in a row, and the image is compressed on several cores. Toasts come with the screen.
+- Phone commands and the device list go straight to the running adb server instead of starting `adb.exe` each time;
+  `adb.exe` still does the rest, and these too when the server is absent. `NEXUS_ANDROID_ADB_SOCKET=0` turns this off.
+- Accents and emoji no longer cost the image the user had copied: they are written in the field itself. In a field that
+  refuses it, the report still says that the copy is lost.
+- Ordinary words that hold an outward verb no longer ask for an accord: "Contas a pagar", "Busta paga", "Paga base",
+  "Nicht senden", "支付宝", "送信元"...; "Ordina" asks only on a screen about money. A label that both sends and deletes for
+  good needs the accord.
+- The shared guard policy is version 3 (the one of NexusWindows 3.22.0). A policy that lacks a section is refused by
+  name: gestures stop, reading goes on, the server keeps running.
+
+### Fixed
+- After an update, the screen no longer stays unreadable for up to 45 seconds because the previous version's helper still
+  held Android's accessibility connection.
+- A link that drops after a gesture was sent but before its exit code is reported as "?" (unknown effect), never as a
+  plain failure, and the command is never sent a second time.
+- Nothing is typed under a sheet the browser opens over the page (saved passwords, cards), nor before its keyboard is up.
+- A Wi-Fi link that has just dropped, or that adb still lists although it is dead, is opened afresh at the phone's known
+  address after three seconds without an answer instead of sixteen, and without searching the network.
+
+### Security
+- A "Pay" or "Send" button on a web page is judged: with an empty page in the tree, a point given as `x,y` was pressed
+  without knowing what it was.
+- Banking, payment, tax, identity and password sites opened in a mobile browser are protected like the banking apps: look
+  and scroll are free, navigating needs `confirm=true`, money, send and validation buttons, unnamed icons and Enter are
+  refused; a video is refused or discarded, a saved screenshot needs `confirm=true`. The browser's toolbar stays free.
+- Pressing in a frame of another site inside a page (payment, sign-in, advertisement) needs `confirm=true`.
+
 ## [1.0.16] - 2026-12-21
 
 ### Fixed
@@ -2063,7 +2107,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.16...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.16...v1.1.0
 [1.0.16]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.15...v1.0.16
 [1.0.15]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.13...v1.0.14

@@ -122,9 +122,12 @@ public sealed partial class NativeEngine
         // not count as an open payment app; a half-screen bank does.
         return elements.GroupBy(e => e.PackageName).Where(group => (double)(group.Max(e => e.Right) - group.Min(e => e.Left)) * (group.Max(e => e.Bottom) - group.Min(e => e.Top)) >= 0.25 * width * height).Select(group => group.Key).Append(Foreground(screen)).Where(package => package.Length > 0).ToHashSet();
     }
+    /// <summary>What a recording must not show, and a saved screenshot only with confirm: protected apps, and browsers on a
+    /// protected site.</summary>
+    private List<string> ProtectedShown(NativeScreen screen, string phone) => ShownMediaPackages(screen).Order(StringComparer.Ordinal).Select(p => AndroidPolicy.IsProtectedPackage(p) ? p : OnProtectedSite(p, phone) ? p + " on a protected site" : "").Where(p => p.Length > 0).ToList();
     private void ObserveRecording(NativeScreen screen)
     {
-        if (video is null || video.HasExited || videoRefused || !ShownMediaPackages(screen).Any(AndroidPolicy.IsProtectedPackage))
+        if (video is null || video.HasExited || videoRefused || ProtectedShown(screen, stateDevice).Count == 0)
             return;
         videoRefused = true;
         try
@@ -165,7 +168,7 @@ public sealed partial class NativeEngine
             screen = Read(true);
         if (action == "screenshot")
         {
-            var protectedShown = ShownMediaPackages(screen).Where(AndroidPolicy.IsProtectedPackage).Order(StringComparer.Ordinal).ToList();
+            var protectedShown = ProtectedShown(screen, stateDevice);
             if (protectedShown.Count > 0)
                 NativeSafety.Require(args, "screenshot showing " + string.Join(", ", protectedShown));
             var elements = ScreenParser.ParseXml(screen.Xml);
@@ -192,8 +195,8 @@ public sealed partial class NativeEngine
             throw new ArgumentException("Unknown capture action");
         if (video is not null)
             throw new InvalidOperationException("A video is already recording; stop it first");
-        if (ShownMediaPackages(screen).Any(AndroidPolicy.IsProtectedPackage))
-            throw new InvalidOperationException("Video of protected apps refused");
+        if (ProtectedShown(screen, stateDevice).Count > 0)
+            throw new InvalidOperationException("Video of protected apps and sites refused");
         var seconds = Math.Clamp(Num(args, "seconds", action == "record" ? 30 : 180), 1, 180);
         var dest = NativeSafety.PcPath(Str(args, "dest", Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Telephone")), Bool(args, "confirm"));
         Directory.CreateDirectory(dest);
@@ -207,13 +210,14 @@ public sealed partial class NativeEngine
         if (adb.Shell("pidof screenrecord || true").Trim().Length > 0)
             throw new InvalidOperationException("Another screenrecord is active; nothing started");
         screen = Read();
-        if (Locked(screen) || !LockKnown(screen) || ShownMediaPackages(screen).Any(AndroidPolicy.IsProtectedPackage))
+        if (Locked(screen) || !LockKnown(screen) || ProtectedShown(screen, stateDevice).Count > 0)
             throw new InvalidOperationException("Foreground changed to a locked or protected screen; no video started");
         video = recorder(videoRemote, seconds, screen);
         videoRefused = false;
         var stop = videoStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var running = video;
         var recordingRemote = videoRemote;
+        var recordingPhone = videoKey;
         videoMonitoring = Task.Run(async () =>
         {
             NativeSafety.Cancellation.Value = default;
@@ -229,6 +233,14 @@ public sealed partial class NativeEngine
                     var apps = Regex.Matches(state, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Select(m => m.Groups[1].Value).ToList();
                     if (apps.Count == 0 || apps.Any(AndroidPolicy.IsProtectedPackage))
                         throw new InvalidOperationException("Recording foreground unsafe");
+                    // Only the screen says which site a browser is on; the user may open their bank by hand meanwhile.
+                    if (apps.Any(BrowserSites.Known))
+                    {
+                        var view = query.Screen(false);
+                        NoteSites(view, recordingPhone, Packages(view));
+                        if (ProtectedShown(view, recordingPhone).Count > 0)
+                            throw new InvalidOperationException("Recording foreground unsafe");
+                    }
                 }
                 catch (Exception failure) when (NativeSafety.Recoverable(failure))
                 {
@@ -299,7 +311,7 @@ public sealed partial class NativeEngine
                 throw new IOException("Recording stop unconfirmed; not saved");
             }
             if (videoRefused)
-                throw new InvalidOperationException("Video discarded because a protected app appeared or its foreground became unreadable");
+                throw new InvalidOperationException("Video discarded because a protected app or site appeared or its foreground became unreadable");
             cleanup.CancelAfter(TimeSpan.FromSeconds(120));
             adb.RunAdbArgs(["pull", videoRemote, videoTarget], 120000);
             return Text("Video saved: " + videoTarget, new JsonObject { ["path"] = videoTarget });

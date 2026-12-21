@@ -55,6 +55,8 @@ public interface IAndroidQuery
     List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "");
     /// <summary>Toasts seen by the phone helper after sequence number <paramref name="after"/> (seq, package, text, age_ms).</summary>
     List<Dictionary<string, string>> Toasts(long after) => [];
+    /// <summary>The toasts the last screen read brought along (same rows as Toasts(0)); null when it brings none.</summary>
+    List<Dictionary<string, string>>? ToastsRead => null;
     string ClipboardGet() => throw new NotSupportedException("Clipboard needs the phone helper");
     /// <summary>Sets the clipboard as the shell with SystemUI's overlay suppression: no floating preview, no "Copied" toast.</summary>
     void ClipboardSet(string text) => throw new NotSupportedException("Clipboard needs the phone helper");
@@ -65,6 +67,10 @@ public interface IAndroidQuery
     ClipContent ClipboardKeep() => Clip();
     /// <summary>Puts back what ClipboardKeep kept; an IOException means Android refused it.</summary>
     void ClipboardRestore(string text) => ClipboardSet(text);
+    /// <summary>Writes in the focused field, when it is empty, without the clipboard. False: it takes no text this way and
+    /// nothing was written. An InvalidOperationException: another field has the focus, nothing was written. An IOException:
+    /// it may have been written.</summary>
+    bool Type(string package, string before, string text) => false;
     /// <summary>Installed apps as the launcher names them (package, label, launcher "1" when it has an icon, activity that
     /// icon opens): one row per icon, one per package without any (empty label).</summary>
     List<Dictionary<string, string>> Apps() => [];
@@ -273,7 +279,11 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         }
         else if (kind == 1)
             error += " " + s.Text();
-        else if (kind == 3)
+        var toasts = new List<Dictionary<string, string>>();
+        for (var left = s.Number(); left > 0; left--)
+            toasts.Add(new() { ["seq"] = s.Text(), ["package"] = s.Text(), ["text"] = s.Text(), ["age_ms"] = s.Text() });
+        ToastsRead = toasts;
+        if (kind == 3)
             throw new ScreenMovingException();
         if (image)
         {
@@ -310,6 +320,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             args.AddRange(["--sort", sort]);
         return Table("Phone content provider: ", args.ToArray());
     }
+    public List<Dictionary<string, string>>? ToastsRead { get; private set; }
     public List<Dictionary<string, string>> Toasts(long after) => Table("Phone toasts: ", "toasts", "--after", after.ToString(System.Globalization.CultureInfo.InvariantCulture));
     public string ClipboardGet() => Table("Phone clipboard: ", "clip", "get").FirstOrDefault()?.GetValueOrDefault("text") ?? "";
     public ClipContent Clip() => ClipboardKeep();
@@ -317,6 +328,18 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
     {
         var row = Table("Phone clipboard: ", "clip", "keep").FirstOrDefault();
         return row is null ? new("", false, true) : new(row.GetValueOrDefault("text") ?? "", row.GetValueOrDefault("sensitive") == "1", row.GetValueOrDefault("plain") == "1", row.GetValueOrDefault("linked") == "1");
+    }
+    public bool Type(string package, string before, string text)
+    {
+        var answer = new NetworkReader(Send(["type", package, before, text]));
+        if (answer.Number() == 0)
+            return true;
+        var why = answer.Text();
+        if (why.StartsWith("unsupported", StringComparison.Ordinal))
+            return false;
+        if (why.StartsWith("changed", StringComparison.Ordinal))
+            throw new InvalidOperationException("Input focus changed: nothing typed; look again");
+        throw new IOException("Phone field: " + why);
     }
     public void ClipboardRestore(string text) => Table("Phone clipboard: ", "clip", "restore", Encoding.UTF8.GetByteCount(text) > 256 * 1024 - 18 ? "" : text);
     public List<Dictionary<string, string>> Apps() => Table("Phone apps: ", "apps");

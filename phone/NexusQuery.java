@@ -36,6 +36,7 @@
 //   seul), linked (1 : image ou fichier prêté par son application, qu'Android ne laisse pas reposer) et garde le contenu
 //   ici ; `clip restore <texte>` le repose avec sa mise en forme, le texte ne servant que si rien n'est gardé, et dit
 //   quand Android l'a refusé.
+//   `type <paquet> <contenu attendu> <texte>` : écrit dans le champ qui a le focus (voir type) ; seule écriture servie.
 //   `apps` : package, label (nom sous l'icône, dans la langue du téléphone) (vide sans icône), launcher (1 : a une icône)
 //   et activity (celle que l'icône ouvre) ; une ligne par icône, une par paquet sans icône.
 //   Lecture d'écran (screen [--image none|full]), dans les octets :
@@ -45,6 +46,7 @@
 //             (0 pour la racine), ordre de dessin parmi ses frères (getDrawingOrder) ; ou 1, message
 //     image : 0, largeur et hauteur de la capture, taille, octets (PNG) ; 1, message ; 2 (non demandée) ; 3 (l'écran a
 //             changé pendant chaque essai : aucune image, les zones à masquer pourraient être périmées)
+//     toasts : leur nombre, puis pour chacun seq, package, text, age_ms (comme `toasts`)
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
@@ -55,21 +57,27 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.PersistableBundle;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -80,6 +88,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.zip.Adler32;
+import java.util.zip.CRC32;
+import java.util.zip.Deflater;
 
 public final class NexusQuery {
     private static final byte[] MAGIC = "NXQ2".getBytes(StandardCharsets.US_ASCII);
@@ -351,8 +362,11 @@ public final class NexusQuery {
         if ("apps".equals(argv[0])) {
             return apps();
         }
+        if ("type".equals(argv[0]) && argv.length == 4) {
+            return type(argv[1], argv[2], argv[3]);
+        }
         if (!"query".equals(argv[0])) { // lecture seule : ni insert, ni update, ni delete, ni call
-            return failure("Error: only `query`, `screen`, `toasts`, `clip`, `apps` and `release` are served");
+            return failure("Error: only `query`, `screen`, `toasts`, `clip`, `apps`, `type` and `release` are served");
         }
         String uri = null, where = null, sort = null;
         String[] projection = null;
@@ -464,6 +478,65 @@ public final class NexusQuery {
 
     // ---------------------------------------------------------------- lecteur d'écran
 
+    private static final int FOCUS_INPUT = 1, ACTION_SET_SELECTION = 0x20000, ACTION_SET_TEXT = 0x200000;
+
+    /**
+     * Écrit dans le champ vide qui a le focus, sans passer par le presse-papiers : seulement quand l'utilisateur y a
+     * copié une image ou un fichier, que personne d'autre que son application ne peut y remettre. Le champ doit être
+     * celui que le PC a jugé (même application, même contenu), modifiable, et jamais un mot de passe ; sinon rien n'est
+     * écrit et l'erreur le dit.
+     */
+    private static byte[] type(String pkg, String before, String text) {
+        synchronized (SCREEN_LOCK) {
+            lastScreen = System.currentTimeMillis();
+            try {
+                AccessibilityNodeInfo field = connect().findFocus(FOCUS_INPUT);
+                if (field == null || !field.isEditable() && !field.isPassword()) {
+                    return failure("unsupported: no field here to write in");  // page web : le PC colle
+                }
+                CharSequence shown = field.getText();
+                String now = hint(field) || shown == null ? "" : shown.toString();
+                if (field.isPassword() || !pkg.equals(String.valueOf(field.getPackageName()))
+                        || !xmlSafe(now).equals(before)) {
+                    return failure("changed: another field has the focus, or its content changed");
+                }
+                // Le contenu est remplacé en entier : jamais quand il porterait une mise en forme, des mentions ou une
+                // suite que l'accessibilité ne dit pas, ni quand rien ne distingue l'indication du contenu (Android 7).
+                if (!now.isEmpty()) {
+                    return failure("unsupported: the field already holds something");
+                }
+                if (shown != null && shown.length() > 0 && !hint(field)) {
+                    return failure("unsupported: the field already holds something");
+                }
+                Bundle whole = new Bundle();
+                whole.putCharSequence("ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE", text);
+                long asked = System.currentTimeMillis();
+                if (!field.performAction(ACTION_SET_TEXT, whole)) {
+                    // Refus immédiat d'un champ resté vide : rien n'est écrit. Une application qui n'a pas répondu à
+                    // temps peut encore l'écrire : l'effet est inconnu, le PC ne recommence pas.
+                    boolean prompt = System.currentTimeMillis() - asked < 1500 && field.refresh()
+                            && (hint(field) || field.getText() == null || field.getText().length() == 0);
+                    return failure(prompt ? "unsupported: the field takes no text this way" : "unknown: the app did not answer in time");
+                }
+                Bundle cursor = new Bundle();
+                cursor.putInt("ACTION_ARGUMENT_SELECTION_START_INT", text.length());
+                cursor.putInt("ACTION_ARGUMENT_SELECTION_END_INT", text.length());
+                field.performAction(ACTION_SET_SELECTION, cursor);
+                return empty();
+            } catch (Throwable e) {
+                return failure("unknown: type (" + e + ")");
+            }
+        }
+    }
+
+    private static boolean hint(AccessibilityNodeInfo node) {
+        try {
+            return (boolean) AccessibilityNodeInfo.class.getMethod("isShowingHintText").invoke(node);
+        } catch (ReflectiveOperationException e) {
+            return false;  // Android 7.x has no hint-state API.
+        }
+    }
+
     /** Connexion UiAutomation gardée ; ouverte ici au besoin (comme UiAutomationShellWrapper de `uiautomator`). */
     private static UiAutomation connect() throws Exception {
         if (automation != null) {
@@ -474,6 +547,32 @@ public final class NexusQuery {
             uiThread.setDaemon(true);
             uiThread.start();
         }
+        try {
+            automation = open();
+        } catch (IllegalStateException e) {
+            // Un autre exemplaire de ce serveur la tient encore : l'engine vient d'être mis à jour, ou la liaison est
+            // tombée et le PC a perdu le sien. Il ne sert plus à personne ; un autre outil, lui, n'est jamais arrêté.
+            if (!stopOthers()) {
+                throw e;
+            }
+            automation = open();
+        }
+        return automation;
+    }
+
+    /** Arrête les autres exemplaires de ce serveur ; faux s'il n'y en avait pas. */
+    private static boolean stopOthers() {
+        try {
+            int self = (int) Class.forName("android.os.Process").getMethod("myPid").invoke(null);
+            Process stop = new ProcessBuilder("sh", "-c", "n=1; for p in $(pgrep -f '[N]exusQuery nexus-query-'); do "
+                    + "[ $p = " + self + " ] || { kill $p && n=0; }; done; [ $n = 0 ] && sleep 0.2; exit $n").start();
+            return stop.waitFor() == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static UiAutomation open() throws Exception {
         Object connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
         UiAutomation ua = UiAutomation.class.getConstructor(Looper.class,
                 Class.forName("android.app.IUiAutomationConnection")).newInstance(uiThread.getLooper(), connection);
@@ -489,7 +588,6 @@ public final class NexusQuery {
             info.flags |= FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
             ua.setServiceInfo(info);
         }
-        automation = ua;
         return ua;
     }
 
@@ -562,6 +660,10 @@ public final class NexusQuery {
             }
             lastScreen = System.currentTimeMillis();
         }
+        return table(new String[] {"seq", "package", "text", "age_ms"}, toastRows(after));
+    }
+
+    private static List<String[]> toastRows(long after) {
         List<String[]> rows = new ArrayList<>();
         long now = System.currentTimeMillis();
         synchronized (TOASTS) {
@@ -573,7 +675,7 @@ public final class NexusQuery {
                 }
             }
         }
-        return table(new String[] {"seq", "package", "text", "age_ms"}, rows);
+        return rows;
     }
 
     private static byte[] table(String[] names, List<String[]> rows) {
@@ -820,13 +922,7 @@ public final class NexusQuery {
 
     private static View view() {
         View view = new View();
-        Process status = null;
-        try {
-            status = new ProcessBuilder("sh", "-c", STATUS_SH).redirectErrorStream(true).start();
-            status.getOutputStream().close();
-        } catch (IOException e) {
-            // état relu par le PC
-        }
+        Future<String> status = DUMPS.submit(NexusQuery::status);
         try {
             Object global = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance")
                     .invoke(null);
@@ -857,7 +953,11 @@ public final class NexusQuery {
         }
         view.nodes = tree.toByteArray();
         view.count = count[0];
-        view.state = status == null ? null : statusOutput(status);
+        try {
+            view.state = status.get(STATUS_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            status.cancel(true);  // état absent : le PC refuse tout geste sur un écran dont il ignore le verrou
+        }
         return view;
     }
 
@@ -908,19 +1008,26 @@ public final class NexusQuery {
         } else if (shot != null) {
             Bitmap pixels = shot.getConfig() == Bitmap.Config.HARDWARE
                     ? shot.copy(Bitmap.Config.ARGB_8888, false) : shot;
-            ByteArrayOutputStream out = new ByteArrayOutputStream(256 * 1024);
             // Sans perte : le PC noircit les codes, dessine les numéros puis réencode en WebP.
-            pixels.compress(Bitmap.CompressFormat.PNG, 100, out);
+            byte[] encoded = png(pixels);
             body.writeInt(0);
             body.writeInt(shot.getWidth());
             body.writeInt(shot.getHeight());
-            body.writeInt(out.size());
-            out.writeTo(body);
+            body.writeInt(encoded.length);
+            body.write(encoded);
         } else if (moving) {
             body.writeInt(3);
         } else {
             body.writeInt(1);
             text(body, imageError);
+        }
+        // Les toasts vus jusqu'à cette lecture : le PC n'a pas à les redemander avant et après chaque geste.
+        List<String[]> seen = toastRows(0);
+        body.writeInt(seen.size());
+        for (String[] row : seen) {
+            for (String value : row) {
+                text(body, value);
+            }
         }
         body.flush();
         ByteArrayOutputStream answer = new ByteArrayOutputStream(buffer.size() + 8);
@@ -929,6 +1036,160 @@ public final class NexusQuery {
         out.writeInt(buffer.size());
         buffer.writeTo(out);
         return answer.toByteArray();
+    }
+
+    // Fils des lectures d'état : à part du pool des requêtes, qu'une lecture en attente d'une autre pourrait remplir.
+    private static final ExecutorService DUMPS = Executors.newCachedThreadPool(task -> {
+        Thread thread = new Thread(task);
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /** Les lignes utiles de l'état, demandées aux services eux-mêmes et en même temps (30 ms au lieu de 90 par `dumpsys`
+     *  et grep, un processus chacun) ; la commande d'origine si un service ne répond pas ainsi. */
+    private static String status() throws Exception {
+        List<Future<String>> parts = new ArrayList<>();
+        parts.add(DUMPS.submit(() -> dump("power", POWER_LINES)));
+        parts.add(DUMPS.submit(() -> dump("window", WINDOW_LINES, "displays")));
+        parts.add(DUMPS.submit(() -> dump("window", WINDOW_LINES, "policy")));
+        parts.add(DUMPS.submit(() -> dump("device_state", POSTURE_LINES)));
+        try {
+            String power = parts.get(0).get(), displays = parts.get(1).get();
+            if (power.contains("mWakefulness=") && displays.contains("mCurrentFocus=")) {
+                return power + displays + parts.get(2).get() + POSTURE_MARK + "\n" + parts.get(3).get();
+            }
+        } catch (Exception e) {
+            // service sans dump direct : la commande, plus lente, dit la même chose
+        }
+        Process process = new ProcessBuilder("sh", "-c", STATUS_SH).redirectErrorStream(true).start();
+        process.getOutputStream().close();
+        return statusOutput(process);
+    }
+
+    private static final String[] POWER_LINES = {"mWakefulness=", "lastUserActivityTime="};
+    private static final String[] WINDOW_LINES = {"mCurrentFocus=", "mFocusedApp=", "isKeyguardShowing=",
+            "mShowingLockscreen=", "KeyguardShowing=", "mIsShowing=", "InsetsSource "};
+    private static final String[] POSTURE_LINES = {"mCommittedState="};
+
+    /** `dumpsys service args`, sans processus : le service écrit dans un tube, seules les lignes voulues sont gardées. */
+    private static String dump(String service, String[] wanted, String... args) throws Exception {
+        Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
+                .invoke(null, service);
+        ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+        StringBuilder kept = new StringBuilder();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]), StandardCharsets.UTF_8), 1 << 16)) {
+            try {
+                Class.forName("android.os.IBinder").getMethod("dumpAsync", FileDescriptor.class, String[].class)
+                        .invoke(binder, pipe[1].getFileDescriptor(), args);
+            } finally {
+                pipe[1].close();
+            }
+            for (String line; (line = in.readLine()) != null; ) {
+                for (String word : wanted) {
+                    if (line.contains(word) && (!word.equals("InsetsSource ") || line.contains("type=ime ")
+                            || line.contains("type=ITYPE_IME "))) {
+                        kept.append(line).append('\n');
+                        break;
+                    }
+                }
+            }
+        }
+        return kept.toString();
+    }
+
+    /**
+     * La capture en PNG sans perte, comprimée par bandes sur plusieurs cœurs : Bitmap.compress n'en prend qu'un et visait
+     * une taille que la liaison ne demande pas. Un seul flux zlib : chaque bande finit sur un octet entier (SYNC_FLUSH).
+     */
+    private static final long HIGH = 0x8080808080808080L;
+
+    private static byte[] png(Bitmap pixels) throws Exception {
+        int width = pixels.getWidth(), height = pixels.getHeight(), stride = width * 4;
+        ByteBuffer raw = ByteBuffer.allocate(stride * height);
+        pixels.copyPixelsToBuffer(raw);
+        byte[] rgba = raw.array();
+        int bands = Math.min(6, Math.max(1, height / 64));
+        List<Future<byte[]>> parts = new ArrayList<>();
+        int[] starts = new int[bands + 1];
+        for (int i = 0; i <= bands; i++) {
+            starts[i] = (int) ((long) height * i / bands);
+        }
+        byte[][] filtered = new byte[bands][];
+        for (int i = 0; i < bands; i++) {
+            int band = i;
+            parts.add(DUMPS.submit(() -> {
+                int first = starts[band], last = starts[band + 1];
+                byte[] rows = new byte[(last - first) * (stride + 1)];
+                ByteBuffer in = ByteBuffer.wrap(rgba), to = ByteBuffer.wrap(rows);
+                int at = 0;
+                for (int y = first; y < last; y++) {
+                    int row = y * stride;
+                    if (y == 0) {
+                        at++;  // première ligne telle quelle
+                        System.arraycopy(rgba, row, rows, at, stride);
+                    } else {
+                        rows[at++] = 2;  // différence avec la ligne du dessus : presque tout devient zéro
+                        // Huit octets à la fois, sans retenue de l'un à l'autre : ce code tourne interprété au premier appel.
+                        int x = 0;
+                        for (; x + 8 <= stride; x += 8) {
+                            long a = in.getLong(row + x), b = in.getLong(row - stride + x);
+                            to.putLong(at + x, a == b ? 0 : ((a | HIGH) - (b & ~HIGH)) ^ ((a ^ ~b) & HIGH));
+                        }
+                        for (; x < stride; x++) {
+                            rows[at + x] = (byte) (rgba[row + x] - rgba[row - stride + x]);
+                        }
+                    }
+                    at += stride;
+                }
+                filtered[band] = rows;
+                Deflater deflater = new Deflater(Deflater.BEST_SPEED, true);
+                deflater.setInput(rows);
+                boolean end = band == bands - 1;
+                if (end) {
+                    deflater.finish();
+                }
+                ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 18);
+                byte[] chunk = new byte[1 << 16];
+                int n;
+                while ((n = deflater.deflate(chunk, 0, chunk.length, end ? Deflater.NO_FLUSH : Deflater.SYNC_FLUSH)) > 0) {
+                    out.write(chunk, 0, n);
+                    if (!end && n < chunk.length) {
+                        break;
+                    }
+                }
+                deflater.end();
+                return out.toByteArray();
+            }));
+        }
+        ByteArrayOutputStream data = new ByteArrayOutputStream(1 << 19);
+        data.write(0x78);
+        data.write(0x01);
+        Adler32 sum = new Adler32();
+        for (int i = 0; i < bands; i++) {
+            data.write(parts.get(i).get());
+            sum.update(filtered[i]);
+        }
+        new DataOutputStream(data).writeInt((int) sum.getValue());
+        ByteArrayOutputStream file = new ByteArrayOutputStream(data.size() + 64);
+        file.write(new byte[] {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'});
+        chunk(file, "IHDR", ByteBuffer.allocate(13).putInt(width).putInt(height)
+                .put(new byte[] {8, 6, 0, 0, 0}).array());
+        chunk(file, "IDAT", data.toByteArray());
+        chunk(file, "IEND", new byte[0]);
+        return file.toByteArray();
+    }
+
+    private static void chunk(ByteArrayOutputStream file, String type, byte[] data) throws IOException {
+        DataOutputStream out = new DataOutputStream(file);
+        byte[] name = type.getBytes(StandardCharsets.US_ASCII);
+        CRC32 crc = new CRC32();
+        crc.update(name);
+        crc.update(data);
+        out.writeInt(data.length);
+        out.write(name);
+        out.write(data);
+        out.writeInt((int) crc.getValue());
     }
 
     private static String statusOutput(Process status) {
@@ -969,11 +1230,8 @@ public final class NexusQuery {
                 | (node.isScrollable() ? 1 << 6 : 0) | (node.isLongClickable() ? 1 << 7 : 0)
                 | (node.isPassword() ? 1 << 8 : 0) | (node.isSelected() ? 1 << 9 : 0)
                 | (node.isEditable() ? 1 << 10 : 0);
-        // Optional since API 26; old readers ignore the extra flag bit without changing the binary protocol.
-        try {
-            if ((boolean) AccessibilityNodeInfo.class.getMethod("isShowingHintText").invoke(node)) flags |= 1 << 11;
-        } catch (ReflectiveOperationException ignored) {
-            // Android 7.x has no hint-state API.
+        if (hint(node)) {
+            flags |= 1 << 11;
         }
         out.writeInt(flags);
         Rect bounds = new Rect();

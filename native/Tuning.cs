@@ -9,7 +9,7 @@ internal static class Tuning
     /// <summary>After a gesture: a screen that keeps changing (video, clock) is returned after this.</summary>
     internal static int SettleMaxMs = 1500;
     /// <summary>Pause between two reads while waiting for the screen to settle.</summary>
-    internal static int SettlePollMs = 60;
+    internal static int SettlePollMs = 30;
     /// <summary>The effect is returned as soon as it is read (false) or once two reads agree (true). Bench 2026-11-06:
     /// first change 650 ms vs 1,030 ms per tap, same 8/8 taps and 4/4 menus really done and reported ✓.</summary>
     internal static bool SettleTwoReads;
@@ -18,6 +18,7 @@ internal static class Tuning
     internal static int SettleNextMs = 500;
     /// <summary>After the tap that gives a field the focus: the longest wait for it to have it, before typing nothing.</summary>
     internal static int FocusMs = 800;
+    internal static int PageFocusMs = 2500;
     /// <summary>scroll stops where the finger stops (motion events with a hold) instead of `input swipe`.</summary>
     internal static bool SteadyScroll = true;
     /// <summary>Bench 2026-11-06: 2 moves and a 60 ms hold scroll exactly as far as 4 or 8 moves (633 px for 657 px of

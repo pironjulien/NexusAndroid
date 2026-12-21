@@ -53,7 +53,7 @@ public sealed partial class NativeEngine
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return true;
         return Regex.IsMatch(uri.IdnHost, @"(?i)bank|banque|bnp|credit|caisse|boursorama|lcl\.|societegenerale|labanquepostale|fortuneo|hellobank|revolut|n26|qonto|paypal|stripe|lydia|traderepublic|robinhood|etoro|klarna|venmo|cash\.app|lastpass|dashlane|1password|nordpass|bitwarden|sumeria|wise\.com|binance|coinbase|kraken|impots\.gouv|ameli\.fr|franceconnect|caf\.fr|ants\.gouv|service-public|urssaf|pole-emploi|francetravail|wallet|crypto|authenticator|(?:^|[._])(?:pay|auth)")
-            || Regex.IsMatch(uri.IdnHost, @"(?i)^(www\.)?amazon\.[a-z.]+$") && Regex.IsMatch(uri.AbsolutePath, @"(?i)^/(ap|gp/buy|checkout)");
+            || AndroidPolicy.IsProtectedSite(uri.IdnHost, uri.AbsolutePath);
     }
     /// <summary>API level of the phone in use; 0 when it does not say, which is never judged.</summary>
     private int AndroidSdk() => int.TryParse(Shell("getprop", "ro.build.version.sdk").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var sdk) ? sdk : 0;
@@ -294,7 +294,7 @@ public sealed partial class NativeEngine
         {
             adb.RunAdb("forward --remove tcp:" + port);
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException) {/* Preserve the read result/error when the phone disconnects. */}
+        catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException) {/* Preserve the read result/error when the phone disconnects. */}
     }
     private string MapRoot()
     {

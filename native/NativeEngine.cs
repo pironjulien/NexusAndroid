@@ -254,14 +254,48 @@ public sealed partial class NativeEngine
     private NativeScreen Read(bool image = false, bool ocr = true)
     {
         var screen = query.Screen(image || ocr && last.Any(e => e.IsOcr));
-        if (AndroidPolicy.IsProtectedPackage(Foreground(screen)) || Regex.Matches(screen.Xml, @"\bpackage=([""'])(.*?)\1").Any(m => AndroidPolicy.IsProtectedPackage(m.Groups[2].Value)))
+        var packages = Packages(screen);
+        if (AndroidPolicy.IsProtectedPackage(Foreground(screen)) || packages.Any(AndroidPolicy.IsProtectedPackage))
             protectedScreenRead = true;
+        NoteSites(screen, stateDevice, packages);
+        screen = WithPages(screen, ocr);
         ObserveRecording(screen);
         if (lastScreen is not null && (lastScreen.Width != screen.Width || lastScreen.Height != screen.Height))
         {
             Current.CoordinatesValid = false;
         }
         return screen;
+    }
+    private static List<string> Packages(NativeScreen screen) => Regex.Matches(screen.Xml, @"\bpackage=([""'])(.*?)\1").Select(m => m.Groups[2].Value).Distinct().ToList();
+    // The browsers whose last address seen is a protected site, by phone. An address bar scrolled away or being edited
+    // says nothing: the last verdict holds until the bar shows another address. Shared by every session, and read by the
+    // recording's watch: locked on itself.
+    private readonly HashSet<(string Phone, string Package)> protectedSites = [];
+    private const int ProtectedSitesKept = 64;
+    private void NoteSites(NativeScreen screen, string phone, List<string> packages)
+    {
+        var browsers = packages.Where(BrowserSites.Known).ToList();
+        if (browsers.Count == 0 || BrowserSites.Tree(screen.Xml) is not { } tree)
+            return;
+        foreach (var browser in browsers)
+            if (BrowserSites.OnProtectedSite(tree, browser) is { } isProtected)
+                SetProtectedSite(browser, phone, isProtected);
+    }
+    private bool OnProtectedSite(string package, string phone)
+    {
+        lock (protectedSites)
+            return protectedSites.Contains((phone, package));
+    }
+    /// <summary>The element belongs to the page of a protected site, not to the browser around it.</summary>
+    private bool OnProtectedPage(NativeScreen screen, UiElement element) => OnProtectedSite(element.PackageName, stateDevice) && !BrowserSites.OwnControl(BrowserSites.Tree(screen.Xml), element);
+    /// <summary>A key goes to what has the focus: the page of a protected site, unless a field of the browser itself (its
+    /// address bar) is being typed in. No focus told: the app in front.</summary>
+    private bool KeyOnProtectedPage(NativeScreen screen, List<UiElement> elements)
+    {
+        var focused = elements.Where(e => e.Focused).ToList();
+        if (focused.Count == 0)
+            return OnProtectedSite(Foreground(screen), stateDevice);
+        return focused.Any(e => OnProtectedPage(screen, e)) && !focused.Any(e => e.Editable && BrowserSites.Known(e.PackageName) && BrowserSites.OwnControl(BrowserSites.Tree(screen.Xml), e));
     }
     public void CloseSession(string session)
     {
@@ -280,6 +314,8 @@ public sealed partial class NativeEngine
             DiscardVideo(owner);
         lock (gate)
         {
+            using (pageLinkTimer)
+                ClosePage();
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var previous = NativeSafety.Cancellation.Value;
             NativeSafety.Cancellation.Value = cleanup.Token;
@@ -302,7 +338,9 @@ public sealed partial class NativeEngine
     private List<UiElement> Elements(NativeScreen screen)
     {
         var elements = ScreenParser.ParseXml(screen.Xml);
-        if (elements.Any(e => e.Text.Length > 0 || e.ContentDesc.Length > 0) || screen.Image is null)
+        // A web page that only the image shows: its words are read there, the rest of the screen stays the tree's.
+        var drawn = screen.Xml.Contains(Drawn + "=", StringComparison.Ordinal) ? BrowserSites.Tree(screen.Xml)?.Descendants("node").Where(n => n.Attribute(Drawn) is not null).Select(n => (Package: n.Attribute("package")?.Value ?? "", Bounds: ScreenParser.ParseBounds(n.Attribute("bounds")?.Value ?? ""))).ToList() ?? [] : [];
+        if (drawn.Count == 0 && elements.Any(e => e.Text.Length > 0 || e.ContentDesc.Length > 0) || screen.Image is null)
             return elements;
         try
         {
@@ -310,8 +348,13 @@ public sealed partial class NativeEngine
             var codeContext = NativeSafety.HasCodeKeyword(string.Join(' ', lines.Select(l => l.Text)));
             foreach (var line in lines)
             {
+                var (midX, midY) = ((line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2);
+                var page = drawn.Where(d => midX >= d.Bounds.Left && midX < d.Bounds.Right && midY >= d.Bounds.Top && midY < d.Bounds.Bottom).ToList();
+                // The browser's own bar is drawn over its page: the tree already names those.
+                if (drawn.Count > 0 && (page.Count == 0 || elements.Any(e => !e.IsOcr && (long)(e.Right - e.Left) * (e.Bottom - e.Top) * 8 < (long)screen.Width * screen.Height && midX >= e.Left && midX < e.Right && midY >= e.Top && midY < e.Bottom)))
+                    continue;
                 var masked = NativeSafety.MaskCodes(NativeSafety.Mask(line.Text), codeContext);
-                elements.Add(new("e" + (elements.Count + 1), masked, "", "OCR", Foreground(screen), line.Left, line.Top, line.Right, line.Bottom, (line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, true, false, true, false, false, false, false, false, line.Text, "ocr:" + (elements.Count + 1), "", true));
+                elements.Add(new("e" + (elements.Count + 1), masked, "", "OCR", page.Count > 0 ? page[0].Package : Foreground(screen), line.Left, line.Top, line.Right, line.Bottom, (line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, true, false, true, false, false, false, false, false, line.Text, "ocr:" + (elements.Count + 1), "", true));
             }
         }
         catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { presenceWarning += " Windows OCR unavailable: " + e.Message; }
@@ -641,6 +684,9 @@ public sealed partial class NativeEngine
             // A finger that only moves over a disabled element does not press it.
             if (at is { Enabled: false } && gesture is not ("scroll" or "swipe" or "zoom") && !(gesture == "drag" && end))
                 throw new InvalidOperationException("Target disabled");
+            // On a page read on the image, a button is wider than its words: a press beside them is judged on them.
+            if (at is { IsOcr: false } && (long)(at.Right - at.Left) * (at.Bottom - at.Top) * 5 >= (long)lastScreen.Width * lastScreen.Height)
+                at = fresh.Where(e => e.IsOcr && x >= e.Left - 160 && x < e.Right + 160 && y >= e.Top - 70 && y < e.Bottom + 70).MinBy(e => Math.Abs((e.Top + e.Bottom) / 2 - y) * 4 + Math.Max(0, Math.Max(e.Left - x, x - e.Right))) ?? at;
             return (x, y, at);
         }
         else
@@ -661,7 +707,8 @@ public sealed partial class NativeEngine
         if (element.Right <= element.Left || element.Bottom <= element.Top)
             throw new InvalidOperationException("Target outside visible screen: no input sent");
         var front = fresh.Where(e => element.CenterX >= e.Left && element.CenterX < e.Right && element.CenterY >= e.Top && element.CenterY < e.Bottom).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault();
-        if (front is not null && front.ZPath.Length > 0 && element.ZPath.Length > 0 && !front.ZPath.StartsWith(element.ZPath, StringComparison.Ordinal) && !element.ZPath.StartsWith(front.ZPath, StringComparison.Ordinal))
+        // Two elements of one web page: the page itself says which is in front, just before the press (OnPage).
+        if (front is not null && !(front.Web >= 0 && element.Web >= 0) && front.ZPath.Length > 0 && element.ZPath.Length > 0 && !front.ZPath.StartsWith(element.ZPath, StringComparison.Ordinal) && !element.ZPath.StartsWith(front.ZPath, StringComparison.Ordinal))
             throw new InvalidOperationException("Target is covered by another element: nothing clicked");
         return (element.CenterX, element.CenterY, element);
     }
@@ -731,7 +778,7 @@ public sealed partial class NativeEngine
     }
     private const string Calls = @"(?i)dialer|telecom|incallui";
     private const string Conversations = @"(?i)messag|messenger|chat|mail|sms|dialer|telecom|incallui|whatsapp|telegram|discord|instagram|twitter|facebook|slack|teams";
-    private static string? Guard(NativeScreen screen, List<UiElement> elements, JsonObject step, UiElement? target, string gesture, bool authorize = true, UiElement? destination = null)
+    private string? Guard(NativeScreen screen, List<UiElement> elements, JsonObject step, UiElement? target, string gesture, bool authorize = true, UiElement? destination = null)
     {
         NativeSafety.StopGuard();
         if (Locked(screen) && gesture is not ("back" or "home" or "recent"))
@@ -776,16 +823,32 @@ public sealed partial class NativeEngine
         var safeKey = gesture is "back" or "home" or "recent";
         if (!LockKnown(screen) && !safeKey)
             throw new InvalidOperationException("Lock state unreadable; no input sent");
-        if (!safeKey && new[] { pkg, target?.PackageName, destination?.PackageName }.Any(AndroidPolicy.IsProtectedPackage))
+        var protectedApp = new[] { pkg, target?.PackageName, destination?.PackageName }.Any(AndroidPolicy.IsProtectedPackage);
+        // A bank's page in a browser follows the rules of its app; the browser's own controls stay free, to leave it.
+        var protectedPage = !safeKey && !protectedApp && (gesture is "enter" or "tab" or "left" or "right" or "up" or "down" or "escape" ? KeyOnProtectedPage(screen, elements)
+            : target is null && destination is null ? OnProtectedSite(pkg, stateDevice)
+            : new[] { target, destination }.Any(e => e is not null && OnProtectedPage(screen, e)));
+        if (!safeKey && (protectedApp || protectedPage))
         {
-            var irreversible = Any(NativeSafety.Risky, label) || NativeSafety.ContextRisk(label, context);
+            var motive = protectedApp ? "protected_app" : "protected_site";
+            // A page says less of what its button does than an app's screen: on these sites a bare "Valider" is one that pays.
+            var irreversible = Any(NativeSafety.Risky, label) || NativeSafety.ContextRisk(label, context)
+                || protectedPage && parts.Any(part => part.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length <= 4 && NativeSafety.ContextRisk(part, "paiement"));
             if (irreversible && (gesture != "scroll" || slides))
-                throw new NativeSafety.GuardRefusal("Irreversible, money and send gestures in protected apps are refused", "protected_app");
+                throw new NativeSafety.GuardRefusal($"Irreversible, money and send gestures {(protectedApp ? "in protected apps" : "on a protected site (bank, payment, tax, identity)")} are refused", motive);
+            if (gesture is not ("scroll" or "zoom") && protectedPage && target is { IsOcr: false } blank && (long)(blank.Right - blank.Left) * (blank.Bottom - blank.Top) * 5 >= (long)screen.Width * screen.Height)
+                throw new NativeSafety.GuardRefusal("Nothing readable at this point of a protected site: not pressed", motive);
             if (gesture != "scroll" && new[] { target, destination }.Any(e => e is { Clickable: true, Editable: false } && (e.RawText + e.RawDescription).Trim().Length == 0))
-                throw new NativeSafety.GuardRefusal("Unnamed icon in a protected app is always refused; it may initiate payment or transfer", "protected_app");
+                throw new NativeSafety.GuardRefusal($"Unnamed icon {(protectedApp ? "in a protected app" : "on a protected site")} is always refused; it may initiate payment or transfer", motive);
             if (gesture != "scroll" && !Bool(step, "confirm"))
-                throw new InvalidOperationException("Protected app: reading and scrolling only without confirm=true");
+                throw new InvalidOperationException((protectedApp ? "Protected app" : "Protected site") + ": reading and scrolling only without confirm=true");
         }
+        // A frame of another site inside a page (payment, sign-in, advertisement) is closed to the page itself: what a press
+        // does there cannot be judged.
+        if (gesture is "tap" or "long_press" or "double_tap" && !Bool(step, "confirm") && target is { Web: >= 0, Clickable: true, Editable: false } && label.Trim().Length == 0 && InnerLabels(target, elements).Count == 0)
+            throw new NativeSafety.GuardRefusal("Button without a name on a web page: it may send or pay. confirm=true only on the user's explicit order for this press", "unnamed_send");
+        if (gesture is not ("scroll" or "zoom") && !Bool(step, "confirm") && new[] { target, destination }.Any(e => e?.ClassName == OtherSiteFrame))
+            throw new NativeSafety.GuardRefusal("Frame of another site inside the page, not readable: confirm=true only on the user's explicit order for this press", "protected_site");
         if (target?.IsPassword == true && gesture is "type" or "clear")
             throw new NativeSafety.GuardRefusal("Password field: typing refused", "password_field");
         // Compose and RecyclerView rows put their words in child or overlapping views: an empty clickable container is
@@ -830,7 +893,29 @@ public sealed partial class NativeEngine
             NativeSafety.Require(step, sealedAction, answers || Any(NativeSafety.Outward, trigger) || unnamedSend || gesture == "enter" || gesture == "type" || Any(part => NativeSafety.ContextOutward(part, context), trigger), AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, elements), motif);
             return sealedAction;
         }
+        if (authorize)
+            GuardDeletion(screen, elements, step, target, destination, gesture, slides, () => AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, elements));
         return null;
+    }
+    /// <summary>The answer to a dialog that deletes for good: confirm=true alone, whatever the button is called. Enter and
+    /// Space already need their accord on any button.</summary>
+    private static void GuardDeletion(NativeScreen screen, List<UiElement> elements, JsonObject step, UiElement? target, UiElement? destination, string gesture, bool slides, Func<string> summary)
+    {
+        // The control under the finger at one end: a named element is pressed at its centre, which a part of it may cover.
+        UiElement? Control(UiElement? end, string key)
+        {
+            var at = end is null or { IsOcr: true } || IsPoint(step[key]) ? end : AtPoint(elements, end.CenterX, end.CenterY) ?? end;
+            return PressedOwner(at, elements, screen) ?? at;
+        }
+        // A finger lifted on the control it came down on presses it, however it moved in between.
+        bool Presses() => Control(target, "target") is { } start && ReferenceEquals(start, Control(destination, "to"));
+        if (Bool(step, "confirm") || !(gesture is "tap" or "long_press" or "double_tap" || gesture is "swipe" or "drag" && (slides || Presses())))
+            return;
+        if (DeletionDialog.AnswersYes(elements, target, screen.Width, screen.Height, DialogInFront(screen)))
+        {
+            var action = summary() + "; what it answers deletes for good";
+            NativeSafety.Require(step, action, motif: "deletion");
+        }
     }
     /// <summary>The on-screen keyboard's frame while it is shown, null when it is hidden or the phone does not say. The
     /// keyboard is another window: it is never in the element tree, which holds the app's window only, so an element
@@ -896,6 +981,8 @@ public sealed partial class NativeEngine
         public bool UnstableTarget;
         // The step in progress: the app its gesture is aimed at, and whether an input may have left for it.
         public string Package = "";
+        // The last toast shown before the first gesture; null until a step has read the screen.
+        public long? ToastMark;
         public bool Sending;
         // Its input did leave: whatever fails afterwards, the gesture may have acted.
         public bool Sent;
@@ -919,7 +1006,6 @@ public sealed partial class NativeEngine
         var (steps, templates) = ActSteps(args);
         var run = new ActRun();
         var routinePackage = remember.Length > 0 ? Foreground(Read()) : "";
-        var toastMark = ToastMark();
         var index = 0;
         for (; index < steps.Count; index++)
         {
@@ -979,7 +1065,7 @@ public sealed partial class NativeEngine
             run.AllVerified = false;
             view = Text("Screen not read after the gestures: " + e.Message + ". Check the link with phone, then look.");
         }
-        var toasts = ToastsSince(toastMark);
+        var toasts = ToastsSince(run.ToastMark, Str(args, "then", "auto") != "none");
         run.Reports.AddRange(toasts.Select(t => $"Toast {t.Package}: {t.Text}"));
         view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(string.Join('\n', run.Reports)) });
         // No structuredContent: Claude Code then shows it alone, and the updated list and image never reached the agent
@@ -1042,6 +1128,7 @@ public sealed partial class NativeEngine
             call.Step = null;
         var held = NativeJournal.Current.Value?.WaitedMs ?? 0;
         var screen = Observe(action);
+        run.ToastMark ??= ToastMark();
         held = (NativeJournal.Current.Value?.WaitedMs ?? 0) - held;
         if (held > 2000)
             run.Reports.Add($"Waited {held / 1000:0} s for the user to leave the phone");
@@ -1091,7 +1178,8 @@ public sealed partial class NativeEngine
         var verified = Done(after);
         // Nothing read back, or the app is no longer in front: the crash buffer says whether it died on this gesture.
         // A crash is not the effect asked for, whatever the screen shows next: named, and the batch stops there.
-        var crashed = !verified || Foreground(after) != run.Package ? CrashDuring(run.Package, began) : null;
+        var leaving = action == "key" && keyCodes is ["3"] or ["187"];
+        var crashed = !verified || !leaving && Foreground(after) != run.Package ? CrashDuring(run.Package, began) : null;
         if (crashed is not null)
             verified = false;
         run.Reports.Add((verified ? "✓ " : "~ ") + action + (verified ? " effect read back" : crashed is not null ? " sent, then " + crashed + "; do not repeat; full trace: logs" : " sent, effect unverified; do not repeat"));
@@ -1208,6 +1296,15 @@ public sealed partial class NativeEngine
                 aim.KeyboardClosed = true;
             }
         }
+        // On a web page, what is really under the finger, whatever the boxes say.
+        if (action is "tap" or "long_press" or "double_tap" or "swipe" or "drag" || action is "type" or "clear" && aim.Element?.Focused != true)
+        {
+            aim.Element = OnPage(step["target"], aim.X, aim.Y, aim.Element, elements, moving: ends, confirmed: Bool(step, "confirm"));
+            if (ends)
+                aim.EndElement = OnPage(step["to"], aim.EndX, aim.EndY, aim.EndElement, elements, moving: true, confirmed: true);
+            if (action is "type" or "clear" && aim.Element?.Editable != true)
+                throw new InvalidOperationException("Target is covered by another element: nothing typed");
+        }
         return aim;
     }
     /// <summary>Sends the gesture. Returns the screen the step ends on before settling (a focused field for type/clear).</summary>
@@ -1248,7 +1345,7 @@ public sealed partial class NativeEngine
                 }
                 Guard(screen, elements, step, aim.Element, "type");
                 NativeJournal.Via("helper:paste");
-                PasteText(Str(step, "text"));
+                PasteText(Str(step, "text"), aim.Element!);
                 break;
             case "clear":
                 if (step["target"] is not null && !aim.Element!.Focused)
@@ -1284,17 +1381,34 @@ public sealed partial class NativeEngine
     private (NativeScreen Screen, List<UiElement> Elements, UiElement Field)? Focused(UiElement wanted, string package, bool only)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        // While its keyboard slides in, a browser moves and resizes the page: its fields are readable again once it is up.
+        var longest = BrowserSites.Known(package) ? Tuning.PageFocusMs : Tuning.FocusMs;
         while (true)
         {
-            var screen = Read();
+            // No image: a field is the tree's or the page's, never a word read on a picture.
+            var screen = Read(ocr: false);
             var elements = Elements(screen);
             var fields = elements.Where(e => e.Focused && e.Editable).ToList();
             // Without an id of its own (web page, Compose), a field is told apart by its place in the tree: the focus may
             // still be on its neighbour.
             var named = wanted.ResourceId.Length > 0 && elements.Count(e => e.Editable && e.ResourceId == wanted.ResourceId) == 1;
             if (fields.Count == 1 && fields[0].ResourceId == wanted.ResourceId && fields[0].PackageName == wanted.PackageName && (named || only && elements.Count(e => e.Editable) == 1 || fields[0].ZPath == wanted.ZPath))
+            {
+                // A browser answers a tap on a field with its keyboard, or with a sheet of its own (saved passwords, cards)
+                // drawn over the page: nothing is typed under that sheet.
+                if (BrowserSites.Known(package) && Keyboard(screen) is null)
+                {
+                    if (clock.ElapsedMilliseconds < Tuning.FocusMs)
+                    {
+                        NativeSafety.StopGuard();
+                        Thread.Sleep(Tuning.SettlePollMs);
+                        continue;
+                    }
+                    Front(fields[0], elements);
+                }
                 return fields[0].IsPassword ? null : (screen, elements, fields[0]);
-            if (fields.Any(e => e.IsPassword) || HasTree(screen) && Foreground(screen) != package || clock.ElapsedMilliseconds >= Tuning.FocusMs)
+            }
+            if (fields.Any(e => e.IsPassword) || HasTree(screen) && Foreground(screen) != package || clock.ElapsedMilliseconds >= longest)
                 return null;
             NativeSafety.StopGuard();
             Thread.Sleep(Tuning.SettlePollMs);
@@ -1403,7 +1517,7 @@ public sealed partial class NativeEngine
             foreach (var under in elements.Where(e => point.X >= e.Left && point.X < e.Right && point.Y >= e.Top && point.Y < e.Bottom))
             {
                 var label = under.RawText + " " + under.RawDescription;
-                if (NativeSafety.Risky(under.RawText) || NativeSafety.Risky(under.RawDescription) || NativeSafety.Risky(label) || NativeSafety.ContextRisk(label, context) || (protectedApp || AndroidPolicy.IsProtectedPackage(under.PackageName)) && under.Clickable)
+                if (NativeSafety.Risky(under.RawText) || NativeSafety.Risky(under.RawDescription) || NativeSafety.Risky(label) || NativeSafety.ContextRisk(label, context) || under.Clickable && (protectedApp || AndroidPolicy.IsProtectedPackage(under.PackageName) || OnProtectedPage(screen, under)))
                     throw new InvalidOperationException("A zoom finger would land on an action button; aim at the content away from buttons");
             }
         }
@@ -1526,18 +1640,19 @@ public sealed partial class NativeEngine
     {
         try
         {
-            return query.Toasts(0).Select(t => long.TryParse(t.GetValueOrDefault("seq"), out var n) ? n : 0).DefaultIfEmpty(0).Max();
+            return (query.ToastsRead ?? query.Toasts(0)).Select(t => long.TryParse(t.GetValueOrDefault("seq"), out var n) ? n : 0).DefaultIfEmpty(0).Max();
         }
         catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or AggregateException or NotSupportedException) { return -1; }
     }
-    private List<(string Package, string Text)> ToastsSince(long mark)
+    /// <param name="fresh">The screen was read again after the gestures: its toasts are the ones to tell.</param>
+    private List<(string Package, string Text)> ToastsSince(long? first, bool fresh)
     {
-        if (mark < 0)
+        if (first is not (>= 0 and var mark))
             return [];
         List<Dictionary<string, string>> rows;
         try
         {
-            rows = query.Toasts(mark);
+            rows = fresh && query.ToastsRead is { } read ? [.. read.Where(t => long.TryParse(t.GetValueOrDefault("seq"), out var n) && n > mark)] : query.Toasts(mark);
         }
         catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or AggregateException or NotSupportedException) { return []; }
         return rows.Select(r => (Package: r.GetValueOrDefault("package") ?? "", Raw: r.GetValueOrDefault("text") ?? "")).Where(r => !AndroidPolicy.IsProtectedPackage(r.Package) && r.Raw.Trim().Length > 0)
@@ -1554,7 +1669,7 @@ public sealed partial class NativeEngine
         return Path.Join(stateRoot, "routine-" + name + ".json");
     }
     private static readonly HashSet<string> NavigationKeyCodes = ["3", "4", "19", "20", "21", "22", "24", "25", "61", "82", "111", "187", "224"];
-    private void PasteText(string text)
+    private void PasteText(string text, UiElement field)
     {
         using var clip = control();
         var kept = clip.Keep();
@@ -1565,6 +1680,23 @@ public sealed partial class NativeEngine
             NativeJournal.Via("adb:input");
             Shell("input", "text", text.Replace(" ", "%s", StringComparison.Ordinal));
             return;
+        }
+        // Accents and emoji: written in the field itself by the helper; the clipboard only when the field refuses that.
+        if (kept.Linked)
+        {
+            NativeSafety.StopGuard();
+            NativeJournal.Via("helper:type");
+            try
+            {
+                if (query.Type(field.PackageName, field.RawText, text))
+                    return;
+            }
+            // Not answered, or not in time: it may have been written, so it is not typed a second time.
+            catch (Exception e) when (e is IOException or TimeoutException)
+            {
+                throw new NativeSafety.LinkLost("Typing interrupted; effect unknown, observe before any new decision. " + e.Message, e);
+            }
+            NativeJournal.Via("helper:paste");
         }
         try
         {
@@ -1593,7 +1725,7 @@ public sealed partial class NativeEngine
     private static readonly string[] SelectAllKeys = ["113", "29"];
     private static bool SafeKeys(List<string> codes) => codes.SequenceEqual(SelectAllKeys) || codes.Count == 1 && SafeKeyCodes.Contains(codes[0]);
     private static string NavigationGesture(List<string> codes) => codes.Count == 1 ? codes[0] switch { "3" => "home", "4" => "back", "187" => "recent", "19" => "up", "20" => "down", "21" => "left", "22" => "right", "61" => "tab", "111" => "escape", _ => "tab" } : "tab";
-    private static void GuardKeys(NativeScreen screen, List<UiElement> elements, List<string> codes)
+    private void GuardKeys(NativeScreen screen, List<UiElement> elements, List<string> codes)
     {
         if (codes.All(NavigationKeyCodes.Contains))
             return;
@@ -1603,6 +1735,8 @@ public sealed partial class NativeEngine
             throw new NativeSafety.GuardRefusal("Password field: only navigation keys permitted; no key sent", "password_field");
         if (!SafeKeys(codes) && (AndroidPolicy.IsProtectedPackage(Foreground(screen)) || elements.Any(e => e.Focused && AndroidPolicy.IsProtectedPackage(e.PackageName))))
             throw new NativeSafety.GuardRefusal("Validation keys in protected apps are always refused, including with confirm and accord", "protected_app");
+        if (!SafeKeys(codes) && KeyOnProtectedPage(screen, elements))
+            throw new NativeSafety.GuardRefusal("Validation keys on a protected site are always refused, including with confirm and accord; the browser's address bar stays usable", "protected_site");
     }
     private static List<string> Keys(string keys)
     {

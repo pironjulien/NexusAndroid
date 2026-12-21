@@ -172,7 +172,9 @@ installation so they read the variable; installing another Nexus product keeps t
 `NEXUS_ANDROID_ADB` (full path) is used when set. Otherwise the first Platform Tools copy (version 30 or later) is taken
 from the `PATH`, the Android SDK (Android Studio's default folder), winget's Platform Tools, then
 `~/.nexus/nexus-android/tools/platform-tools-<version>`; an `adb` bundled with another program (scrcpy...) is used only
-when there is none. When none is
+when there is none. Commands and the device list then go straight to the adb server of this PC (127.0.0.1:5037, or the
+local port named by `ADB_SERVER_SOCKET` or `ANDROID_ADB_SERVER_PORT`) without starting `adb.exe` each time;
+`NEXUS_ANDROID_ADB_SOCKET=0` sends everything through `adb.exe`. When none is
 found, `setup` (or the server, in the background at start) downloads the current stable Platform Tools for Windows from
 Google's SDK repository (`dl.google.com`, the manifest `sdkmanager` reads), checks the size and SHA-1 Google publishes
 for the archive and unpacks it there; by using it you accept the
@@ -242,7 +244,12 @@ lock, one screen-awake session and the same safeguards.
 
 `look` and `act` also read the text the UI tree does not give (games, Flutter apps, video or map surfaces) on the
 image, with the OCR engine built into Windows, on the PC: lines listed with their `@x,y`, aimed at by their text,
-judged by the same safeguards, codes masked in the text and blacked out on the image. Routines: `act(remember="name")`
+judged by the same safeguards, codes masked in the text and blacked out on the image. Web pages: since version 158, Chrome no longer gives its
+pages to Android's accessibility tree unless an accessibility service runs, and this tool installs none. `look` and
+`act` then read the page on screen through the browser's own DevTools socket (Chrome, Edge, Brave, Samsung Internet...),
+in a JavaScript world of its own that the page can neither see nor change, without altering anything: its buttons,
+links, fields and texts are listed and pressed like those of an app, passwords never read. When that is not possible
+(Firefox, a closed socket, a protected site), the page's words are read on the image by Windows OCR. Routines: `act(remember="name")`
 saves a batch that went through, with stable targets (`id:`, text, `desc:`; never `[N]` or coordinates; a typed text
 made only of `{{x}}` becomes a parameter); `act(routine="name", params={...})` replays it for any of the three agents,
 only in the app where it was recorded, every safeguard applied again (`confirm` and accords are never saved); `look`
@@ -267,7 +274,7 @@ The same helper reads the screen: it opens one accessibility connection (`UiAuto
 and closes on every call) and keeps it, so `look` gets the UI tree, the screenshot (PNG) and the
 screen state in one exchange. The tree is read again right after the capture: when it
 moved, the capture is taken again, then given up, so nothing to mask can be misplaced. The helper only reads (no
-gesture, no global action, no typing) and leaves the user's own
+gesture, no global action), with one exception below: writing in the focused field when the clipboard holds an image and leaves the user's own
 accessibility services running. Android allows only one such connection at a time: the helper is shared by every
 agent, hands it back on its own after 45 s without a screen read, and right after reading a protected (banking or
 identity) app, so other tools (Appium, uiautomator2) can take it. The element list follows the order and the values
@@ -328,10 +335,13 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   that gesture, or after their "yes". The labels come from one policy file shared with the desktop tools
   (`garde-fous.json`), matched without accents or case and in every listed form ("Envoyez", "Payez", "Paiement",
   "Commandez", "Checkout", "Appeler"...).
-  Outward buttons are recognised in French, English, Spanish, Portuguese, German and Italian, plus the most common
-  send, pay, buy, order, call and publish labels in Chinese, Japanese, Korean, Russian and Arabic; other languages are
-  not covered. A label inside a button or a card is judged on that button too; a scroll presses nothing and needs
-  nothing, unless it lands on a slider; a price inside a long text is content, not a button. Everything else is free: deleting to the trash, accepting, sharing.
+  Outward buttons are recognised in English, French, German, Spanish, Portuguese, Italian, Dutch, Polish, Turkish,
+  Russian, Ukrainian, Arabic, Chinese, Japanese and Korean; other languages are not covered. A label inside a button or a card is judged on that button too; a scroll presses nothing and needs
+  nothing, unless it lands on a slider; a price inside a long text is content, not a button. In a dialog or a sheet that deletes
+  for good, every button but a refusal (No, Cancel, Close) needs `confirm=true`, whatever its label; moving to the bin
+  stays free. On a web page, a frame of another site (payment, sign-in, advertisement) cannot be read: pressing in it
+  needs `confirm=true`. If the embedded policy is damaged, every guarded gesture is refused with the missing section
+  named; reads still work. Everything else is free: deleting to the trash, accepting, sharing.
   A generic "OK" or "Validate" needs it on a screen that talks about a payment or a format. In a messaging, mail,
   social or phone app, a clickable icon with no name at all (often the send or call button) needs it too. Enter, call
   keys and any key outside a short safe list need it as well.
@@ -372,7 +382,10 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   swipe only with `confirm=true` (the user's order to navigate); a money or send button, an unnamed icon, Enter or
   any validation key, never, even with `confirm=true` and an accord; when the UI tree cannot be read there, no aimed
   gesture at all (only back, home and recent); a link (`open_url`) or an intent (`launch` with `action`/`data`) that
-  would open one of them, even as one choice among others, is refused (a deep link can prepare a payment).
+  would open one of them, even as one choice among others, is refused (a deep link can prepare a payment). The same
+  rules apply to the websites of banks, payment services, taxes, identity and passwords shown in a mobile browser,
+  judged on the address in its address bar; the browser's own toolbar stays free, to leave the site. An installed web
+  app shows no address: its site cannot be recognised.
 - **Intents and links that act on their own** (`CALL`, sending a text without review, uninstalling, resetting,
   payment actions, `upi:`/`bitcoin:`/`payto:` links, auto-send extras): `confirm=true`, plus the accord bound to
   the exact intent for calls, sends and payments.
@@ -460,8 +473,8 @@ listed as tested has been run here. Report your device in an
 - Text is typed through the clipboard (Android's `input text` only takes ASCII): the phone helper sets it as the
   shell with SystemUI's overlay suppression (no floating preview, no "Copied" toast), `KEYCODE_PASTE` pastes it, then
   the previous content is put back, styled text included. A copied image or file cannot be (Android takes it from its
-  own app only): plain ASCII text is then written with `input text`, the clipboard untouched; accents and emoji lose
-  that copy, and the report says so. Samsung's clipboard history may keep the pasted text.
+  own app only): the text is then written without the clipboard, with `input text` or by the phone helper in an empty field
+  itself; elsewhere (accents in a web page or after existing text), that copy is lost and the report says so. Samsung's clipboard history may keep the pasted text.
 - Notifications: Android only keeps the app name of dismissed ones, not their text.
 - An app protected by `FLAG_SECURE` produces a black screenshot; the server says so and the `[N]` elements stay
   readable.

@@ -20,6 +20,7 @@ internal static class TestPaths
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", "0");
         Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "0");
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_ADB_DOWNLOAD", "0");
+        Environment.SetEnvironmentVariable("NEXUS_ANDROID_ADB_SOCKET", "0");  // the adb server of this PC is never spoken to
         Directory.CreateDirectory(Root);
         Directory.CreateDirectory(Transfers);
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>

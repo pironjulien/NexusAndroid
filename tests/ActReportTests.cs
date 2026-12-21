@@ -18,6 +18,14 @@ public sealed class ActReportTests
         public ClipContent Held = new("", false, true);
         public bool RefuseRestore;
         public string Typed = "";
+        public bool TakesType;
+        public (string, string, string) TypedByHelper;
+        public bool Type(string package, string before, string text)
+        {
+            if (TakesType)
+                TypedByHelper = (package, before, text);
+            return TakesType;
+        }
         public void Input() { Inputs++; clock.Restart(); }
         public NativeScreen Screen(bool image)
         {
@@ -223,9 +231,18 @@ public sealed class ActReportTests
         Act(engine, Type("hello world"));
         Assert.Same(picture, phone.Held);
         Assert.Equal(["input text hello%sworld"], adb.Sent);
-        // Accents need the clipboard: the loss is said. "%" too, which `input text` would change.
+        // Accents, and "%" which `input text` would change, are written by the helper: the picture stays too.
         foreach (var text in new[] { "été", "100 %s" })
         {
+            phone.TakesType = true;
+            phone.Held = picture;
+            adb.Commands.Clear();
+            Act(engine, Type(text));
+            Assert.Same(picture, phone.Held);
+            Assert.Equal((App, "", text), phone.TypedByHelper);
+            Assert.Empty(adb.Sent);
+            // A field that refuses it is pasted into, and the loss is said.
+            phone.TakesType = false;
             phone.Held = picture;
             adb.Commands.Clear();
             Assert.Contains("is no longer in the clipboard: Android refused to take it back", Act(engine, Type(text)));

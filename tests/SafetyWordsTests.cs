@@ -106,6 +106,23 @@ public sealed class SafetyWordsTests
     [InlineData("Paul Martin")]
     public void AnOrdinaryWordStaysFree(string label) => Assert.False(NativeSafety.Risky(label), label);
 
+    [Theory]
+    [InlineData("Uninstall Call Recorder", false)]
+    [InlineData("Désinstaller Call of Duty", false)]
+    [InlineData("Désinstaller Call of Duty: Mobile", false)]
+    [InlineData("Call Recorder deinstallieren", false)]
+    [InlineData("Uninstall and send a report", true)]
+    [InlineData("Uninstall & send", true)]
+    [InlineData("Uninstall, then call Paul", true)]
+    [InlineData("Désinstaller et envoyer", true)]
+    [InlineData("Senden und deinstallieren", true)]
+    [InlineData("Send and delete forever", true)]
+    public void TheNameOfAnUninstalledAppIsNotAnOutwardAction(string label, bool outward)
+    {
+        Assert.True(NativeSafety.Risky(label), label);
+        Assert.Equal(outward, NativeSafety.Outward(label));
+    }
+
     [Fact]
     public void SettleIsAPaymentOnlyOnAScreenAboutMoney()
     {

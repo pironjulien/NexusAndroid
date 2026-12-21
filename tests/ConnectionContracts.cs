@@ -271,6 +271,30 @@ internal static class ConnectionContracts
             Denied(() => adb.PickDevice(), "Registered phone not found");
             Assert(adb.Connects.Count == 5 && adb.Connects.Skip(1).SequenceEqual(new[] { "192.0.2.67:30000", "192.0.2.67:30001", "192.0.2.67:30002", "192.0.2.67:30003" }), "scan attempt bound/range drift");
         });
+        Test("A phone that hangs up once and still announces itself is asked again", () =>
+        {
+            var adb = New();
+            Registered(adb);
+            adb.Mdns = "x _adb-tls-connect._tcp 192.0.2.67:40000\n";
+            adb.State["address"] = "192.0.2.67:40000";
+            adb.Answers.Add("192.0.2.67:40000");
+            adb.Ids["192.0.2.67:40000"] = "MY-HARDWARE";
+            adb.RefusedOnce.Add("192.0.2.67:40000");
+            Assert(adb.PickDevice()?.Serial == "192.0.2.67:40000" && adb.Connects.Count == 2 && adb.Scans.Count == 0, "second attempt missing");
+        });
+        Test("The registered phone's dead link, still listed, is opened afresh", () =>
+        {
+            const string address = "192.0.2.67:40000";
+            var adb = New();
+            Registered(adb);
+            adb.State["address"] = address;
+            adb.Devices = [new(address, "device", "Fixture", false)];
+            adb.Ids[address] = "MY-HARDWARE";
+            adb.Answers.Add(address);
+            adb.Already.Add(address);
+            adb.Silent.Add(address);
+            Assert(adb.PickDevice()?.Serial == address && adb.Commands.Count(c => c == "disconnect " + address) == 1 && adb.Connects.Count == 2 && adb.Scans.Count == 0, "dead link kept");
+        });
         Test("Offline link is reconnected before Wi-Fi search", () =>
         {
             var adb = New();
@@ -514,6 +538,7 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
     public JsonObject State = new();
     public string? Forced;
     public string Mdns = "";
+    public readonly HashSet<string> RefusedOnce = [], Silent = [];
     public bool LocalSubnet = true, RestoreOffline, PhysicalState, ThrowProof;
     public double Now = 100;
     public int Saves;
@@ -563,6 +588,8 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
             var address = arguments[8..];
             if (ThrowConnect.Contains(address))
                 throw new TimeoutException("fixture stale port");
+            if (RefusedOnce.Remove(address))
+                return ("failed to connect to " + address, "");
             if (Answers.Contains(address))
             {
                 if (Devices.All(d => d.Serial != address))
@@ -577,6 +604,7 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
         if (arguments.StartsWith("disconnect ", StringComparison.Ordinal))
         {
             Devices.RemoveAll(d => d.Serial == arguments[11..]);
+            Silent.Remove(arguments[11..]);
             return ("disconnected", "");
         }
         if (arguments.StartsWith("-s ", StringComparison.Ordinal))
@@ -584,6 +612,8 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
             var parts = arguments.Split(' ', 4);
             var serial = parts[1];
             var command = parts.Length == 4 ? parts[3] : "";
+            if (Silent.Contains(serial))
+                throw new TimeoutException("fixture dead link");
             if (command.Contains("@@NEXUS-DEVICE@@"))
             {
                 if (ThrowProof)
