@@ -701,6 +701,12 @@ public sealed partial class NativeEngine
         }
         return Front(element, fresh);
     }
+    /// <summary>What stands in front, in a few words: its class, and its text or its id.</summary>
+    private static string Cover(UiElement e)
+    {
+        var words = (e.RawText.Length > 0 ? e.RawText : e.RawDescription).Trim();
+        return e.ClassName.Split('.').Last() + (words.Length > 0 ? " \"" + NativeSafety.Mask(words.Length > 40 ? words[..40] + "…" : words) + "\"" : e.ResourceId.Length > 0 ? " #" + e.ResourceId.Split('/').Last() : ", no name");
+    }
     /// <summary>The point to press on an element: enabled, on screen, and nothing of the tree drawn over its centre.</summary>
     private static (int X, int Y, UiElement? Element) Front(UiElement element, List<UiElement> fresh)
     {
@@ -711,7 +717,7 @@ public sealed partial class NativeEngine
         var front = fresh.Where(e => element.CenterX >= e.Left && element.CenterX < e.Right && element.CenterY >= e.Top && element.CenterY < e.Bottom).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault();
         // Two elements of one web page: the page itself says which is in front, just before the press (OnPage).
         if (front is not null && !(front.Web >= 0 && element.Web >= 0) && front.ZPath.Length > 0 && element.ZPath.Length > 0 && !front.ZPath.StartsWith(element.ZPath, StringComparison.Ordinal) && !element.ZPath.StartsWith(front.ZPath, StringComparison.Ordinal))
-            throw new InvalidOperationException("Target is covered by another element: nothing clicked");
+            throw new InvalidOperationException($"Target is covered by another element ({Cover(front)}): nothing clicked. Close it first (back or its own button), or tap the point x,y to press what is on top");
         return (element.CenterX, element.CenterY, element);
     }
     private static JsonObject TargetIdentity(UiElement e) => new()
@@ -1176,7 +1182,8 @@ public sealed partial class NativeEngine
         KeepScreenAwake(screen);
         var (judged, listed) = (screen, elements);
         bool Done(NativeScreen now) => Verified(step, action, aim, judged, listed, now, Elements(now));
-        var after = SettleAfter(screen, Done, more);
+        // A list keeps sliding a little after the finger is lifted: its rows are told once they stand still.
+        var after = SettleAfter(screen, Done, more || action == "scroll");
         var verified = Done(after);
         // Nothing read back, or the app is no longer in front: the crash buffer says whether it died on this gesture.
         // A crash is not the effect asked for, whatever the screen shows next: named, and the batch stops there.
@@ -1573,11 +1580,11 @@ public sealed partial class NativeEngine
         // slider or the wheel that shows it.
         var counting = action is "swipe" or "zoom" && !elements.Any(e => aim.X >= e.Left && aim.X < e.Right && aim.Y >= e.Top && aim.Y < e.Bottom && Regex.IsMatch(e.ClassName + " " + e.ResourceId, @"(?i)seekbar|slider|picker|wheel|spinner"));
         static bool Counter(string text) => text.Trim().Length > 0 && Regex.IsMatch(text, @"^[\d\s:.,%/()-]*$");
-        if (same is not null && (!counting && same.State != aim.Element!.State || same.Checked != aim.Element!.Checked || Said(same.RawText) != Said(aim.Element.RawText) || same.Focused != aim.Element.Focused))
+        if (same is not null && (!counting && same.State != aim.Element!.State || same.Checked != aim.Element!.Checked || same.Enabled != aim.Element.Enabled || Said(same.RawText) != Said(aim.Element.RawText) || same.Focused != aim.Element.Focused))
             return true;
         // A menu, dialog or new page opening in the same app is an effect too: the app's own elements changed.
         string Said(string text) => counting && Counter(text) ? "" : text;
-        string AppView(NativeScreen view, List<UiElement> list) => string.Join('|', list.Where(e => e.PackageName == Foreground(view) && !(counting && Counter(e.RawText))).Select(e => $"{e.ResourceId}|{e.ClassName}|{Said(e.RawText)}|{Said(e.RawDescription)}|{e.Left},{e.Top},{e.Right},{e.Bottom}|{e.Checked}|{e.Selected}|{Said(e.State)}"));
+        string AppView(NativeScreen view, List<UiElement> list) => string.Join('|', list.Where(e => e.PackageName == Foreground(view) && !(counting && Counter(e.RawText))).Select(e => $"{e.ResourceId}|{e.ClassName}|{Said(e.RawText)}|{Said(e.RawDescription)}|{e.Left},{e.Top},{e.Right},{e.Bottom}|{e.Checked}|{e.Selected}|{e.Enabled}|{Said(e.State)}"));
         return action is "tap" or "long_press" or "double_tap" or "key" or "drag" or "swipe" or "zoom" && AppView(after, afterElements) != AppView(screen, elements);
     }
     private void SaveRoutine(string name, string package, ActRun run)

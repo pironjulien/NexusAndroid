@@ -307,4 +307,22 @@ public sealed class WebSurfaceTests
         Assert.Contains("✗ tap: Target not found", Act(engine, """[{"do": "tap", "target": "n0"}, {"do": "tap", "target": "Nowhere"}]"""));
         Assert.Single(adb.Sent);
     }
+
+    private static string Phone13(string inside) => "<hierarchy><node class='android.widget.FrameLayout' package='com.example.app' bounds='[0,0][1080,1920]' enabled='true'>" + inside + "</node></hierarchy>";
+
+    [Fact]
+    public void ASaveThatGoesGreyIsAnEffect()
+    {
+        var (engine, _, adb) = Start(inputs => Shown(Phone13($"<node class='android.widget.Button' package='com.example.app' content-desc='Save' bounds='[100,200][500,300]' enabled='{(inputs == 0 ? "true" : "false")}' clickable='true'/>")), _ => null);
+        Assert.Contains("✓ tap", Act(engine, """[{"do": "tap", "target": "Save"}]"""));
+        Assert.Single(adb.Sent);
+    }
+
+    [Fact]
+    public void WhatCoversATargetIsNamed()
+    {
+        var (engine, _, adb) = Start(_ => Shown(Phone13("<node class='android.widget.Button' package='com.example.app' text='Create' bounds='[100,200][500,300]' enabled='true' clickable='true' drawing-order='1'/><node class='android.view.View' package='com.example.app' resource-id='com.example.app:id/tooltip_scrim' bounds='[0,0][1080,1920]' enabled='true' clickable='true' drawing-order='2'/>")), _ => null);
+        Assert.Contains("covered by another element (View #tooltip_scrim)", Act(engine, """[{"do": "tap", "target": "Create"}]"""));
+        Assert.Empty(adb.Sent);
+    }
 }
