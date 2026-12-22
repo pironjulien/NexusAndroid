@@ -437,6 +437,20 @@ public sealed class MultiDeviceTests
     }
 
     [Fact]
+    public void AnUnauthorizedLinkAtTheLastAddressIsNotOpenedAgain()
+    {
+        var (adb, engine, state) = VideoEngine(() => new RunningRecorder());
+        File.WriteAllText(Path.Join(state, "awake.json"), LeftByADeadServer.Replace("fixture-device", LastAddress));
+        File.WriteAllText(adb.ConnectionStatePath, "{\"serialno\":\"fixture-hardware\",\"address\":\"" + LastAddress + "\"}");
+        // The device there shows its authorization prompt each time the link is opened.
+        adb.Devices = [new(LastAddress, "unauthorized", "", false)];
+        engine.RestoreAwake();
+        Assert.DoesNotContain(adb.Sent, s => SearchesWifi(s) || s.Command.StartsWith("disconnect ", StringComparison.Ordinal) || RestoresTimeout(s));
+        Assert.True(StillOwed(state));
+        Assert.Equal(1, engine.AwakeRetries);
+    }
+
+    [Fact]
     public void FailedAttemptsNoLongerCountOnceAnotherServerRestored()
     {
         var (adb, engine, state) = VideoEngine(() => new RunningRecorder());

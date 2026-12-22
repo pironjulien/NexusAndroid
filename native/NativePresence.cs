@@ -263,12 +263,17 @@ public sealed partial class NativeEngine
         if (!Monitor.TryEnter(gate))
         {
             // A call is running, maybe on another phone: it does not always re-arm the timer itself.
-            awakeTimer?.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
+            try
+            {
+                awakeTimer?.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
+            }
+            catch (ObjectDisposedException) { /* the server is stopping */ }
             return;
         }
-        // The timer thread has no call deadline of its own: every adb step it runs is bounded here.
+        // The timer thread has no call deadline of its own: every adb step it runs is bounded here, well under the time a
+        // call waits for the phone lock.
         var previous = NativeSafety.Cancellation.Value;
-        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         NativeSafety.Cancellation.Value = bound.Token;
         try
         {

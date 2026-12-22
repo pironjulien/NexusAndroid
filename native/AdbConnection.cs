@@ -237,7 +237,9 @@ public partial class AdbClient
             var remembered = ReadConnectionState();
             var registered = identity == KnownIdentity(remembered);
             var address = registered && StateText(remembered, "address") is { Length: > 0 } saved ? saved : lastSerial;
-            return TryAddress(address, out _) && TryWifi(address, identity, registered) ? address : null;
+            // Already linked there but this PC is not authorized: opening it again would show its prompt at every attempt.
+            return TryAddress(address, out _) && !GetDevices().Any(d => d.Serial == address && d.State == "unauthorized")
+                && TryWifi(address, identity, registered) ? address : null;
         }
     }
 
