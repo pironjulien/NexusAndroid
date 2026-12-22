@@ -283,4 +283,28 @@ public sealed class WebSurfaceTests
         Assert.Contains("not in the list", Act(engine, """[{"do": "tap", "target": "540,1200"}]"""));
         Assert.Empty(adb.Sent);
     }
+
+    /// <summary>The second step's target comes, wakes up or clears a few reads after the first gesture.</summary>
+    [Theory]
+    [InlineData("", "Next")]
+    [InlineData("<node class='android.widget.Button' package='com.example.app' text='Next' bounds='[100,900][500,1000]' enabled='false' clickable='true'/>", "Next")]
+    [InlineData("", "id:next")]
+    public void AStepWaitsAMomentForItsLateTarget(string early, string target)
+    {
+        var late = 0;
+        static string App(string inside) => "<hierarchy><node class='android.widget.FrameLayout' package='com.example.app' bounds='[0,0][1080,1920]' enabled='true'>" + inside + "</node></hierarchy>";
+        static string Row(string text, string id, int top) => $"<node class='android.widget.Button' package='com.example.app' text='{text}' resource-id='com.example.app:id/{id}' bounds='[100,{top}][500,{top + 100}]' enabled='true' clickable='true'/>";
+        var (engine, _, adb) = Start(inputs => Shown(inputs == 0 ? App(Row("Open", "open", 200)) : inputs == 1 ? App(Row("Opened", "open", 200) + (late++ < 6 ? early : Row("Next", "next", 900))) : App(Row("Done", "done", 300))), _ => null);
+        var report = Act(engine, $$"""[{"do": "tap", "target": "Open"}, {"do": "tap", "target": "{{target}}"}]""");
+        Assert.DoesNotContain("✗", report);
+        Assert.Equal(["input tap 300 250", "input tap 300 950"], adb.Sent);
+    }
+
+    [Fact]
+    public void AMissingTargetIsStillSaidMissing()
+    {
+        var (engine, _, adb) = Start(inputs => Shown(Browser("shop.example")), inputs => Page(Button("n" + inputs, 10)));
+        Assert.Contains("✗ tap: Target not found", Act(engine, """[{"do": "tap", "target": "n0"}, {"do": "tap", "target": "Nowhere"}]"""));
+        Assert.Single(adb.Sent);
+    }
 }

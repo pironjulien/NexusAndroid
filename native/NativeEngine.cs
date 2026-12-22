@@ -657,6 +657,8 @@ public sealed partial class NativeEngine
         NativeJournal.Engine("[N] target moved since look, followed");
         return now[0];
     }
+    /// <summary>"send" names "com.example.app:id/send" too.</summary>
+    private static bool SameId(string id, string asked) => id == asked || asked.Length > 0 && !asked.Contains('/') && id.EndsWith(":id/" + asked, StringComparison.Ordinal);
     private (int X, int Y, UiElement? Element) Resolve(JsonNode? target, List<UiElement> fresh, string gesture = "tap", bool end = false)
     {
         if (target is null)
@@ -692,7 +694,7 @@ public sealed partial class NativeEngine
         else
         {
             var normalized = NativeSafety.Comparable(text);
-            var matches = fresh.Where(e => text.StartsWith("id:", StringComparison.Ordinal) ? e.ResourceId == text[3..] : text.StartsWith("desc:", StringComparison.Ordinal) ? e.ContentDesc == text[5..] || e.RawDescription == text[5..] : NativeSafety.Comparable(e.Text) == normalized || NativeSafety.Comparable(e.ContentDesc) == normalized).ToList();
+            var matches = fresh.Where(e => text.StartsWith("id:", StringComparison.Ordinal) ? SameId(e.ResourceId, text[3..]) : text.StartsWith("desc:", StringComparison.Ordinal) ? e.ContentDesc == text[5..] || e.RawDescription == text[5..] : NativeSafety.Comparable(e.Text) == normalized || NativeSafety.Comparable(e.ContentDesc) == normalized).ToList();
             if (matches.Count == 0)
                 throw new ArgumentException("Target not found");
             element = (matches.Count == 1 ? matches[0] : OneBranch(matches, gesture)) ?? throw new ArgumentException("Ambiguous target: use id:resource-id or [N]. " + matches.Count + " match: " + string.Join("; ", matches.Take(5).Select(e => $"{e.ClassName.Split('.').Last()} @{(int)Math.Round(e.CenterX * imageScale)},{(int)Math.Round(e.CenterY * Current.ScaleY)}" + (e.ResourceId.Length > 0 ? " #" + e.ResourceId : ""))));
@@ -1158,7 +1160,7 @@ public sealed partial class NativeEngine
         }
         var elements = Elements(screen);
         var keyCodes = action == "key" ? Keys(Str(step, "keys").ToLowerInvariant()) : [];
-        var aim = AimStep(step, action, ref screen, ref elements, keyCodes);
+        var aim = AimStep(step, action, ref screen, ref elements, keyCodes, follows: run.SavedSteps.Count > 0);
         if (aim.KeyboardClosed)
             run.Reports.Add("The keyboard covered the target: closed (back) before the " + action);
         run.Package = Foreground(screen);
@@ -1247,7 +1249,31 @@ public sealed partial class NativeEngine
     /// <summary>A read that came back empty or in error where there was a tree before: an app redrawing, not a screen whose
     /// content is gone.</summary>
     private static bool Unread(NativeScreen before, NativeScreen now) => HasTree(before) && !HasTree(now);
-    private Aim AimStep(JsonObject step, string action, ref NativeScreen screen, ref List<UiElement> elements, List<string> keyCodes)
+    /// <summary>The target of a step that follows another one: what the previous gesture opened may still be on its way
+    /// (a page's rows, a "Save" that wakes up once the text is in), so the screen is read again for a moment before saying
+    /// that the target is missing, disabled or covered. [N] and x,y name what was seen: they never wait.</summary>
+    private (int X, int Y, UiElement? Element) ResolveLate(JsonNode? target, ref NativeScreen screen, ref List<UiElement> elements, string action)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return Resolve(target, elements, action);
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException && target is not null && !IsPoint(target) && !Regex.IsMatch(target.ToString(), @"^\[\d+\]$")
+                && !error.Message.StartsWith("Ambiguous", StringComparison.Ordinal) && clock.ElapsedMilliseconds < Tuning.LateTargetMs)
+            {
+                NativeSafety.StopGuard();
+                Thread.Sleep(100);
+                var next = Read();
+                if (Unread(screen, next))
+                    continue;
+                (screen, elements) = (next, Elements(next));
+            }
+        }
+    }
+    private Aim AimStep(JsonObject step, string action, ref NativeScreen screen, ref List<UiElement> elements, List<string> keyCodes, bool follows = false)
     {
         var aim = new Aim();
         var ends = action is "swipe" or "drag";
@@ -1267,7 +1293,7 @@ public sealed partial class NativeEngine
         }
         else
         {
-            (aim.X, aim.Y, aim.Element) = Resolve(step["target"], elements, action);
+            (aim.X, aim.Y, aim.Element) = follows ? ResolveLate(step["target"], ref screen, ref elements, action) : Resolve(step["target"], elements, action);
         }
         if (action is "type" or "clear" && aim.Element?.Editable != true)
             throw new InvalidOperationException("Target is not an editable field");

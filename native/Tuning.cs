@@ -18,6 +18,8 @@ internal static class Tuning
     internal static int SettleNextMs = 500;
     /// <summary>After the tap that gives a field the focus: the longest wait for it to have it, before typing nothing.</summary>
     internal static int FocusMs = 800;
+    /// <summary>A step after another one: how long its named target may still take to show, wake up or come clear.</summary>
+    internal static int LateTargetMs = 1500;
     internal static int PageFocusMs = 2500;
     /// <summary>scroll stops where the finger stops (motion events with a hold) instead of `input swipe`.</summary>
     internal static bool SteadyScroll = true;
