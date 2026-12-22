@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-22
+
+### Fixed
+- A server that dies while the phone's screen timeout is raised no longer leaves it raised until the next call: the next
+  server to start restores it by itself, on that phone only. A phone that left ADB is tried once at its last Wi-Fi
+  address, with no search; while it is away, attempts spread out (2 minutes, then up to 15).
+
 ## [1.1.1] - 2026-12-22
 
 ### Added
@@ -2137,7 +2144,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.16...v1.1.0
 [1.0.16]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.15...v1.0.16

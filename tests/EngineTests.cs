@@ -251,6 +251,9 @@ public sealed class ExecutableTests
         var start = new ProcessStartInfo(Exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var a in args)
             start.ArgumentList.Add(a);
+        // Never the user's own state or phone: a server that starts reads its saved screen timeout and may call adb.
+        start.Environment["USERPROFILE"] = Path.Join(TestPaths.Root, "home-" + Guid.NewGuid().ToString("N"));
+        start.Environment["NEXUS_ANDROID_ADB"] = Path.Join(TestPaths.Root, "no-adb", "adb.exe");
         start.Environment["NEXUS_ANDROID_KEEP_AWAKE"] = "0";
         start.Environment["NEXUS_JOURNAL"] = "0";
         start.Environment["NEXUS_ANDROID_ADB_DOWNLOAD"] = "0";  // never a download from a test
@@ -292,6 +295,32 @@ public sealed class ExecutableTests
             var list = JsonNode.Parse(process.StandardOutput.ReadLine()!)!;
             var names = list["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.ToString()).Order().ToArray();
             Assert.Equal(Expected, names);
+        }
+        finally { if (!process.HasExited) process.Kill(true); }
+    }
+
+    /// <summary>A real server started over stdio resumes the restore a dead one left, with the state, the phone lock and
+    /// the adb of its own profile: what keeps these tests away from the user's phone.</summary>
+    [Fact]
+    public void StdioServerResumesTheRestoreInItsOwnProfile()
+    {
+        var home = Path.Join(TestPaths.Root, "home-" + Guid.NewGuid().ToString("N"));
+        var state = Path.Join(home, ".nexus", "nexus-android");
+        Directory.CreateDirectory(state);
+        File.WriteAllText(Path.Join(state, "awake.json"), """{"active":true,"original":30000,"last":0,"poked":0,"pid":1,"serial":"fixture-device","phone":"fixture-hardware"}""");
+        File.WriteAllText(Path.Join(state, "wifi.json"), """{"serialno":"fixture-hardware","usb":"fixture-device"}""");
+        var calls = Path.Join(home, "adb-calls.txt");
+        var adb = Path.Join(home, "adb.cmd");
+        File.WriteAllText(adb, "@echo off\r\n>>\"%~dp0adb-calls.txt\" echo %*\r\necho List of devices attached\r\n");
+        using var process = Start(s =>
+        {
+            s.Environment["USERPROFILE"] = home;
+            s.Environment["NEXUS_ANDROID_ADB"] = adb;
+        }, "--mcp");
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => File.Exists(calls), TimeSpan.FromSeconds(15)), "no attempt to restore");
+            Assert.True(File.Exists(Path.Join(home, ".nexus", "android.lock")));
         }
         finally { if (!process.HasExited) process.Kill(true); }
     }

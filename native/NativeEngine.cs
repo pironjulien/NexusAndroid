@@ -64,8 +64,8 @@ public sealed partial class NativeEngine
         control = controller ?? (() => new PhoneControl(adb, query));
         recorder = videoRecorder ?? ((remote, seconds, screen) => new AdbVideoRecorder(adb, remote, seconds, screen.Width, screen.Height));
         stateRoot = localState ?? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusAndroid", "state");
-        phoneLockPath = localState is null ? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "android.lock") : Path.Join(localState, "android.lock");
-        awakePath = localState is null ? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "nexus-android", "awake.json") : Path.Join(localState, "awake.json");
+        phoneLockPath = localState is null ? Path.Join(Tools.Home, ".nexus", "android.lock") : Path.Join(localState, "android.lock");
+        awakePath = localState is null ? Path.Join(Tools.Home, ".nexus", "nexus-android", "awake.json") : Path.Join(localState, "awake.json");
         Directory.CreateDirectory(stateRoot);
     }
     private static string Str(JsonObject a, string key, string fallback = "") => a[key]?.ToString() ?? fallback;

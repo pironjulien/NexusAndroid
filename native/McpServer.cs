@@ -58,6 +58,7 @@ public sealed class McpServer
         using var reader = new StreamReader(Console.OpenStandardInput(), utf8NoBom);
         using var writer = new StreamWriter(Console.OpenStandardOutput(), utf8NoBom) { AutoFlush = true };
 
+        _engine.ResumeAwake();
         var pending = new List<Task>();
         var outputLock = new object();
         while (reader.ReadLine() is { } line)
@@ -351,6 +352,7 @@ public sealed class McpServer
             throw new InvalidOperationException("NEXUS_MCP_TOKEN or NEXUS_MCP_TOKEN_FILE required: HTTP daemon refuses unauthenticated startup");
         using var listener = new TcpListener(IPAddress.Loopback, port);
         listener.Start();
+        _engine.ResumeAwake();
         try
         {
             using var restart = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

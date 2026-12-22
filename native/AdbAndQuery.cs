@@ -96,7 +96,7 @@ public partial class AdbClient
     public AdbClient(string? customAdbPath = null, string? connectionStatePath = null)
     {
         chosenAdb = customAdbPath ?? (Environment.GetEnvironmentVariable("NEXUS_ANDROID_ADB") is { Length: > 0 } set ? set : null);
-        ConnectionStatePath = connectionStatePath ?? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "nexus-android", "wifi.json");
+        ConnectionStatePath = connectionStatePath ?? Path.Join(Tools.Home, ".nexus", "nexus-android", "wifi.json");
         if (customAdbPath is null && (chosenAdb is null || PlatformToolsVersion(chosenAdb) is { Major: >= SharedServerMajor }))
             Server = AdbServer.FromEnvironment();
     }

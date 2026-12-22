@@ -226,6 +226,21 @@ public partial class AdbClient
         return false;
     }
 
+    /// <summary>One attempt to link again a phone that left ADB, at its last known Wi-Fi address: no search, no port
+    /// scan. Its serial once its hardware identity is read back there, else null.</summary>
+    public string? Relink(string identity, string lastSerial)
+    {
+        if (identity.Length == 0)
+            return null;
+        lock (connectionGate)
+        {
+            var remembered = ReadConnectionState();
+            var registered = identity == KnownIdentity(remembered);
+            var address = registered && StateText(remembered, "address") is { Length: > 0 } saved ? saved : lastSerial;
+            return TryAddress(address, out _) && TryWifi(address, identity, registered) ? address : null;
+        }
+    }
+
     private void DisconnectQuietly(string serial)
     {
         try

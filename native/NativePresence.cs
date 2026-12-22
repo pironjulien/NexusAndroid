@@ -246,10 +246,26 @@ public sealed partial class NativeEngine
         catch (Exception e) when (e is IOException or InvalidOperationException) { presenceWarning += " Could not keep screen awake: " + NativeSafety.Mask(e.Message); }
     }
     private const string NotRestored = "screen timeout not restored by the idle timer (retried later)";
+    /// <summary>Server start: a server that died left the phone's screen timeout raised, and only a timer puts it back
+    /// without a call. The first pass reads the saved state (inactive: nothing more; a server still at work: waits for
+    /// its idle delay).</summary>
+    internal void ResumeAwake()
+    {
+        if (!File.Exists(awakePath))
+            return;
+        lock (gate)
+            awakeTimer ??= new Timer(_ => RestoreAwake(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        // Outside the lock: the first pass would find it held and wait for the idle delay.
+        awakeTimer.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+    }
     internal void RestoreAwake()
     {
         if (!Monitor.TryEnter(gate))
+        {
+            // A call is running, maybe on another phone: it does not always re-arm the timer itself.
+            awakeTimer?.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
             return;
+        }
         // The timer thread has no call deadline of its own: every adb step it runs is bounded here.
         var previous = NativeSafety.Cancellation.Value;
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -257,11 +273,8 @@ public sealed partial class NativeEngine
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
-            if (SelectAwakeOwner())
-            {
-                RestoreExpiredAwake();
+            if (SelectAwakeOwner() && RestoreExpiredAwake())
                 NativeJournal.EngineSettled(NotRestored);
-            }
             else
                 RetryAwakeLater();
         }
@@ -278,8 +291,14 @@ public sealed partial class NativeEngine
         }
     }
     // The phone holding the raised timeout is away (or busy recording another): tried again later, not only when a
-    // call happens to target it.
-    private void RetryAwakeLater() => awakeTimer?.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
+    // call happens to target it. Each failure doubles the wait, up to 15 minutes: a phone may stay away for days.
+    private void RetryAwakeLater()
+    {
+        var wait = TimeSpan.FromSeconds(AwakeRetrySeconds(AwakeIdle, AwakeRetries++));
+        awakeTimer?.Change(wait, Timeout.InfiniteTimeSpan);
+    }
+    internal int AwakeRetries { get; private set; }
+    internal static double AwakeRetrySeconds(double idle, int failed) => Math.Max(idle, Math.Min(900, idle * Math.Pow(2, failed)));
     /// <summary>A restore RestoreExpiredAwake would run now: active, expired (or this process's own at shutdown).</summary>
     private static bool AwakeDue(JsonObject state, bool forceOwn) => state["active"]?.GetValue<bool>() == true
         && (forceOwn ? state["pid"]?.GetValue<int>() == Environment.ProcessId
@@ -299,45 +318,47 @@ public sealed partial class NativeEngine
             registered = adb.RegisteredIdentity();
         }
         // Registration unreadable: no phone is switched to; AwakeMatches still checks the identity before restoring.
-        catch (IOException) { return true; }
+        catch (IOException) { return adb.SelectedSerial is not null; }
         var phone = Str(state, "phone");
         var other = phone.Length > 0 && phone != registered;
-        if (!(other ? adb.SelectedSerial is null || phone != adb.VerifiedSelectedHardwareIdentity : adb.SelectedExplicitly))
+        // A server that just started has selected no phone: adb alone would then answer with whichever is plugged in.
+        if (adb.SelectedSerial is not null && !(other ? phone != adb.VerifiedSelectedHardwareIdentity : adb.SelectedExplicitly))
             return true;
         if (video is not null)
             return false;
-        // Only a phone ADB already lists: never a Wi-Fi search from a timer holding the phone lock.
-        var phones = adb.Phones();
-        string? serial = null;
-        if (other)
-        {
-            serial = phones.Where(p => p.Identity == phone).OrderBy(p => !p.IsUsb).FirstOrDefault()?.Serial;
-            if (serial is null)
-                return false;
-        }
-        else if (!phones.Any(p => p.Registered))
+        // Named by its serial, as ADB lists it. A Wi-Fi link does not outlive the adb server or a drop: one attempt at the
+        // phone's last address, never a search from a timer holding the phone lock (nor any attempt at shutdown).
+        var serial = adb.Phones().Where(p => other ? p.Identity == phone : p.Registered).OrderBy(p => !p.IsUsb).FirstOrDefault()?.Serial
+            ?? (forceOwn ? null : adb.Relink(phone.Length > 0 ? phone : registered, Str(state, "serial")));
+        if (serial is null)
             return false;
         adb.RequestedSerial = serial;
         return adb.EnsureDevice();
     }
     // Caller holds both the in-process and shared phone leases. A restarted daemon
     // must complete an expired keep-awake period rather than leaving it indefinitely.
-    private void RestoreExpiredAwake(bool forceOwn = false)
+    // False when it is still owed: the selected phone is not the one whose timeout was raised.
+    private bool RestoreExpiredAwake(bool forceOwn = false)
     {
         var state = ReadAwakeState();
         if (state["active"]?.GetValue<bool>() != true)
-            return;
+        {
+            // Restored by another server since: this one's failed attempts no longer count.
+            AwakeRetries = 0;
+            return true;
+        }
         if (forceOwn && state["pid"]?.GetValue<int>() != Environment.ProcessId)
-            return;
+            return true;
         var elapsed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 - (state[nameof(last)]?.GetValue<double>() ?? 0);
         if (elapsed < AwakeIdle && !forceOwn)
         {
+            AwakeRetries = 0;
             awakeTimer ??= new Timer(_ => RestoreAwake(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             awakeTimer.Change(TimeSpan.FromSeconds(AwakeIdle - elapsed), Timeout.InfiniteTimeSpan);
-            return;
+            return true;
         }
         if (!AwakeMatches(state))
-            return;
+            return false;
         var current = Shell("settings", "get", "system", "screen_off_timeout").Trim();
         if (int.TryParse(current, out var raised) && OurTimeout(raised))
         {
@@ -347,6 +368,8 @@ public sealed partial class NativeEngine
         state.Remove("original");
         timeoutRead.Clear();
         WriteAwakeState(state);
+        AwakeRetries = 0;
+        return true;
     }
     private void ExtendAwake(NativeScreen screen)
     {
