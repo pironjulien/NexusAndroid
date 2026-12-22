@@ -1,12 +1,13 @@
 # NexusAndroid for Windows 10/11 (Windows PowerShell 5.1 or PowerShell 7), no administrator rights, nothing else to
 # install (no Python, no .NET: the engine is one self-contained executable). Always run as a file, never from memory:
 # download get.ps1 and SHA256SUMS.txt from the latest release, compare get.ps1's SHA-256 with its line in
-# SHA256SUMS.txt (provenance: `gh attestation verify get.ps1 --repo pironjulien/NexusAndroid`), then
+# SHA256SUMS.txt (provenance:
+# `gh attestation verify get.ps1 --repo pironjulien/NexusAndroid --signer-repo pironjulien/NexusSystem`), then
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\get.ps1
 #
 # It downloads the latest release's NexusAndroid-win-x64.zip or NexusAndroid-win-arm64.zip (this PC's architecture),
 # checks its SHA-256 against the release's SHA256SUMS.txt before extracting anything (build provenance:
-# `gh attestation verify <file> --repo pironjulien/NexusAndroid`), installs it into
+# `gh attestation verify <file> --repo pironjulien/NexusAndroid --signer-repo pironjulien/NexusSystem`), installs it into
 # %USERPROFILE%\.nexus\nexus-android\releases\<version> (one folder per version, never overwritten while running), then
 # runs `NexusAndroid.exe setup`: adb found or downloaded from Google (size and SHA-1 checked), the server declared to the
 # AI apps found (Claude Code, Claude Desktop, Codex, Antigravity; each file backed up first), then the USB debugging

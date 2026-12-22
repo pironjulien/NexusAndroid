@@ -3,10 +3,10 @@ using NexusAndroid.Tests.Engine;
 
 namespace NexusAndroid.Tests.Safety;
 
-/// <summary>The guard rails of the shared policy, version 3, on a phone: outward and irreversible words of twelve more
+/// <summary>The guard rails of the shared policy, version 5, on a phone: outward and irreversible words of twelve more
 /// languages, the dialog or the sheet that deletes for good, and a policy without these sections. The cases of
 /// NexusWindows (audit of 21/12/2026 and its reviews) are kept here in the forms a phone gives them.</summary>
-public sealed class SharedPolicyTests
+public sealed partial class SharedPolicyTests
 {
     // ------------------------------------------------------------------ words
 
@@ -426,6 +426,9 @@ public sealed class SharedPolicyTests
     [InlineData("Eliminare per sempre?", "", "Rifiuta", "Elimina")]
     [InlineData("Удалить? Это действие нельзя будет отменить", "", "Отмена", "Удалить")]
     [InlineData("حذف الملف نهائيا؟", "", "إلغاء", "حذف")]
+    [InlineData("Delete this album?", "Your photos will be lost forever.", "Cancel", "OK")]
+    [InlineData("Supprimer l'album ?", "Vos photos seront perdues à jamais.", "Annuler", "OK")]
+    [InlineData("Remove this account?", "There is no undo.", "Cancel", "Continue")]
     public void ADeletionForGoodIsHeldWhateverItsWordsHide(string title, string text, string no, string yes)
     {
         foreach (var screen in new[] { Dialog([title, text], [no, yes]), Sheet([title, text], [no, yes]) })

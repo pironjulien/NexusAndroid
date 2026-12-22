@@ -94,7 +94,7 @@ Invoke-WebRequest "$r/get.ps1" -OutFile get.ps1
 Invoke-WebRequest "$r/SHA256SUMS.txt" -OutFile SHA256SUMS.txt
 Select-String ' get.ps1$' SHA256SUMS.txt                  # expected SHA-256
 (Get-FileHash get.ps1 -Algorithm SHA256).Hash             # must be the same (case aside)
-gh attestation verify get.ps1 --repo pironjulien/NexusAndroid   # optional: build provenance
+gh attestation verify get.ps1 --repo pironjulien/NexusAndroid --signer-repo pironjulien/NexusSystem   # optional: build provenance
 powershell -NoProfile -ExecutionPolicy Bypass -File .\get.ps1
 ```
 
@@ -109,7 +109,7 @@ again (downloaded and checked the same way) to update. Older versions are remove
 by `get.ps1` when it installs, then by the engine itself each time a server starts (in the background).
 
 **Verify a download.** Every release file (both zips, both `.mcpb` extensions, `get.ps1`, `SHA256SUMS.txt`) carries a
-Sigstore build provenance attestation: `gh attestation verify NexusAndroid-win-x64.zip --repo pironjulien/NexusAndroid`
+Sigstore build provenance attestation: `gh attestation verify NexusAndroid-win-x64.zip --repo pironjulien/NexusAndroid --signer-repo pironjulien/NexusSystem`
 (the bundle is also attached as `NexusAndroid-<version>.intoto.jsonl`).
 
 </details>
@@ -339,7 +339,8 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   Russian, Ukrainian, Arabic, Chinese, Japanese and Korean; other languages are not covered. A label inside a button or a card is judged on that button too; a scroll presses nothing and needs
   nothing, unless it lands on a slider; a price inside a long text is content, not a button. In a dialog or a sheet that deletes
   for good, every button but a refusal (No, Cancel, Close) needs `confirm=true`, whatever its label; moving to the bin
-  stays free. On a web page, a frame of another site (payment, sign-in, advertisement) cannot be read: pressing in it
+  stays free. A plain "Yes", "OK" or "Continue" that answers a question which sends, pays, publishes or calls ("Send this
+  message to everyone?") needs the accord. On a web page, a frame of another site (payment, sign-in, advertisement) cannot be read: pressing in it
   needs `confirm=true`. If the embedded policy is damaged, every guarded gesture is refused with the missing section
   named; reads still work. Everything else is free: deleting to the trash, accepting, sharing.
   A generic "OK" or "Validate" needs it on a screen that talks about a payment or a format. In a messaging, mail,
@@ -455,6 +456,7 @@ listed as tested has been run here. Report your device in an
 | Device or system | Status |
 | --- | --- |
 | Samsung Galaxy Fold `SM-F971B`, One UI, Android 17, USB and wireless debugging | **Tested** (real-phone bench, [benchmarks](benchmarks/README.md)) |
+| Android 13 emulator (Pixel 6, x86_64) | **Tested** ([AndroidWorld tasks](benchmarks/androidworld/README.md), beside other tools) |
 | Windows 11 PC | **Tested** |
 | Other Samsung phones (One UI) | Expected: same system and apps as the tested phone |
 | Pixel, Motorola, Nothing, OnePlus, Sony, Fairphone and other near-stock Android | Expected, not tested |

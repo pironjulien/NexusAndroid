@@ -123,7 +123,7 @@ internal sealed class SafetyPolicy
                 ContextWords(contexts[i], "quoi").Contains("paiement", StringComparison.OrdinalIgnoreCase))).ToArray(),
             Injections = List("injection.motifs").Select(p => Compiled("injection.motifs", @"\b(?:" + p + ")", [p])).ToArray(),
             verb = Deletion("verbe", DeletionWords.Verb, DeletionWords.VerbScript),
-            permanence = Deletion("permanence", DeletionWords.Permanence, DeletionWords.PermanenceScript),
+            permanence = Deletion("permanence", DeletionWords.Permanence + "|" + One("confirmation.suppression_definitive.irreversible"), DeletionWords.PermanenceScript + "|" + One("confirmation.suppression_definitive.ecritures.irreversible")),
             bin = Deletion("corbeille", DeletionWords.Bin, DeletionWords.BinScript),
             binUnused = (Whole("confirmation.suppression_definitive.corbeille", Bin(DeletionWords.BinUnused, One("confirmation.suppression_definitive.corbeille"), DeletionWords.Bin)),
                 Anywhere("confirmation.suppression_definitive.ecritures.corbeille", Bin(DeletionWords.BinUnusedScript, One("confirmation.suppression_definitive.ecritures.corbeille"), DeletionWords.BinScript))),

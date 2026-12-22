@@ -17,7 +17,7 @@ public static partial class NativeSafety
     public sealed class GuardRefusal(string message, string? motif = null) : InvalidOperationException(message)
     {
         /// <summary>Which rule refused, from a closed list the journal may keep (never screen text): "pattern",
-        /// "context", "unnamed_send", "enter", "newline", "protected_app", "password_field", "keyboard_key", "deletion", "policy".</summary>
+        /// "context", "unnamed_send", "enter", "newline", "protected_app", "password_field", "keyboard_key", "deletion", "question", "policy".</summary>
         public string? Motif { get; } = motif;
     }
     /// <summary>The user's emergency stop (~\.nexus\stop) halted the call: journaled as "arrêt".</summary>
@@ -62,7 +62,7 @@ public static partial class NativeSafety
         $"(?:^| )(?:{string.Join('|', OutwardWords.Spaced.Select(Comparable))})(?: |$)|^(?:{string.Join('|', OutwardWords.SpacedWhole.Select(Comparable))})$", RegexOptions.CultureInvariant);
     /// <summary>Comparable without its spaces, recomposed: "음성 통화" and "음성통화" are the same Korean label.</summary>
     private static string Bare(string value) => Comparable(value).Replace(" ", "", StringComparison.Ordinal).Normalize(NormalizationForm.FormC);
-    private static bool OutwardVerb(string text) => SafetyPolicy.Current.Verbs.IsMatch(DeviceControl.Replace(Normalize(text), "appareils")) || OwnVerb(text);
+    private static bool OutwardVerb(string text) => Denials.Undenied(text, DeviceControl.Replace(Normalize(text), "appareils"), SafetyPolicy.Current.Verbs).Length > 0 || OwnVerb(text);
     /// <summary>The outward verbs of the other scripts and of this product's own lists.</summary>
     private static bool OwnVerb(string text)
     {
@@ -139,11 +139,13 @@ public static partial class NativeSafety
     {
         // The verb first: a label is short, the context is the whole screen.
         var text = Normalize(label);
-        var rules = SafetyPolicy.Current.Contexts.Where(c => c.Verbs.IsMatch(text)).ToList();
+        var rules = Denials.ConfirmsElse(text) ? [] : SafetyPolicy.Current.Contexts.Where(c => Denials.Undenied(label, text, c.Verbs).Length > 0).ToList();
         if (rules.Count == 0)
             return false;
+        // Some titles are whole ones ("Format"): each text of the screen, one per line, then the screen as a whole.
         var screen = Normalize(context);
-        return rules.Any(c => c.Title.IsMatch(screen) && which(c, screen));
+        var lines = context.Split('\n').Select(Normalize).Append(screen).Distinct().ToList();
+        return rules.Any(c => lines.Any(c.Title.IsMatch) && which(c, screen));
     }
     public static bool ContextRisk(string label, string context) => SettleRisk(label, context) || ContextMatch(label, context, (_, _) => true);
     /// <summary>A ContextRisk that moves money: it needs the accord, not confirm=true alone.</summary>

@@ -1,5 +1,7 @@
 # NexusAndroid bench (real phone)
 
+Beside other tools, on a virtual phone: [AndroidWorld tasks](androidworld/README.md).
+
 `Banc` drives the connected phone through the engine itself (no MCP client, no model) and compares each tuning value
 of `native/Tuning.cs` with and without. Every result is judged on the phone, not on what the tool reports: a ✓ for a
 tap that did nothing and a ~ for a tap that did act are both counted.
@@ -47,3 +49,4 @@ So the chain is lossless WebP while it fits 3 MB, then WebP with 2 then 3 bits d
 | Settle after a gesture | two equal reads | first change | 632 ms vs 1,056 ms per tap, 8/8 taps and 4/4 menus really done and reported ✓ in both |
 | Scroll shape | 4 moves, 120 ms hold | 2 moves, 60 ms hold | 633 px for 657 px of travel in 10/10 notches in both, 802 ms vs 929 ms; `input swipe` flung on to ~1,177 px |
 | `look` lossless format | PNG (378 KB) | WebP (172 KB) | the shared rule's format; same pixels, so same legibility; +95 ms to encode; busy screens stay lossless longer under the cap (500 KB then, 3 MB since 2026-11-06) |
+| Scroll shape (2026-12-22) | 2 moves, 60 ms hold | 8 moves, 60 ms hold, a last move on the spot | Fold: 633 px, spread 0, as before (664 ms, 627 ms with 4 moves); Android 13 emulator, 800 px of travel: 650 to 690 px every time, against 0 to 3,090 px |

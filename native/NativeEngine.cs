@@ -639,7 +639,7 @@ public sealed partial class NativeEngine
     private UiElement? Slid(UiElement element, List<UiElement> fresh)
     {
         var label = element.RawText + " " + element.RawDescription;
-        if (label.Trim().Length == 0 || element.IsOcr || element.Scrollable || element.IsPassword || NativeSafety.Risky(label) || NativeSafety.ContextRisk(label, string.Join(' ', fresh.Select(e => e.RawText))))
+        if (label.Trim().Length == 0 || element.IsOcr || element.Scrollable || element.IsPassword || NativeSafety.Risky(label) || NativeSafety.ContextRisk(label, string.Join('\n', fresh.Select(e => e.RawText))))
             return null;
         bool Alike(UiElement e) => e.ResourceId == element.ResourceId && e.ClassName == element.ClassName && e.PackageName == element.PackageName && e.RawText == element.RawText && e.RawDescription == element.RawDescription && e.Enabled == element.Enabled && e.Checked == element.Checked && e.Selected == element.Selected && e.State == element.State;
         var now = fresh.Where(Alike).ToList();
@@ -707,18 +707,42 @@ public sealed partial class NativeEngine
         var words = (e.RawText.Length > 0 ? e.RawText : e.RawDescription).Trim();
         return e.ClassName.Split('.').Last() + (words.Length > 0 ? " \"" + NativeSafety.Mask(words.Length > 40 ? words[..40] + "…" : words) + "\"" : e.ResourceId.Length > 0 ? " #" + e.ResourceId.Split('/').Last() : ", no name");
     }
-    /// <summary>The point to press on an element: enabled, on screen, and nothing of the tree drawn over its centre.</summary>
+    /// <summary>Where to press an element: its centre or, when something is drawn over it, the nearest point of it that
+    /// nothing covers. Null when all of it is covered; "over" is then what stands in front of its centre.</summary>
+    private static (int X, int Y)? ClearPoint(UiElement element, List<UiElement> fresh, out UiElement? over)
+    {
+        var near = fresh.Where(e => e.Left < element.Right && e.Right > element.Left && e.Top < element.Bottom && e.Bottom > element.Top).ToList();
+        UiElement? Over(int x, int y)
+        {
+            var front = near.Where(e => x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault();
+            // Two elements of one web page: the page itself says which is in front, just before the press (OnPage).
+            return front is not null && !(front.Web >= 0 && element.Web >= 0) && front.ZPath.Length > 0 && element.ZPath.Length > 0 && !front.ZPath.StartsWith(element.ZPath, StringComparison.Ordinal) && !element.ZPath.StartsWith(front.ZPath, StringComparison.Ordinal) ? front : null;
+        }
+        over = Over(element.CenterX, element.CenterY);
+        if (over is null)
+            return (element.CenterX, element.CenterY);
+        const int Parts = 8;
+        var (width, height) = (element.Right - element.Left, element.Bottom - element.Top);
+        foreach (var (x, y) in Enumerable.Range(1, Parts - 1).SelectMany(i => Enumerable.Range(1, Parts - 1).Select(j => (X: element.Left + width * i / Parts, Y: element.Top + height * j / Parts)))
+            .OrderBy(p => Math.Pow(p.X - element.CenterX, 2) + Math.Pow(p.Y - element.CenterY, 2)))
+        {
+            // Clear around the point too: a fingertip, not a hairline between two covers.
+            if (new[] { (0, 0), (-ClearAround, 0), (ClearAround, 0), (0, -ClearAround), (0, ClearAround) }.All(d => Over(x + d.Item1, y + d.Item2) is null))
+                return (x, y);
+        }
+        return null;
+    }
+    private const int ClearAround = 8;
+    /// <summary>The point to press on an element: enabled, on screen, and nothing of the tree drawn over it there.</summary>
     private static (int X, int Y, UiElement? Element) Front(UiElement element, List<UiElement> fresh)
     {
         if (!element.Enabled)
             throw new InvalidOperationException("Target disabled: nothing sent");
         if (element.Right <= element.Left || element.Bottom <= element.Top)
             throw new InvalidOperationException("Target outside visible screen: no input sent");
-        var front = fresh.Where(e => element.CenterX >= e.Left && element.CenterX < e.Right && element.CenterY >= e.Top && element.CenterY < e.Bottom).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault();
-        // Two elements of one web page: the page itself says which is in front, just before the press (OnPage).
-        if (front is not null && !(front.Web >= 0 && element.Web >= 0) && front.ZPath.Length > 0 && element.ZPath.Length > 0 && !front.ZPath.StartsWith(element.ZPath, StringComparison.Ordinal) && !element.ZPath.StartsWith(front.ZPath, StringComparison.Ordinal))
-            throw new InvalidOperationException($"Target is covered by another element ({Cover(front)}): nothing clicked. Close it first (back or its own button), or tap the point x,y to press what is on top");
-        return (element.CenterX, element.CenterY, element);
+        if (ClearPoint(element, fresh, out var over) is not { } point)
+            throw new InvalidOperationException($"Target is covered by another element ({Cover(over!)}): nothing clicked. Close it first (back or its own button), or tap the point x,y to press what is on top");
+        return (point.X, point.Y, element);
     }
     private static JsonObject TargetIdentity(UiElement e) => new()
     {
@@ -817,7 +841,7 @@ public sealed partial class NativeEngine
             var words = new[] { owner.RawText, owner.RawDescription }.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
             if (words.Count == 0)
             {
-                var around = string.Join(' ', elements.Where(e => e.PackageName == owner.PackageName).Select(e => e.RawText + " " + e.RawDescription));
+                var around = string.Join('\n', elements.Where(e => e.PackageName == owner.PackageName).Select(e => e.RawText + "\n" + e.RawDescription));
                 // A button of its own inside the card (reply, call, buy) is another control: this tap does not press it.
                 var inside = elements.Where(e => !e.Clickable && ReferenceEquals(PressedOwner(e, elements, screen), owner)).ToList();
                 words = Regex.IsMatch(pkg, Conversations) && !Regex.IsMatch(pkg, Calls) ? [] : InnerLabels(owner, inside).Where(t => NativeSafety.BareAction(t) || t.Split(' ').Length <= 5 && NativeSafety.ContextRisk(t, around)).ToList();
@@ -827,7 +851,7 @@ public sealed partial class NativeEngine
             parts = parts.Concat(words).Distinct().ToList();
         }
         var judgedPackages = new HashSet<string> { pkg, target?.PackageName ?? "", destination?.PackageName ?? "" };
-        var context = string.Join(' ', elements.Where(e => judgedPackages.Contains(e.PackageName)).Select(e => e.RawText + " " + e.RawDescription));
+        var context = string.Join('\n', elements.Where(e => judgedPackages.Contains(e.PackageName)).Select(e => e.RawText + "\n" + e.RawDescription));
         var safeKey = gesture is "back" or "home" or "recent";
         if (!LockKnown(screen) && !safeKey)
             throw new InvalidOperationException("Lock state unreadable; no input sent");
@@ -879,8 +903,10 @@ public sealed partial class NativeEngine
         var inContext = Any(part => NativeSafety.ContextRisk(part, context), trigger);
         var newline = gesture == "type" && Str(step, "text").Contains('\n');
         // A finger that scrolls presses nothing, whatever it passes over, unless it lands on a slider ("slide to pay").
-        var risky = (gesture != "scroll" || slides) && (pattern || inContext || unnamedSend || gesture == "enter" || newline);
-        var motif = gesture == "enter" ? "enter" : newline ? "newline" : unnamedSend ? "unnamed_send" : pattern ? "pattern" : "context";
+        // "Yes" under "Send this message to everyone?" sends: a plain yes is judged on what it answers.
+        var question = !pattern && !inContext && !unnamedSend && gesture is "tap" or "long_press" or "double_tap" ? DeletionDialog.AnswersOutward(elements, target, screen.Width, screen.Height, DialogInFront(screen)) : "";
+        var risky = (gesture != "scroll" || slides) && (pattern || inContext || unnamedSend || question.Length > 0 || gesture == "enter" || newline);
+        var motif = gesture == "enter" ? "enter" : newline ? "newline" : unnamedSend ? "unnamed_send" : pattern ? "pattern" : question.Length > 0 ? "question" : "context";
         if (risky && gesture == "double_tap")
             throw new InvalidOperationException("No double tap on an outward or irreversible trigger");
         if (risky && target?.IsOcr == true)
@@ -898,7 +924,7 @@ public sealed partial class NativeEngine
                 if (!IsPoint(exact["step"]![end]))
                     exact["step"]!.AsObject().Remove(end);
             var sealedAction = exact.ToJsonString();
-            NativeSafety.Require(step, sealedAction, answers || Any(NativeSafety.Outward, trigger) || unnamedSend || gesture == "enter" || gesture == "type" || Any(part => NativeSafety.ContextOutward(part, context), trigger), AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, elements), motif);
+            NativeSafety.Require(step, sealedAction, answers || question.Length > 0 || Any(NativeSafety.Outward, trigger) || unnamedSend || gesture == "enter" || gesture == "type" || Any(part => NativeSafety.ContextOutward(part, context), trigger), AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, elements) + (question.Length > 0 ? $"; it answers \"{question}\"" : ""), motif);
             return sealedAction;
         }
         if (authorize)
@@ -912,7 +938,8 @@ public sealed partial class NativeEngine
         // The control under the finger at one end: a named element is pressed at its centre, which a part of it may cover.
         UiElement? Control(UiElement? end, string key)
         {
-            var at = end is null or { IsOcr: true } || IsPoint(step[key]) ? end : AtPoint(elements, end.CenterX, end.CenterY) ?? end;
+            var point = end is null || IsPoint(step[key]) ? null : ClearPoint(end, elements, out _);
+            var at = end is null or { IsOcr: true } || point is null ? end : AtPoint(elements, point.Value.X, point.Value.Y) ?? end;
             return PressedOwner(at, elements, screen) ?? at;
         }
         // A finger lifted on the control it came down on presses it, however it moved in between.
@@ -1505,15 +1532,16 @@ public sealed partial class NativeEngine
         // Verification compares with the screen before the first swipe, whatever the amount.
         return amount > 1 ? original : (screen, elements);
     }
-    /// <summary>A scroll that stops where the finger stops: down, four even moves, a 120 ms hold, then up, in one shell.
+    /// <summary>A scroll that stops where the finger stops: down, even moves, a hold, a last move on the spot, then up, in one shell.
     /// `input swipe` lifts while still moving, so lists fling on (600 px moved a Settings list ~1,070 px on the Fold;
-    /// this moves it ~577, the touch slop aside). Falls back to `input swipe` where `input motionevent` is missing.</summary>
+    /// this moves it ~577, the touch slop aside). Without the last move, some phones take the
+    /// speed from before the hold and fling the list anywhere, even back. Falls back to `input swipe` where `input motionevent` is missing.</summary>
     private void SteadySwipe(int x1, int y1, int x2, int y2)
     {
         string P(int x, int y) => x.ToString(CultureInfo.InvariantCulture) + " " + y.ToString(CultureInfo.InvariantCulture);
         var steps = Tuning.SteadyMoves;
         var moves = Enumerable.Range(1, steps).Select(i => "input motionevent MOVE " + P(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps));
-        var script = "input motionevent DOWN " + P(x1, y1) + "; " + string.Join("; ", moves) + "; sleep " + (Tuning.SteadyHoldMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + "; input motionevent UP " + P(x2, y2);
+        var script = "input motionevent DOWN " + P(x1, y1) + "; " + string.Join("; ", moves) + "; sleep " + (Tuning.SteadyHoldMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + "; input motionevent MOVE " + P(x2, y2) + "; input motionevent UP " + P(x2, y2);
         string output;
         NativeJournal.Via("adb:motionevent");
         try
@@ -1543,7 +1571,7 @@ public sealed partial class NativeEngine
         if (direction is not ("in" or "out"))
             throw new ArgumentException("zoom requires in/out");
         var geometry = ScrcpyChannel.ZoomGeometry(aim.X, aim.Y, screen.Width, screen.Height, direction == "in", Num(step, "amount", 1));
-        var context = string.Join(' ', elements.Select(e => e.RawText));
+        var context = string.Join('\n', elements.Select(e => e.RawText));
         var protectedApp = AndroidPolicy.IsProtectedPackage(Foreground(screen));
         foreach (var point in new[] { geometry.First, geometry.Second })
         {

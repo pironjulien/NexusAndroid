@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-22
+
+### Added
+- A comparative bench on [AndroidWorld](https://github.com/google-research/android_world) tasks, with its own setups and
+  judges, on a virtual phone ([method and results](benchmarks/androidworld/README.md)). It found the defects fixed below.
+- `id:` targets take the short form that everyone writes: `id:send` for `com.example.app:id/send`.
+
+### Changed
+- What covers a target is named ("covered by another element (View #tooltip_scrim)"), with the way out.
+- The shared guard policy is version 5 (the one of NexusWindows 3.23.1): more ways to say that a deletion is for good,
+  whole families of transfer, booking, refund and account-closing buttons in twelve languages, "Delete for everyone"; fewer
+  ordinary labels taken for one ("Payment history", "Call history", "Comprar por categoría", "Confirm my choices").
+- A label that undoes, refuses or leaves an action is free: "Undo send", "Ne pas envoyer", "Cancel payment", "End call".
+
+### Fixed
+- In a batch, a target that shows, wakes up or comes clear a moment after the previous gesture is waited for (1.5 s at
+  most) instead of ending the batch with "Target not found" or "disabled".
+- `launch` tells the app once it is drawn and still: its list could be read while the app was sliding in, or be empty.
+- A scrolled list is told once it stands still: some lists slide on after the finger is lifted.
+- `scroll` moves a list by what was asked on every phone: on Android 13 it could fling it to the end, back to the top or
+  nowhere. Where it was already exact, the distance is unchanged.
+- A target whose centre alone is covered is pressed where nothing covers it, as a finger would, instead of being refused.
+- A button that goes grey once pressed ("Save") is an effect read back, no longer "unverified".
+- The documented command that checks a download's provenance names the repository that signs it (`--signer-repo
+  pironjulien/NexusSystem`): without it, the check failed on a genuine file.
+
+### Security
+- A plain "Yes", "OK" or "Continue" in a dialog or a sheet is judged on what it answers: under "Send this message to
+  everyone?", "Vous allez virer 500 €" or "Publish this post?" it needs the accord, which quotes the question.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added
@@ -2107,7 +2137,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.16...v1.1.0
 [1.0.16]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.15...v1.0.16
 [1.0.15]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.14...v1.0.15

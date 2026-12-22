@@ -25,9 +25,9 @@ internal static class Tuning
     internal static int PageFocusMs = 2500;
     /// <summary>scroll stops where the finger stops (motion events with a hold) instead of `input swipe`.</summary>
     internal static bool SteadyScroll = true;
-    /// <summary>Bench 2026-11-06: 2 moves and a 60 ms hold scroll exactly as far as 4 or 8 moves (633 px for 657 px of
-    /// travel, spread 0) and 11 % faster; `input swipe` flung on to 1,172 px.</summary>
-    internal static int SteadyMoves = 2;
+    /// <summary>Bench 2026-12-22, Android 13: for 800 px of travel, 8 moves and the last one on the spot scroll 650 to 690 px
+    /// every time; 2 moves (the choice of 2026-11-06, exact on the Fold) scrolled 0 to 3,090 px, sometimes backwards.</summary>
+    internal static int SteadyMoves = 8;
     internal static int SteadyHoldMs = 60;
     /// <summary>Largest image `look` sends: the shared rule of every Nexus product (NexusShared/images.md, 2026-10-27; 3 MB since 2026-11-06),
     /// lossless while it fits 3 MB, never more. Not a bench knob: the bench measures bytes and time, not how well the
