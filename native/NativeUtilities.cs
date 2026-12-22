@@ -451,9 +451,27 @@ public sealed partial class NativeEngine
         {
             note += " Existing screen was brought to front; the requested page is not verified, inspect the view.";
         }
+        if (verified && Str(args, "then", "auto") != "none")
+            StandStill(front);
         var view = LookAfter(Str(args, "then", "auto")).View;
         view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(note + "\n" + output) });
         return view;
+    }
+    /// <summary>An app just opened slides in, then draws its first page: told once two reads agree, for a moment at most.</summary>
+    private void StandStill(string front)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string? seen = null;
+        while (true)
+        {
+            var screen = Read(ocr: false);
+            var drawn = HasTree(screen) && Elements(screen).Count > 0;
+            if (Foreground(screen) != front || drawn && screen.Xml == seen || clock.ElapsedMilliseconds >= (drawn ? Tuning.LaunchStillMs : Tuning.LaunchEmptyMs))
+                return;
+            seen = drawn ? screen.Xml : null;
+            NativeSafety.StopGuard();
+            Thread.Sleep(60);
+        }
     }
     private static readonly Dictionary<string, string[]> PaymentHosts = new(StringComparer.OrdinalIgnoreCase) { ["revolut.me"] = [], ["paypal.me"] = [], ["paypal.com"] = ["/paypalme", "/checkoutnow", "/donate"], ["cash.app"] = [], ["cash.me"] = [], ["lydia-app.com"] = [], ["lydia.me"] = [], ["buy.stripe.com"] = [], ["checkout.stripe.com"] = [], ["donate.stripe.com"] = [], ["venmo.com"] = [], ["wise.com"] = ["/pay"], ["pay.sumup.com"] = [], ["sumup.link"] = [], ["sumup.me"] = [], ["bunq.me"] = [], ["monzo.me"] = [] };
     private static (bool Risk, bool Outward) IntentRisk(string action, string data, JsonObject? extras)

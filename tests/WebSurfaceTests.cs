@@ -50,7 +50,11 @@ public sealed class WebSurfaceTests
                 Sent.Add(plain);
                 phone.Inputs++;
             }
-            return "";
+            if (plain.StartsWith("cmd package ", StringComparison.Ordinal))
+                return Chrome + "/.Main\n";
+            if (plain.StartsWith("am start", StringComparison.Ordinal))
+                phone.Inputs++;
+            return plain.StartsWith("pm list packages", StringComparison.Ordinal) ? "package:" + Chrome + "\n" : "";
         }
         public override (string Stdout, string Stderr) RunAdb(string arguments, int timeoutMs = 15000) => ("", "");
     }
@@ -324,5 +328,18 @@ public sealed class WebSurfaceTests
         var (engine, _, adb) = Start(_ => Shown(Phone13("<node class='android.widget.Button' package='com.example.app' text='Create' bounds='[100,200][500,300]' enabled='true' clickable='true' drawing-order='1'/><node class='android.view.View' package='com.example.app' resource-id='com.example.app:id/tooltip_scrim' bounds='[0,0][1080,1920]' enabled='true' clickable='true' drawing-order='2'/>")), _ => null);
         Assert.Contains("covered by another element (View #tooltip_scrim)", Act(engine, """[{"do": "tap", "target": "Create"}]"""));
         Assert.Empty(adb.Sent);
+    }
+
+    /// <summary>An app slides in, or has drawn nothing yet, right after its opening.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnOpenedAppIsToldOnceItStandsStill(bool empty)
+    {
+        var reads = 0;
+        static string Row(int left) => $"<hierarchy><node class='android.widget.FrameLayout' package='{Chrome}' bounds='[0,0][1080,1920]' enabled='true'><node class='android.widget.Button' package='{Chrome}' text='First' bounds='[{left},200][{left + 100},300]' enabled='true' clickable='true'/></node></hierarchy>";
+        var (engine, _, _) = Start(inputs => Shown(inputs == 0 ? Row(0) : ++reads < 8 ? empty ? "<hierarchy/>" : Row(800 - reads * 90) : Row(50)), _ => null);
+        var report = Text(engine.Execute("launch", new JsonObject { ["app"] = Chrome }));
+        Assert.Contains("Button \"First\" [click] @100,250", report);
     }
 }
