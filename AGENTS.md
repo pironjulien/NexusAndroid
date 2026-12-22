@@ -9,10 +9,8 @@
   the exact action, re-read and compared right before each ADB injection; codes stay masked in reads, OCR and
   screenshots. Any change to gestures, targets or masking keeps these checks and comes with a test that fails without
   it.
-- One version everywhere: `native/NexusAndroid.csproj` sets it; `mcpb/manifest.json`, the plugin manifests (Claude
-  Code, Codex and Antigravity share `plugin/`) and `server.json` follow, and the release workflow refuses a mismatch.
-  Every change gets its `CHANGELOG.md` entry under `[Unreleased]`; each version heading needs its comparison link
-  (`ChangelogTests`).
+- `native/NexusAndroid.csproj` sets the version; the release workflow refuses and names any file that does not follow
+  (list in `CONTRIBUTING.md`).
 - AI apps keep the engine running for hours while updates land: an install goes to a new
   `~\.nexus\nexus-android\native\<fingerprint>` folder, never over a running one, and older versions are removed only
   once `engine.txt` names the new install and no AI app runs them. Releases ship the Native AOT engine, so renaming a
