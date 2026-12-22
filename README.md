@@ -123,7 +123,7 @@ Point the AI app at the installed executable with the argument `--mcp` (stdio):
   (x64) or [`nexus-android-arm64.mcpb`](https://github.com/pironjulien/NexusAndroid/releases/latest/download/nexus-android-arm64.mcpb)
   (Arm64) and open it (Settings > Extensions);
 - **Claude Code**: `claude mcp add nexus-android --scope user -- "<path>\NexusAndroid.exe" --mcp`
-  (or, for the whole Nexus pack: `/plugin marketplace add pironjulien/nexus-plugins`, then
+  (or, for the whole Nexus pack: `/plugin marketplace add pironjulien/NexusSystem`, then
   `/plugin install nexus-android@nexus-plugins`);
 - **Codex**: `codex mcp add nexus-android -- "<path>\NexusAndroid.exe" --mcp`;
 - **Antigravity**: agent panel **⋯** > **MCP Servers** > **Manage MCP Servers** > **View raw config**, add the
@@ -596,7 +596,9 @@ the PC, and the pinned scrcpy server from GitHub when it is missing (both off wi
 - **On the phone**, in `/data/local/tmp`: the two helpers (`nexus-scrcpy.jar`, `nexus-query-*.dex`) stay there; a
   screen video (`nexus-record-*.mp4`) is deleted once pulled to the PC or discarded. The read helper stops by itself
   after 10 minutes without a request.
-- **Removing it**: delete `~/.nexus/nexus-android/`, `~/.nexus/android.lock` and
+- **Removing it**: when the scheduled task `NexusAndroid MCP Daemon` is present, stop and remove it first
+  (`Stop-ScheduledTask -TaskName 'NexusAndroid MCP Daemon'`, then
+  `Unregister-ScheduledTask -TaskName 'NexusAndroid MCP Daemon' -Confirm:$false`), then delete `~/.nexus/nexus-android/`, `~/.nexus/android.lock` and
   `~\.nexus\journal\android\`, remove the `nexus-android` entry
   from each client's config, run `adb shell "rm -rf /data/local/tmp/nexus-*"` (helpers and any video left by an
   interrupted recording), and revoke the PC's key on the phone (Developer options → Revoke USB debugging

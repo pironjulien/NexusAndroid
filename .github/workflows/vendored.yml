@@ -1,5 +1,5 @@
-# Written by the export step (nexus-publish). The shared modules listed in vendored.sha256 are embedded from the
-# author's private common folder (NexusWindows commun at a911012, version 3.23.1) and must stay byte-identical to that version: change them
+# The shared files listed in vendored.sha256 are copied by hand from the commun folder of the public repository
+# pironjulien/NexusWindows (at a911012, version 3.23.1) and must stay byte-identical to that version: change them
 # upstream, never here.
 name: Vendored modules
 
