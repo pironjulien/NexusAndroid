@@ -4,8 +4,8 @@
 # ~\.nexus\nexus-android\tools\build.
 param([Parameter(Mandatory)][string]$Output)
 $ErrorActionPreference = 'Stop'
-$r8Version = '9.5.26'
-$r8Sha = '3502F087388CE95BBF5254555927F09385DC2636873964D0BD53F3EAF4FB49AD'
+$r8Version = '9.6.3'
+$r8Sha = '1B6A1AE2E088C7821256C71E1E5DF7B0D0B1E4ED397BEDE779BFE116754895AC'
 $tools = Join-Path $HOME '.nexus\nexus-android\tools\build'
 $r8 = Join-Path $tools "r8-$r8Version.jar"
 if (-not (Test-Path $r8) -or (Get-FileHash $r8 -Algorithm SHA256).Hash -ne $r8Sha) {
