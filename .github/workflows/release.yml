@@ -88,8 +88,8 @@ jobs:
           }
           & "$env:RUNNER_TEMP/publish-win-x64/NexusAndroid.exe" --version
           if ($LASTEXITCODE) { throw 'The x64 build does not start.' }
-          # Claude Desktop extensions, one per architecture: nexus-android.mcpb (x64, also the MCP registry package) and
-          # nexus-android-arm64.mcpb (native Arm64).
+          # Claude Desktop extensions, one per architecture: nexus-android.mcpb (x64) and
+          # nexus-android-arm64.mcpb (native Arm64). server.json lists both for the MCP registry.
           foreach ($pair in @(@('win-x64', 'nexus-android.mcpb'), @('win-arm64', 'nexus-android-arm64.mcpb'))) {
             $mcpb = Join-Path $env:RUNNER_TEMP "mcpb-$($pair[0])"
             New-Item -ItemType Directory "$mcpb/server" -Force | Out-Null

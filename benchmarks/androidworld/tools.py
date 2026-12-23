@@ -1,4 +1,4 @@
-"""One driver per tool: the same steps, each played the way that tool is meant to be used. None of them chooses anything."""
+"""One driver per tool: the same steps, played through that tool's own calls. None of them chooses anything."""
 import json
 import os
 import re
@@ -132,7 +132,9 @@ class NexusAndroid(Tool):
 
 
 class ByList(Tool):
-    """Read the list, find the element by its label, act on it: what mobile-mcp and mobilerun ask for."""
+    """Read the list, find the element by its label, act on it, one gesture per call.
+
+    mobile-mcp can also group commands (mobile_batch_commands): not used here, so its calls are overcounted."""
 
     def look_for(self, label, wait=8.0):
         def clean(text):

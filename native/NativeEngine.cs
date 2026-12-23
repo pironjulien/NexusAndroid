@@ -245,6 +245,7 @@ public sealed partial class NativeEngine
             // A call refused before its phone was known (unknown device) names no foreground, not the previous phone's.
             CallForeground.Value = resolvedThisCall && lastScreen is not null ? Foreground(lastScreen) : null;
             resolvedThisCall = false;
+            wordless = spoken = false;
             adb.RequestedSerial = null;
             NativeSafety.Device.Value = null;
             Monitor.Exit(gate);
@@ -253,19 +254,76 @@ public sealed partial class NativeEngine
     /// <param name="ocr">On a screen only OCR can read, take the image it needs.</param>
     private NativeScreen Read(bool image = false, bool ocr = true)
     {
-        var screen = query.Screen(image || ocr && last.Any(e => e.IsOcr));
+        var pictured = image || ocr && OnImage;
+        NativeScreen screen;
+        ScreenMovingException? moved = null;
+        try
+        {
+            screen = query.Screen(pictured);
+        }
+        catch (ScreenMovingException e) when (!image && pictured)
+        {
+            moved = e;
+            screen = query.Screen(false);
+        }
         var packages = Packages(screen);
         if (AndroidPolicy.IsProtectedPackage(Foreground(screen)) || packages.Any(AndroidPolicy.IsProtectedPackage))
             protectedScreenRead = true;
         NoteSites(screen, stateDevice, packages);
         screen = WithPages(screen, ocr);
+        // The image was only for its words: a tree that has its own does without. Said once the web pages are laid, since
+        // the browser's bar has words whether its page is read or not.
+        if (moved is not null && screen.Image is null && !TreeSpeaks(screen))
+            throw moved;
         ObserveRecording(screen);
         if (lastScreen is not null && (lastScreen.Width != screen.Width || lastScreen.Height != screen.Height))
         {
             Current.CoordinatesValid = false;
         }
+        spoken = ImageSeen && TreeSpeaks(screen);
+        // Back on a screen without words after one that had some: its image is read after all.
+        return ocr && !pictured && OnImage && screen.Image is null ? Read() : screen;
+    }
+    // Set inside a batch by WithWords: the screen reached has no text of its own, only words on its image. Cleared when the
+    // call ends.
+    private bool wordless;
+    // The last screen read in this call has words of its own, whatever the last look or the batch met before it.
+    private bool spoken;
+    /// <summary>Words were read on an image: at the last look, or since in this batch.</summary>
+    private bool ImageSeen => wordless || last.Any(e => e.IsOcr);
+    /// <summary>The words of the current screen are read on its image.</summary>
+    private bool OnImage => ImageSeen && !spoken;
+    /// <summary>The tree names what is on the screen, with no web page left to the image.</summary>
+    private static bool TreeSpeaks(NativeScreen screen) => HasWords(screen) && DrawnPages(screen).Count == 0;
+    /// <summary>The same screen with its image when its tree names nothing (a game, a drawn app), so that its words can be
+    /// read. The image stays out while the screen moves or turns.</summary>
+    private NativeScreen WithWords(NativeScreen screen)
+    {
+        if (screen.Image is null && !HasWords(screen))
+            try
+            {
+                screen = Read(image: true);
+            }
+            catch (IOException) { /* moving or turning; a lost link says so at the next read */ }
+        wordless = screen.Image is not null && !HasWords(screen);
         return screen;
     }
+    /// <summary>Reads for a wait: the tree first, its image only when it names nothing. A screen that moves is read without
+    /// its image, and the wait goes on.</summary>
+    private NativeScreen ReadWords()
+    {
+        wordless = false;
+        NativeScreen screen;
+        try
+        {
+            screen = Read();
+        }
+        catch (ScreenMovingException) { screen = Read(ocr: false); }
+        return WithWords(screen);
+    }
+    private static bool HasWords(NativeScreen screen) => ScreenParser.ParseXml(screen.Xml).Any(e => e.Text.Length > 0 || e.ContentDesc.Length > 0);
+    // Windows could not read the last image given to it (no OCR language installed).
+    private bool ocrFailed;
     private static List<string> Packages(NativeScreen screen) => Regex.Matches(screen.Xml, @"\bpackage=([""'])(.*?)\1").Select(m => m.Groups[2].Value).Distinct().ToList();
     // The browsers whose last address seen is a protected site, by phone. An address bar scrolled away or being edited
     // says nothing: the last verdict holds until the bar shows another address. Shared by every session, and read by the
@@ -339,25 +397,31 @@ public sealed partial class NativeEngine
     {
         var elements = ScreenParser.ParseXml(screen.Xml);
         // A web page that only the image shows: its words are read there, the rest of the screen stays the tree's.
-        var drawn = screen.Xml.Contains(Drawn + "=", StringComparison.Ordinal) ? BrowserSites.Tree(screen.Xml)?.Descendants("node").Where(n => n.Attribute(Drawn) is not null).Select(n => (Package: n.Attribute("package")?.Value ?? "", Bounds: ScreenParser.ParseBounds(n.Attribute("bounds")?.Value ?? ""))).ToList() ?? [] : [];
+        var drawn = DrawnPages(screen);
         if (drawn.Count == 0 && elements.Any(e => e.Text.Length > 0 || e.ContentDesc.Length > 0) || screen.Image is null)
             return elements;
         try
         {
             var lines = OcrReader(screen.Image);
+            ocrFailed = false;
             var codeContext = NativeSafety.HasCodeKeyword(string.Join(' ', lines.Select(l => l.Text)));
             foreach (var line in lines)
             {
                 var (midX, midY) = ((line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2);
-                var page = drawn.Where(d => midX >= d.Bounds.Left && midX < d.Bounds.Right && midY >= d.Bounds.Top && midY < d.Bounds.Bottom).ToList();
-                // The browser's own bar is drawn over its page: the tree already names those.
-                if (drawn.Count > 0 && (page.Count == 0 || elements.Any(e => !e.IsOcr && (long)(e.Right - e.Left) * (e.Bottom - e.Top) * 8 < (long)screen.Width * screen.Height && midX >= e.Left && midX < e.Right && midY >= e.Top && midY < e.Bottom)))
+                var page = DrawnAt(screen, drawn, elements, midX, midY);
+                if (drawn.Count > 0 && page is null)
                     continue;
                 var masked = NativeSafety.MaskCodes(NativeSafety.Mask(line.Text), codeContext);
-                elements.Add(new("e" + (elements.Count + 1), masked, "", "OCR", page.Count > 0 ? page[0].Package : Foreground(screen), line.Left, line.Top, line.Right, line.Bottom, (line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, true, false, true, false, false, false, false, false, line.Text, "ocr:" + (elements.Count + 1), "", true));
+                elements.Add(new("e" + (elements.Count + 1), masked, "", "OCR", page ?? Foreground(screen), line.Left, line.Top, line.Right, line.Bottom, (line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, true, false, true, false, false, false, false, false, line.Text, "ocr:" + (elements.Count + 1), "", true));
             }
         }
-        catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { presenceWarning += " Windows OCR unavailable: " + e.Message; }
+        catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException)
+        {
+            ocrFailed = true;
+            // Once per answer: a wait reads the image many times.
+            if (!presenceWarning.Contains("Windows OCR unavailable", StringComparison.Ordinal))
+                presenceWarning += " Windows OCR unavailable: " + e.Message;
+        }
         return elements;
     }
     private static string Foreground(NativeScreen screen) => Regex.Match(screen.State, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Groups[1].Value;
@@ -1202,6 +1266,8 @@ public sealed partial class NativeEngine
         var guardGesture = action != "key" ? action : !SafeKeys(keyCodes) ? "enter" : NavigationGesture(keyCodes);
         if (action != "scroll")
             Guard(screen, elements, step, aim.Element, guardGesture, authorize: action != "type", destination: aim.EndElement);
+        if (action is "tap" or "long_press" or "double_tap" or "swipe" or "drag" && !Bool(step, "confirm") && (Unseen(screen, elements, aim.X, aim.Y) || action is "swipe" or "drag" && Unseen(screen, elements, aim.EndX, aim.EndY)))
+            throw new NativeSafety.GuardRefusal("This web page could not be read on its image (it keeps moving): what stands at this point is unknown, nothing sent. Look again once it stands still; confirm=true only on the user's explicit order for this press", "unread_page");
         run.Sending = true;
         (screen, elements) = SendStep(step, action, aim, screen, elements, keyCodes);
         run.Sent = true;
@@ -1243,8 +1309,10 @@ public sealed partial class NativeEngine
     /// <summary>The screen a step is judged on: owner not holding the phone, trusted lock lifted, screen awake.</summary>
     private NativeScreen Observe(string action)
     {
+        if (action == "wait")
+            return ReadWords();
         var screen = Read();
-        if (action is "wait" or "open_url")
+        if (action == "open_url")
             return screen;
         // What the user did meanwhile may have changed everything: aimed and judged on the screen they left.
         if (WaitForOwner(screen))
@@ -1267,13 +1335,36 @@ public sealed partial class NativeEngine
             throw new ArgumentException("wait needs the text to wait for");
         var gone = Bool(step, "gone");
         var readable = lastScreen is not null && HasTree(lastScreen) ? lastScreen : screen;
-        while (Unread(readable, screen) || Elements(screen).Any(e => NativeSafety.Comparable(e.Text + " " + e.ContentDesc).Contains(wanted, StringComparison.Ordinal)) == gone)
+        // Read before: anywhere, and in the app's own tree (neither on an image nor in a web page).
+        var (seen, native) = (false, false);
+        bool Shows(List<UiElement> elements)
+        {
+            var showing = elements.Where(e => NativeSafety.Comparable(e.Text + " " + e.ContentDesc).Contains(wanted, StringComparison.Ordinal)).ToList();
+            seen |= showing.Count > 0;
+            native |= showing.Any(e => !e.IsOcr && e.Web < 0);
+            return showing.Count > 0;
+        }
+        Shows(last);
+        // Why nothing can be said of the text: null when it can.
+        string? blind = null;
+        bool Met(NativeScreen now)
+        {
+            var elements = Elements(now);
+            var shown = Shows(elements);
+            // Not a word read, in the tree or on the image: that proves a text gone only if it was read before, and only on
+            // an image that Windows could read. A web page left unread proves nothing of a text that may be in it.
+            blind = shown ? null
+                : !elements.Any(e => e.Text.Length > 0 || e.ContentDesc.Length > 0) && !(seen && now.Image is not null && !ocrFailed) ? "no text could be read on the screen"
+                : !native && now.Image is null && DrawnPages(now).Count > 0 ? "the web page could not be read on its image (it keeps moving)" : null;
+            return !Unread(readable, now) && blind is null && shown != gone;
+        }
+        while (!Met(screen))
         {
             NativeSafety.StopGuard();
             if (DateTime.UtcNow >= deadline)
-                throw new TimeoutException($"Expected screen condition not observed after {seconds.ToString("0.#", CultureInfo.InvariantCulture)} s: \"{NativeSafety.Mask(Str(step, "text"))}\" {(gone ? "still there" : "not on the screen below")}");
+                throw new TimeoutException($"Expected screen condition not observed after {seconds.ToString("0.#", CultureInfo.InvariantCulture)} s: \"{NativeSafety.Mask(Str(step, "text"))}\" {blind ?? (gone ? "still there" : "not on the screen below")}");
             Thread.Sleep(80);
-            screen = Read();
+            screen = ReadWords();
             if (HasTree(screen))
                 readable = screen;
         }
@@ -1300,7 +1391,7 @@ public sealed partial class NativeEngine
             {
                 NativeSafety.StopGuard();
                 Thread.Sleep(100);
-                var next = Read();
+                var next = ReadWords();
                 if (Unread(screen, next))
                     continue;
                 (screen, elements) = (next, Elements(next));
@@ -1390,6 +1481,8 @@ public sealed partial class NativeEngine
                         throw new IOException("First tap sent; screen recheck exceeded 250 ms, so no second tap sent");
                     var unapproved = step.DeepClone().AsObject();
                     unapproved.Remove("accord");
+                    if (!Bool(step, "confirm") && Unseen(second, secondElements, aim.X, aim.Y))
+                        throw new IOException("First tap sent; the web page could not be read again on its image, so no second tap sent");
                     Guard(second, secondElements, unapproved, AtPoint(secondElements, aim.X, aim.Y), "double_tap");
                     Shell("input", "tap", X(), Y());
                     break;
@@ -1661,22 +1754,21 @@ public sealed partial class NativeEngine
     private NativeScreen SettleAfter(NativeScreen before, Func<NativeScreen, bool> done, bool more)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        // Words read on the image itself: the tree cannot say when it is done, and one image is enough for the verdict.
-        if (last.Any(e => e.IsOcr))
-        {
-            while (Read(ocr: false).Xml == before.Xml && clock.ElapsedMilliseconds < Tuning.SettleNoChangeMs)
-            {
-                NativeSafety.StopGuard();
-                Thread.Sleep(Tuning.SettlePollMs);
-            }
-            return Read();
-        }
         string? seen = null;
         long since = 0;
         while (true)
         {
-            var current = Read();
-            if (done(current))
+            // After words read on an image, the tree alone says whether this screen is of that kind too.
+            var current = Read(ocr: !ImageSeen);
+            if (OnImage)
+            {
+                // The tree cannot say when it is done, and one image is enough for the verdict.
+                var empty = Unread(before, current);
+                if (!empty && current.Xml != before.Xml || clock.ElapsedMilliseconds >= (empty ? Tuning.SettleMaxMs : Tuning.SettleNoChangeMs))
+                    return Read();
+                seen = null;
+            }
+            else if (done(current))
             {
                 if (seen is null)
                     since = clock.ElapsedMilliseconds;

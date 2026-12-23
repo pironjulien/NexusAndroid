@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-23
+
+### Added
+- The MCP registry entry lists the native Arm64 bundle beside the x64 one.
+
+### Changed
+- The AndroidWorld comparison says that mobile-mcp can group its commands (`mobile_batch_commands`) and that the bench did
+  not use it: its number of calls is overcounted. No figure was changed or measured again.
+
+### Fixed
+- In a batch, `wait` and a target named by its text read the words of a screen that only its image shows (a game, a drawn
+  app) as soon as the batch reaches it. `wait` timed out on a text that was there, and `gone=true` passed at once while it
+  was still shown. When not a word can be read, on the screen or on its image, `gone=true` passes only if the text had been
+  read before; otherwise the wait fails and says that no text could be read.
+- After such a screen, the next steps of the batch read an ordinary screen in its tree again, and wait for it to stand
+  still. They kept asking for its image, which fails while the screen moves, and could aim at a target still sliding.
+- On a web page that only its image shows (Firefox, a closed DevTools socket, a protected site), a tap, a long press, a
+  swipe or a drag at a point of the page is refused when that image could not be taken because the page moves:
+  `confirm=true`, on the user's explicit order, presses anyway. Such a point was pressed without being judged, even on a
+  "Pay" button. Scrolling, keys and the browser's own bar stay free.
+- `wait` goes on while a screen read on its image moves; it stopped with an error at once. `gone=true` no longer passes for
+  a text that may still be on a web page left unread.
+- `map` deletes the Settings APK (about 100 MB per phone) once its index is built, and the indexes of earlier Settings
+  versions; the phone helpers of other versions are removed from the PC too. What earlier versions left goes at the next use.
+- The README says what is kept in `%LOCALAPPDATA%\NexusAndroid` (phone map, routines, phone helper) and adds that folder to
+  the removal steps.
+
 ## [1.1.2] - 2026-12-22
 
 ### Fixed
@@ -2144,7 +2171,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.0.16...v1.1.0

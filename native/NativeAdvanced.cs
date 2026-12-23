@@ -687,13 +687,23 @@ public sealed partial class NativeEngine
         var remote = Shell("pm", "path", "com.android.settings").Split('\n').FirstOrDefault(l => l.StartsWith("package:", StringComparison.Ordinal))?.Trim()[8..] ?? throw new IOException("Settings APK not found");
         var stamp = Hash("native-index-5|" + locale + Regex.Match(version, @"versionCode=\d+").Value + Regex.Match(version, @"lastUpdateTime=[^\r\n]+").Value + "|" + remote + "|" + Shell("stat", "-c", "%s:%Y", remote).Trim() + "|" + Shell("getprop", "ro.build.fingerprint").Trim())[..16];
         var cached = Path.Join(root, "settings-" + stamp + ".json");
-        if (File.Exists(cached))
-            return JsonNode.Parse(File.ReadAllText(cached))!.AsArray().OfType<JsonObject>().ToList();
         var apk = Path.Join(root, "settings.apk");
-        adb.RunAdb($"pull -z zstd \"{remote}\" \"{apk}\"", 120000);
-        var language = locale.Replace('_', '-').Split('-');
-        var index = ApkSettingsIndex.Build(apk, language[0], language.Length > 1 ? language[1] : "");
-        WriteMapJson(cached, new JsonArray(index.Select(v => v.DeepClone()).ToArray()));
+        List<JsonObject> index;
+        try
+        {
+            if (File.Exists(cached))
+                index = JsonNode.Parse(File.ReadAllText(cached))!.AsArray().OfType<JsonObject>().ToList();
+            else
+            {
+                adb.RunAdb($"pull -z zstd \"{remote}\" \"{apk}\"", 120000);
+                var language = locale.Replace('_', '-').Split('-');
+                index = ApkSettingsIndex.Build(apk, language[0], language.Length > 1 ? language[1] : "");
+                WriteMapJson(cached, new JsonArray(index.Select(v => v.DeepClone()).ToArray()));
+            }
+        }
+        // About 100 MB, only needed to build the index.
+        finally { Tools.DeleteUnused(root, "settings.apk"); }
+        Tools.DeleteUnused(root, "settings-*.json", keep: cached);
         return index;
     }
     private static string MaskStateValue(string key, string value)

@@ -30,7 +30,8 @@ Do not create a question card just to report progress.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says
      so; nothing to do yourself. A point given as `x,y` on the keyboard is refused: use `type`, or `key`.
    - Web pages in Chrome: listed and pressed like an app; `OCR` rows are words read on the image (press by name), a
-     `frame of another site` cannot be read.
+     `frame of another site` cannot be read. A page that keeps moving may stay unread: pressing at a point of it is refused
+     (scrolling is free); look again, `confirm=true` only on the user's explicit order.
    - Direct links with `open_url`: `geo:0,0?q=address`, `google.navigation:q=address`, `tel:...` (opens the dialer,
      does not call), `mailto:`, `https://`.
 4. Reports: ✓ effect read back, ~ sent but not verified (the image is joined only if the screen did not change; otherwise `look(show="both")`), ✗ failed or refused, ? sent, or link lost

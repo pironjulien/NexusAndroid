@@ -23,6 +23,18 @@ public static class Tools
     public static string Folder => Path.Join(Home, ".nexus", "nexus-android", "tools");
     public static string Scrcpy => Path.Join(Folder, "scrcpy-server-v" + ScrcpyVersion);
 
+    /// <summary>Removes the files of <paramref name="folder"/> matching a pattern, but the one to keep. A file held open
+    /// goes at a later use.</summary>
+    internal static void DeleteUnused(string folder, string pattern, string keep = "")
+    {
+        foreach (var file in Directory.EnumerateFiles(folder, pattern).Where(f => !f.Equals(keep, StringComparison.OrdinalIgnoreCase)).ToList())
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* in use: next time */ }
+    }
+
     /// <summary>adb downloaded by this tool earlier (tools\platform-tools-&lt;version&gt;), newest version first.</summary>
     public static string? Downloaded()
     {

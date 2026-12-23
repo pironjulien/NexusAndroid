@@ -166,10 +166,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             catch (IOException) {/* stale forward: try the next one */}
             catch (SocketException) {/* stale forward: try the next one */}
         }
-        var local = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusAndroid", "tools", Prefix + ".dex");
-        Directory.CreateDirectory(Path.GetDirectoryName(local)!);
-        if (!File.Exists(local))
-            File.WriteAllBytes(local, dex);
+        var local = LocalHelper(Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusAndroid", "tools"));
         var remote = "/data/local/tmp/" + Prefix + ".dex";
         adb.RunAdb($"push \"{local}\" {remote}");
         token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -191,6 +188,17 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
                 Thread.Sleep(80);
             }
         }
+    }
+    /// <summary>This engine's helper as a file to push; the helpers of other versions are removed (an older engine still
+    /// running writes its own again).</summary>
+    internal string LocalHelper(string folder)
+    {
+        var local = Path.Join(folder, Prefix + ".dex");
+        Directory.CreateDirectory(folder);
+        if (!File.Exists(local))
+            File.WriteAllBytes(local, dex);
+        Tools.DeleteUnused(folder, "nexus-query-*.dex", keep: local);
+        return local;
     }
     private byte[] Send(params string[][] queries)
     {

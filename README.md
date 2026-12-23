@@ -261,7 +261,7 @@ sender of each received message. A conversation archived or trashed in Google Me
 as hidden in the app.
 
 Reads are fast: every `adb shell content query` starts a Java process on the phone (about 1 s), so at the first
-read the server pushes a 26 KB helper ([`phone/NexusQuery.java`](phone/NexusQuery.java), built into `nexus-query.dex`)
+read the server pushes a 39 KB helper ([`phone/NexusQuery.java`](phone/NexusQuery.java), built into `nexus-query.dex`)
 to `/data/local/tmp` and starts it once with `app_process` under the shell identity, as scrcpy does: no app to
 install, no permission beyond ADB's. It queries the providers the way Android's own `content` command does, read-only
 (`query` only), and serializes the rows itself with length-prefixed values, so a message text can never pose as an
@@ -341,7 +341,8 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   for good, every button but a refusal (No, Cancel, Close) needs `confirm=true`, whatever its label; moving to the bin
   stays free. A plain "Yes", "OK" or "Continue" that answers a question which sends, pays, publishes or calls ("Send this
   message to everyone?") needs the accord. On a web page, a frame of another site (payment, sign-in, advertisement) cannot be read: pressing in it
-  needs `confirm=true`. If the embedded policy is damaged, every guarded gesture is refused with the missing section
+  needs `confirm=true`, and so does pressing at a point of a page read on its image while it moves too much for that image
+  to be taken. If the embedded policy is damaged, every guarded gesture is refused with the missing section
   named; reads still work. Everything else is free: deleting to the trash, accepting, sharing.
   A generic "OK" or "Validate" needs it on a screen that talks about a payment or a format. In a messaging, mail,
   social or phone app, a clickable icon with no name at all (often the send or call button) needs it too. Enter, call
@@ -575,9 +576,10 @@ the PC, and the pinned scrcpy server from GitHub when it is missing (both off wi
   the agent sees them.
 - **Where it goes**: tool results are returned to the AI client you connected (Claude, Codex, Antigravity…). That
   client may send them to its model provider under its own privacy policy; NexusAndroid sends nothing anywhere else.
-- **What it stores on the PC**, under `~/.nexus/`: the phone map (`map/`: the Settings tree, the screens noted with
-  `map note`, and up to 30 snapshots of settings values, apps, permissions and Bluetooth device names, with
-  identifiers, tokens, addresses and numbers masked), the phone's serial number, Wi-Fi address and wireless debugging
+- **What it stores on the PC**, under `%LOCALAPPDATA%\NexusAndroid`: the phone map (`state\map\`: the Settings tree, the
+  screens noted with `map note`, and up to 30 snapshots of settings values, apps, permissions and Bluetooth device
+  names, with identifiers, tokens, addresses and numbers masked), the routines you had saved (`state\routine-*.json`)
+  and the phone helper (`tools\`); under `~/.nexus/`: the phone's serial number, Wi-Fi address and wireless debugging
   port, the saved screen timeout, a lock file, the pinned scrcpy server, the downloaded Platform Tools (when no `adb`
   was found), backups of the AI client configs that `setup` or `install.ps1` edits (`backups/`), and the installed
   executables (`releases/` or `native/`). Files you `pull` go to `~/Downloads/Telephone`. The server writes no
@@ -598,8 +600,8 @@ the PC, and the pinned scrcpy server from GitHub when it is missing (both off wi
   after 10 minutes without a request.
 - **Removing it**: when the scheduled task `NexusAndroid MCP Daemon` is present, stop and remove it first
   (`Stop-ScheduledTask -TaskName 'NexusAndroid MCP Daemon'`, then
-  `Unregister-ScheduledTask -TaskName 'NexusAndroid MCP Daemon' -Confirm:$false`), then delete `~/.nexus/nexus-android/`, `~/.nexus/android.lock` and
-  `~\.nexus\journal\android\`, remove the `nexus-android` entry
+  `Unregister-ScheduledTask -TaskName 'NexusAndroid MCP Daemon' -Confirm:$false`), then delete `~/.nexus/nexus-android/`, `~/.nexus/android.lock`,
+  `~\.nexus\journal\android\` and `%LOCALAPPDATA%\NexusAndroid`, remove the `nexus-android` entry
   from each client's config, run `adb shell "rm -rf /data/local/tmp/nexus-*"` (helpers and any video left by an
   interrupted recording), and revoke the PC's key on the phone (Developer options → Revoke USB debugging
   authorizations).

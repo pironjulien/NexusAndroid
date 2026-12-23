@@ -24,9 +24,13 @@ public sealed class WebSurfaceTests
     private sealed class Phone(Func<int, NativeScreen> show) : IAndroidQuery
     {
         public int Inputs, Images;
+        /// <summary>The page moves: no image of it can be taken.</summary>
+        public Func<bool> Moving = () => false;
         public NativeScreen Screen(bool image)
         {
             Images += image ? 1 : 0;
+            if (image && Moving())
+                throw new ScreenMovingException();
             var screen = show(Inputs);
             return image ? screen : screen with { Image = null };
         }
@@ -150,6 +154,100 @@ public sealed class WebSurfaceTests
         Assert.Empty(adb.Sent);
         Act(engine, """[{"do": "tap", "target": "Suite"}]""");
         Assert.Single(adb.Sent);
+    }
+
+    /// <summary>A page that only its image shows (DevTools does not answer).</summary>
+    private static (NativeEngine Engine, Phone Phone, Adb Adb) StartDrawn(Func<string> words, string over = "")
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var started = Start(_ => Shown(Browser("shop.example", over: over), image: picture), _ => null);
+        started.Engine.OcrReader = _ => [new(words(), 400, 1000, 640, 1050)];
+        return started;
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(", \"confirm\": true")]
+    public void APayButtonReadOnTheImageIsNotPressedOnceThePageMoves(string confirm)
+    {
+        var (engine, phone, adb) = StartDrawn(() => "Payer 20 €");
+        engine.Execute("look", new JsonObject { ["show"] = "both" });
+        phone.Moving = () => true;
+        Assert.Contains("✗ tap", Act(engine, $$"""[{"do": "tap", "target": "550,1025"{{confirm}}}]"""));
+        Assert.Empty(adb.Sent);
+    }
+
+    [Theory]
+    [InlineData("""{"do": "tap", "target": "550,1025"}""")]
+    [InlineData("""{"do": "long_press", "target": "550,1025"}""")]
+    [InlineData("""{"do": "double_tap", "target": "550,1025"}""")]
+    [InlineData("""{"do": "tap", "target": "desc:Vue Web"}""")]
+    [InlineData("""{"do": "swipe", "target": "200,1025", "to": "900,1025"}""")]
+    [InlineData("""{"do": "drag", "target": "300,180", "to": "900,1025"}""")]
+    public void APageWhoseImageWasNeverTakenIsPressedOnlyOnTheUsersOrder(string step)
+    {
+        // An unnamed layer of the app lies over the page: the page under it is still unread.
+        var (engine, phone, adb) = StartDrawn(() => "Payer 20 €", step.Contains("Vue Web", StringComparison.Ordinal) ? "" : $"<node class='android.view.View' package='{Chrome}' bounds='[0,110][1080,1836]' enabled='true' drawing-order='3'/>");
+        phone.Moving = () => true;
+        Look(engine);
+        Assert.Contains("could not be read on its image", Act(engine, "[" + step + "]"));
+        Assert.Empty(adb.Sent);
+        Act(engine, "[" + step.Replace("}", ", \"confirm\": true}", StringComparison.Ordinal) + "]");
+        Assert.NotEmpty(adb.Sent);
+    }
+
+    [Theory]
+    [InlineData("""{"do": "tap", "target": "300,180"}""")]  // the browser's own bar
+    [InlineData("""{"do": "tap", "target": "id:url_bar"}""")]
+    [InlineData("""{"do": "scroll", "direction": "down"}""")]
+    [InlineData("""{"do": "key", "keys": "back"}""")]
+    public void AroundAnUnreadPageEverythingStaysFree(string step)
+    {
+        var (engine, phone, _) = StartDrawn(() => "Payer 20 €");
+        phone.Moving = () => true;
+        Look(engine);
+        Assert.DoesNotContain("✗", Act(engine, "[" + step + "]"));
+    }
+
+    [Fact]
+    public void TheSecondTapIsNotSentOnAPageNoLongerRead()
+    {
+        var (engine, phone, adb) = StartDrawn(() => "Suite");
+        phone.Moving = () => true;
+        Look(engine);
+        phone.Moving = () => phone.Inputs > 0;
+        Assert.Contains("no second tap sent", Act(engine, """[{"do": "double_tap", "target": "550,1025"}]"""));
+        Assert.Single(adb.Sent);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]  // the page was already moving at the last look
+    public void WaitGoesOnWhileAPageReadOnItsImageMoves(bool looked)
+    {
+        var words = "Chargement";
+        var (engine, phone, _) = StartDrawn(() => words);
+        if (!looked)
+            phone.Moving = () => true;
+        Look(engine);
+        phone.Moving = () => true;
+        // The page is still there, unread: that proves nothing gone.
+        var report = Act(engine, """[{"do": "wait", "text": "Chargement", "gone": true, "timeout": 0.3}]""");
+        Assert.Contains("✗ wait", report);
+        Assert.Contains("the web page could not be read", report);
+        var until = phone.Images + 4;
+        phone.Moving = () => phone.Images < until;
+        words = "Prêt";
+        Assert.Contains("✓ wait", Act(engine, """[{"do": "wait", "text": "Prêt", "timeout": 4}]"""));
+    }
+
+    [Fact]
+    public void ATextOfTheAppItselfIsSeenGoneBesideAnUnreadPage()
+    {
+        var reads = 0;
+        var (engine, phone, _) = Start(_ => Shown(Browser("shop.example", over: ++reads < 8 ? $"<node class='android.widget.TextView' package='{Chrome}' text='Hors ligne' bounds='[0,1700][1080,1800]' enabled='true' drawing-order='3'/>" : "")), _ => null);
+        phone.Moving = () => true;
+        Assert.Contains("✓ wait", Act(engine, """[{"do": "wait", "text": "Hors ligne", "gone": true, "timeout": 4}]"""));
     }
 
     [Fact]

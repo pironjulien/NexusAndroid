@@ -48,6 +48,17 @@ public sealed partial class NativeEngine
         return (long)(right - left) * (bottom - top) * 5 >= (long)width * height;
     }).ToList();
 
+    /// <summary>The pages of a screen whose words are only on its image.</summary>
+    private static List<(string Package, (int Left, int Top, int Right, int Bottom) Bounds)> DrawnPages(NativeScreen screen) => !screen.Xml.Contains(Drawn + "=", StringComparison.Ordinal) ? []
+        : BrowserSites.Tree(screen.Xml)?.Descendants("node").Where(n => n.Attribute(Drawn) is not null).Select(n => (n.Attribute("package")?.Value ?? "", ScreenParser.ParseBounds(n.Attribute("bounds")?.Value ?? ""))).ToList() ?? [];
+    /// <summary>The app whose drawn page is what shows at a point; null when none does. The browser's own bar is drawn over
+    /// its page: the tree already names those.</summary>
+    private static string? DrawnAt(NativeScreen screen, List<(string Package, (int Left, int Top, int Right, int Bottom) Bounds)> drawn, List<UiElement> elements, int x, int y) =>
+        elements.Any(e => !e.IsOcr && (long)(e.Right - e.Left) * (e.Bottom - e.Top) * 8 < (long)screen.Width * screen.Height && x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom) ? null
+        : drawn.Where(d => x >= d.Bounds.Left && x < d.Bounds.Right && y >= d.Bounds.Top && y < d.Bounds.Bottom).Select(d => d.Package).FirstOrDefault();
+    /// <summary>The point falls on a page whose image could not be taken: a "Pay" button there would be pressed unjudged.</summary>
+    private static bool Unseen(NativeScreen screen, List<UiElement> elements, int x, int y) => screen.Image is null && DrawnAt(screen, DrawnPages(screen), elements, x, y) is not null;
+
     /// <param name="ocr">Take the image a page needs when it can only be read on it.</param>
     private NativeScreen WithPages(NativeScreen screen, bool ocr)
     {
@@ -90,7 +101,8 @@ public sealed partial class NativeEngine
             {
                 image = query.Screen(true).Image;
             }
-            // A page with a video never stands still: its words stay unread this time, and nothing on it can be pressed by name.
+            // A page with a video never stands still: its words stay unread this time, and nothing on it can be pressed by name,
+            // nor by a point without the user's order (Unseen).
             catch (ScreenMovingException) { }
         return screen with { Xml = tree.ToString(), Image = image };
     }

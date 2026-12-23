@@ -639,6 +639,161 @@ public sealed class ActReportTests
         }
     }
 
+    /// <summary>"Play" opens a game: a tree without a word, its text only on the image.</summary>
+    private static (NativeEngine Engine, ScriptedPhone Phone, ScriptedAdb Adb) StartGame(Func<long, string> shown)
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var words = "";
+        var (engine, phone, adb, _) = Start((inputs, ms) =>
+        {
+            words = shown(ms);
+            return inputs == 0 ? Screen(Node("Play", 100, 1500, 500, 1600)) : Screen(Page) with { Image = picture };
+        });
+        engine.OcrReader = _ => [new(words, 400, 900, 700, 1000)];
+        Look(engine);
+        return (engine, phone, adb);
+    }
+
+    [Fact]
+    public void WaitReadsTheWordsOfAScreenThatOnlyItsImageShows()
+    {
+        var (engine, _, adb) = StartGame(ms => ms < 900 ? "Loading" : "Level 1");
+        Assert.Contains("✓ wait", Act(engine, """[{"do": "tap", "target": "Play"}, {"do": "wait", "text": "Level 1", "timeout": 4}]"""));
+        Assert.Single(adb.Sent);
+        var (aimed, _, sent) = StartGame(_ => "Level 1");
+        Act(aimed, """[{"do": "tap", "target": "Play"}, {"do": "tap", "target": "Level 1"}]""");
+        Assert.Equal("input tap 550 950", sent.Sent.Last());
+    }
+
+    [Fact]
+    public void ATextStillOnTheImageIsNotGone()
+    {
+        var (engine, _, _) = StartGame(_ => "Loading");
+        var report = Act(engine, """[{"do": "tap", "target": "Play"}, {"do": "wait", "text": "Loading", "gone": true, "timeout": 0.5}]""");
+        Assert.Contains("✗ wait", report);
+        Assert.Contains("still there", report);
+        var (ends, _, _) = StartGame(ms => ms < 900 ? "Loading" : "Level 1");
+        Assert.Contains("✓ wait", Act(ends, """[{"do": "tap", "target": "Play"}, {"do": "wait", "text": "Loading", "gone": true, "timeout": 4}]"""));
+    }
+
+    [Fact]
+    public void WithoutWindowsOcrNothingIsSaidGoneAndTheReasonIsToldOnce()
+    {
+        var (engine, _, _) = StartGame(_ => "Loading");
+        engine.OcrReader = _ => throw new IOException("No Windows OCR language installed");
+        var report = Act(engine, """[{"do": "tap", "target": "Play"}, {"do": "wait", "text": "Loading", "gone": true, "timeout": 0.5}]""", "none");
+        Assert.Contains("no text could be read on the screen", report);
+        Assert.Single(Regex.Matches(report, "Windows OCR unavailable"));
+    }
+
+    [Fact]
+    public void AnImageWithoutAWordProvesATextGoneOnlyOnceItWasRead()
+    {
+        var (engine, _, _) = StartGame(_ => "Loading");
+        engine.OcrReader = _ => [];
+        var report = Act(engine, """[{"do": "tap", "target": "Play"}, {"do": "wait", "text": "Loading", "gone": true, "timeout": 0.5}]""");
+        Assert.Contains("✗ wait", report);
+        Assert.Contains("no text could be read on the screen", report);
+        var shown = "Loading";
+        var (ends, _, _) = StartGame(ms => shown = ms < 900 ? "Loading" : "");
+        ends.OcrReader = _ => shown.Length > 0 ? [new(shown, 400, 900, 700, 1000)] : [];
+        Assert.Contains("✓ wait", Act(ends, """[{"do": "tap", "target": "Play"}, {"do": "wait", "text": "Loading", "gone": true, "timeout": 4}]"""));
+    }
+
+    /// <summary>A game between two screens without a word: its tree changes during the capture, so no image comes.</summary>
+    [Fact]
+    public void WaitGoesOnWhileAGameChangesScreen()
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var moving = 0;
+        var phone = new ScriptedPhone((_, _) => Screen(Page) with { Image = moving > 0 ? null : picture });
+        var engine = new NativeEngine(new ScriptedAdb(phone), new Changing(phone, () => moving > 0 && moving-- > 0), Path.Join(TestPaths.Root, "changing-" + Guid.NewGuid().ToString("N")), () => new HeldControl(phone))
+        {
+            OcrReader = _ => [new("Level 1", 400, 900, 700, 1000)]
+        };
+        Look(engine);
+        moving = 6;
+        Assert.Contains("✓ wait", Act(engine, """[{"do": "wait", "text": "Level 1", "timeout": 4}]"""));
+        Assert.Equal(0, moving);
+    }
+    private sealed class Changing(ScriptedPhone phone, Func<bool> moves) : IAndroidQuery
+    {
+        public NativeScreen Screen(bool image) => image && moves() ? throw new ScreenMovingException() : phone.Screen(image);
+        public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "") => [];
+    }
+
+    /// <summary>A game, then back to an ordinary screen that slides in: its image cannot be taken meanwhile.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]  // the game was already on screen at the last look
+    public void AfterADrawnScreenAnOrdinaryOneIsReadInItsTreeAndStandsStill(bool lookedAtGame)
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var games = lookedAtGame ? 0 : 1;
+        var phone = new ScriptedPhone((inputs, ms) =>
+        {
+            var rise = (int)Math.Min(ms, 200) * 5;
+            return inputs < games ? Screen(Node("Play", 100, 1500, 500, 1600))
+                : inputs == games ? Screen(Page) with { Image = picture }
+                : inputs == games + 1 ? Screen(Node("Settings", 100, 1500 - rise, 500, 1600 - rise))
+                : Screen(Node("Sound", 100, 300, 500, 400));
+        });
+        var adb = new ScriptedAdb(phone);
+        var engine = new NativeEngine(adb, new StillGame(phone), Path.Join(TestPaths.Root, "back-" + Guid.NewGuid().ToString("N")), () => new HeldControl(phone))
+        {
+            OcrReader = _ => [new("Level 1", 400, 900, 700, 1000)]
+        };
+        Look(engine);
+        var report = Act(engine, (lookedAtGame ? "[" : """[{"do": "tap", "target": "Play"}, """) + """{"do": "wait", "text": "Level 1"}, {"do": "key", "keys": "back"}, {"do": "tap", "target": "Settings"}]""");
+        Assert.Contains("✓ key", report);
+        Assert.Contains("✓ tap", report);
+        Assert.Equal("input tap 300 550", adb.Sent.Last());
+    }
+    [Fact]
+    public void AnOrdinaryScreenStillMovingAfterALookAtAGameIsReadInItsTree()
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var left = false;
+        var phone = new ScriptedPhone((inputs, _) => !left ? Screen(Page) with { Image = picture } : Screen(inputs == 0 ? Open : Node("Done", 100, 300, 500, 400)));
+        var engine = new NativeEngine(new ScriptedAdb(phone), new StillGame(phone), Path.Join(TestPaths.Root, "left-" + Guid.NewGuid().ToString("N")), () => new HeldControl(phone))
+        {
+            OcrReader = _ => [new("Level 1", 400, 900, 700, 1000)]
+        };
+        Look(engine);
+        left = true;
+        Assert.Contains("✓ tap", Act(engine, """[{"do": "tap", "target": "Open"}]"""));
+    }
+
+    [Fact]
+    public void ADrawnButtonIsStillGuardedOnceTheBatchIsBackOnIt()
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var reads = 0;
+        // The ordinary screen stands still for the two reads that judge "back", then the game returns by itself.
+        var (engine, _, adb, _) = Start((inputs, _) => inputs == 1 && ++reads <= 2 ? Screen(Open) : Screen(Page) with { Image = picture });
+        engine.OcrReader = _ => [new("Payer 20 €", 400, 900, 700, 1000)];
+        engine.Execute("look", new JsonObject { ["show"] = "both" });
+        var report = Act(engine, """[{"do": "key", "keys": "back"}, {"do": "tap", "target": "550,950"}]""");
+        Assert.Contains("Outward or irreversible action on a drawn surface", report);
+        Assert.Single(adb.Sent);
+    }
+    /// <summary>Its image can be taken only where the tree has no word: every other screen is still moving.</summary>
+    private sealed class StillGame(ScriptedPhone phone) : IAndroidQuery
+    {
+        public NativeScreen Screen(bool image) => phone.Screen(image) is var screen && image && screen.Image is null ? throw new ScreenMovingException() : screen;
+        public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "") => [];
+    }
+
+    [Fact]
+    public void AWordlessScreenThatNeverStandsStillProvesNothingGone()
+    {
+        var phone = new ScriptedPhone((_, _) => Screen(Page));
+        var engine = new NativeEngine(new ScriptedAdb(phone), new MovingPhone(phone), Path.Join(TestPaths.Root, "moving-" + Guid.NewGuid().ToString("N")), () => new HeldControl(phone));
+        var report = Act(engine, """[{"do": "wait", "text": "Loading", "gone": true, "timeout": 0.3}]""");
+        Assert.Contains("✗ wait", report);
+        Assert.Contains("no text could be read on the screen", report);
+    }
+
     [Fact]
     public void ASliderMovedByASwipeIsReadBack()
     {
