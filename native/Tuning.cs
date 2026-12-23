@@ -29,6 +29,12 @@ internal static class Tuning
     /// every time; 2 moves (the choice of 2026-11-06, exact on the Fold) scrolled 0 to 3,090 px, sometimes backwards.</summary>
     internal static int SteadyMoves = 8;
     internal static int SteadyHoldMs = 60;
+    /// <summary>scroll until: a touch this long after our own last input is the user's. Ours is dated before the call that sent
+    /// it returned (6 to 92 ms before on the emulator), a finger between two notches after it (69 and 115 ms).</summary>
+    internal static int OwnInputMs = 50;
+    /// <summary>scroll until: how long words that changed in place are given to change again by themselves, which tells a
+    /// timer or a download at the end of a list (once a second at least) from a new page.</summary>
+    internal static int TickingMs = 1200;
     /// <summary>Largest image `look` sends: the shared rule of every Nexus product (NexusShared/images.md, 2026-10-27; 3 MB since 2026-11-06),
     /// lossless while it fits 3 MB, never more. Not a bench knob: the bench measures bytes and time, not how well the
     /// model reads small text, which is what the rule protects (98.8 % of characters read at full size, lossless).</summary>

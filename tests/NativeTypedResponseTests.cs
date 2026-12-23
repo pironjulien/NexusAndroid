@@ -27,13 +27,13 @@ public sealed class NativeTypedResponseTests
     private static readonly Dictionary<string, string> ReferenceDigests = new(StringComparer.Ordinal)
     {
         ["look"] = "c82507e9366c4d61cd6765e0eacab1c36b95cb7341614bb5524daf8f70b0f79e",
-        ["act"] = "face88b944b1fc2ff58785f06b0b19868982fac4d72b5778b910416ce4e7ac1f",
+        ["act"] = "a1d351cce0e6d1c36d2196ce180d37c62ffe20358ec48047753f8540e7257666",
         ["launch"] = "43aad38bd1df75399ce57514dd82a9b74834d365b2ffbdbde2f2462b5ad52ec4",
         ["messages"] = "8d260b2fb6ca108a94a0911dec555f556fd6c9585e4a0523689aad902a64c594",
         ["draft"] = "2bfc7f073482b847deae683eb3b51d053425e96a94379d8d5fdc04437f98e3b3",
         ["notifications"] = "635cd964556e7baefb39f92ebf9ad62bda6bb282c6024a2bc61ee2c33a6c92d3",
         ["files"] = "7ec9424e5b2feeaa3af78def2cb354e8dd965f967d6bb49ff87665cc2f3fef81",
-        ["capture"] = "53e6f8bf694c3123727bc7d2a778107eb6a2c77fb0c7a2a00234eaab9bca2a03",
+        ["capture"] = "44406e9ddfb69147060c7aed9cbe336c4c1f408390cab8b9b5e6bdef2cd4e796",
         // 1.0.2: kind "tool" (the server's own journal) and `failures` added on purpose.
         ["logs"] = "36a7af4af6fba76fec09e245196cc4977a88e9ceaf018876880c2aab19189b14",
         ["clipboard"] = "aa87300042c4d15147358de213125e58a9a01f8c0c1570effa42888861908fcf",

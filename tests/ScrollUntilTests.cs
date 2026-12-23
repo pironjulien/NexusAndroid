@@ -1,0 +1,265 @@
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace NexusAndroid.Tests.Gestures;
+
+/// <summary>scroll with "until", on the scripted phone of the act reports: a list of 60 rows that one notch moves by 900 px.</summary>
+public sealed partial class ActReportTests
+{
+    private const int ListTop = 200, RowHeight = 160;
+    /// <summary>The rows shown once scrolled so far; the first and last ones are cut by the edges of the list.</summary>
+    private static string Rows(int scrolled, int count = 60, Func<int, string>? name = null, string extra = "clickable='true'")
+    {
+        scrolled = Math.Min(scrolled, count * RowHeight - (1920 - ListTop));
+        return Node("", 0, ListTop, 1080, 1920, "android.widget.ScrollView", "list", "scrollable='true'", inside: string.Concat(Enumerable.Range(0, count)
+            .Select(i => (Name: name?.Invoke(i) ?? "Row " + i, Top: ListTop + i * RowHeight - scrolled, Bottom: ListTop + (i + 1) * RowHeight - scrolled))
+            .Where(r => r.Bottom > ListTop && r.Top < 1920)
+            .Select(r => Node(r.Name, 0, Math.Max(ListTop, r.Top), 1080, Math.Min(1920, r.Bottom), "android.widget.TextView", "row", extra))));
+    }
+
+    [Fact]
+    public void AScrollReachesAnElementInOneStepAndTheNextOnePressesIt()
+    {
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900)));
+        var report = Act(engine, """[{"do": "scroll", "until": "Row 41"}, {"do": "tap", "target": "Row 41"}]""");
+        Assert.Contains("✓ scroll: \"Row 41\" found, TextView \"Row 41\", after 6 notches down", report);
+        Assert.Equal(7, adb.Sent.Count());
+        Assert.Equal($"input tap 540 {ListTop + 41 * RowHeight - 6 * 900 + RowHeight / 2}", adb.Sent.Last());
+        // Already there: nothing is sent.
+        adb.Commands.Clear();
+        var (still, _, none, _) = Start((_, _) => Screen(Page, Rows(0)));
+        Assert.Contains("already on the screen", Act(still, """[{"do": "scroll", "until": "Row 3"}]"""));
+        Assert.Empty(none.Sent);
+    }
+
+    [Fact]
+    public void AScrollUntilStopsAtTheEndOfTheListWhateverMovesElsewhere()
+    {
+        // A clock outside the list changes at every read.
+        var reads = 0;
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, Node($"{reads++} s", 0, 0, 1080, 100, "android.widget.TextView", extra: ""), Rows(inputs * 900, 20)));
+        var report = Act(engine, """[{"do": "scroll", "until": "Nowhere"}, {"do": "tap", "target": "Row 19"}]""");
+        Assert.Contains("Scrolled 3 notches down, then:", report);
+        Assert.Contains("✗ scroll: \"Nowhere\" not found: end of the list (down)", report);
+        Assert.Contains("1 later step(s) not run", report);
+        Assert.Equal(3, adb.Sent.Count());
+        var (fixedPage, _, once, _) = Start((_, _) => Screen(Page, Open));
+        Assert.Contains("nothing moved", Act(fixedPage, """[{"do": "scroll", "until": "Nowhere"}]"""));
+        Assert.Single(once.Sent);
+    }
+
+    /// <summary>A phone whose list follows the finger, as a real one does: only a finger inside the list moves it.</summary>
+    private static (NativeEngine Engine, ScriptedAdb Adb) Follow(int top, int bottom, Func<int, string> screen, string keyboard = "")
+    {
+        ScriptedAdb? adb = null;
+        var (engine, _, commands, _) = Start((_, _) =>
+        {
+            var scrolled = 0;
+            foreach (var sent in adb?.Sent ?? [])
+            {
+                var path = Regex.Matches(sent, @"(DOWN|UP) \d+ (\d+)").Select(m => int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+                if (path.Count == 2 && path[0] >= top && path[0] < bottom)
+                    scrolled = Math.Max(0, scrolled + path[0] - path[1]);
+            }
+            var shown = Screen(Page, screen(scrolled));
+            return shown with { State = shown.State + keyboard };
+        });
+        adb = commands;
+        return (engine, commands);
+    }
+
+    [Theory]
+    [InlineData(350, 1150, true)]     // above the keyboard
+    [InlineData(350, 1150, false)]
+    [InlineData(1050, 1850, false)]   // a sheet at the bottom: the middle of the screen is above it
+    [InlineData(200, 1920, true)]     // a list that goes on behind the keyboard
+    public void EveryRowOfAShortListIsSeen(int top, int bottom, bool typing)
+    {
+        const int Count = 30, Height = 160;
+        var shown = Math.Min(bottom, typing ? 1160 : 1920);
+        string List(int scrolled)
+        {
+            // Lists behind the keyboard can be scrolled until their last row stands above it.
+            scrolled = Math.Min(scrolled, Count * Height - (shown - top));
+            return Node("", 0, top, 1080, bottom, "android.widget.ScrollView", "list", "scrollable='true'", inside: string.Concat(Enumerable.Range(0, Count)
+                .Select(i => (Name: "Row " + i, Top: top + i * Height + 55 - scrolled)).Where(r => r.Top + 50 > top && r.Top < bottom)
+                .Select(r => Node(r.Name, 0, Math.Max(top, r.Top), 1080, Math.Min(bottom, r.Top + 50), "android.widget.TextView", "row", ""))));
+        }
+        var keyboard = typing ? "\n  InsetsSource id=3 type=ime frame=[0,1160][1080,1920] visible=true" : "";
+        var missed = Enumerable.Range(0, Count).Where(i =>
+        {
+            var (engine, _) = Follow(top, bottom, List, keyboard);
+            return !Act(engine, $$"""[{"do": "scroll", "until": "/^Row {{i}}$/"}]""", "none").Contains("✓ scroll", StringComparison.Ordinal);
+        });
+        Assert.Empty(missed);
+    }
+
+    [Fact]
+    public void ACarouselUnderTheFingerDoesNotShortenTheNotches()
+    {
+        // Cards side by side across the middle of the page, and a row of chips below: neither is the list searched.
+        static string Shelf(string id, int top, int height) => Node("", 0, top, 1080, top + height, "androidx.recyclerview.widget.RecyclerView", id, "scrollable='true'",
+            inside: Node(id + " A", 0, top, 500, top + height) + Node(id + " B", 520, top, 1080, top + height));
+        string List(int scrolled) => Node("", 0, 200, 1080, 1920, "android.widget.ScrollView", "list", "scrollable='true'", inside: string.Concat(Enumerable.Range(0, 30)
+            .Select(i => (Name: i, Top: 200 + i * 400 - scrolled)).Where(r => r.Top >= 200 && r.Top + 380 < 1920)
+            .Select(r => r.Name % 2 == 0 ? Node("Row " + r.Name, 0, r.Top, 1080, r.Top + 300) : Shelf("shelf" + r.Name, r.Top, 380) + Shelf("chips" + r.Name, r.Top + 382, 16))));
+        var (engine, adb) = Follow(200, 1920, List);
+        Assert.Contains("✓ scroll: \"Row 20\" found", Act(engine, """[{"do": "scroll", "until": "Row 20"}]"""));
+        Assert.InRange(adb.Sent.Count(), 7, 8);  // 8,000 px away, 960 px a notch
+    }
+
+    [Fact]
+    public void WhatTicksInsideTheListDoesNotHideItsEnd()
+    {
+        // A download counts beside its name, and takes more room as it does.
+        var reads = 0;
+        string Tick(int i) => i == 18 ? $"Download {reads += 7} kB" : "Row " + i;
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900, 20, Tick)));
+        Assert.Contains("✗ scroll: \"Nowhere\" not found: end of the list (down)", Act(engine, """[{"do": "scroll", "until": "Nowhere"}]"""));
+        Assert.Equal(3, adb.Sent.Count());
+        // Pages that take each other's place, all but a word the same: that is no end.
+        var (pages, _, turned, _) = Start((inputs, _) => Screen(Page, Node("", 0, 200, 1080, 1920, "androidx.viewpager.widget.ViewPager", "pager", "scrollable='true'",
+            inside: Node("Photo " + Math.Min(inputs, 5), 0, 300, 1080, 400) + Node("Like", 0, 1000, 300, 1100) + Node("Comment", 300, 1000, 600, 1100) + Node("Share", 600, 1000, 900, 1100))));
+        Assert.Contains("✓ scroll: \"Photo 4\" found", Act(pages, """[{"do": "scroll", "until": "Photo 4"}]"""));
+        Assert.Contains("end of the list", Act(pages, """[{"do": "scroll", "until": "Photo 9"}]"""));
+        Assert.Equal(6, turned.Sent.Count());
+    }
+
+    [Fact]
+    public void TheNotchForACutRowNeverSendsItAway()
+    {
+        // A short list whose last row in sight is tall: a full notch would push its top out by the other edge.
+        static string List(int scrolled)
+        {
+            var rows = new[] { (Name: "Intro", Top: 350, Bottom: 750), (Name: "Card", Top: 760, Bottom: 1400), (Name: "End", Top: 1410, Bottom: 3000) };
+            return Node("", 0, 350, 1080, 1150, "android.widget.ScrollView", "list", "scrollable='true'", inside: string.Concat(rows.Select(r => (r.Name, Top: Math.Max(350, r.Top - scrolled), Bottom: Math.Min(1150, r.Bottom - scrolled)))
+                .Where(r => r.Bottom > r.Top).Select(r => Node(r.Name, 0, r.Top, 1080, r.Bottom))));
+        }
+        var (engine, adb) = Follow(350, 1150, List);
+        Assert.Contains("found, Button \"Card\", after 1 notch down", Act(engine, """[{"do": "scroll", "until": "Card"}]"""));
+        var path = Regex.Matches(Assert.Single(adb.Sent), @"(?:DOWN|UP) \d+ (\d+)").Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        Assert.InRange(path[0] - path[1], 40, 760 - 350);
+    }
+
+    [Fact]
+    public void ARowCutByTheBottomOfItsListIsBroughtInWhole()
+    {
+        // Row 16 stands at 1860-1920 after one notch: its middle is under Android's own bar.
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900)));
+        Assert.Contains("after 2 notches down", Act(engine, """[{"do": "scroll", "until": "Row 16"}]"""));
+        // The last row of a list that goes no further is taken as it stands.
+        var (last, _, ends, _) = Start((_, _) => Screen(Page, Rows(0, 60)));
+        Assert.Contains("✓ scroll: \"Row 10\" found", Act(last, """[{"do": "scroll", "until": "Row 10"}]"""));
+        Assert.Single(ends.Sent);
+    }
+
+    [Theory]
+    [InlineData("row 2", "Row 2\"")]          // its very name, before "Row 20" which comes first below
+    [InlineData("languages", "Languages and input")]
+    [InlineData("/^Lang.*input$/", "Languages and input")]
+    [InlineData("/^lang/i", "Languages and input")]
+    [InlineData("id:deep", "Deep")]
+    public void WhatIsLookedForIsNamedByWordsAPatternOrAnId(string until, string found)
+    {
+        var (engine, _, _, _) = Start((inputs, _) => inputs < 2 ? Screen(Page, Rows(inputs * 100, name: _ => "x"))
+            : Screen(Page, Node("Row 20", 0, 300, 1080, 400), Node("Row 2", 0, 400, 1080, 500), Node("Languages and input", 0, 500, 1080, 600), Node("Deep", 0, 600, 1080, 700, id: App + ":id/deep")));
+        var report = Act(engine, $$"""[{"do": "scroll", "until": "{{until}}"}]""");
+        Assert.Contains("found, Button \"" + found, report);
+        Assert.Contains("after 2 notches", report);
+    }
+
+    [Fact]
+    public void AScrollUntilKeepsToItsLimits()
+    {
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900)));
+        Assert.Contains("✗ scroll: \"Row 41\" not reached within 2 notches, end of the list not seen: same step again", Act(engine, """[{"do": "scroll", "until": "Row 41", "amount": 2}]"""));
+        Assert.Equal(2, adb.Sent.Count());
+        Assert.Contains("not reached within 0 s", Act(engine, """[{"do": "scroll", "until": "Row 59", "timeout": 0}]"""));
+        Assert.Contains("until needs what to look for", Act(engine, """[{"do": "scroll", "until": "[3]"}]"""));
+        Assert.Contains("until needs what to look for", Act(engine, """[{"do": "scroll", "until": "…"}]"""));
+        Assert.Contains("An accord authorizes one scroll only", Act(engine, """[{"do": "scroll", "until": "Row 59", "accord": "x"}]"""));
+        Assert.Equal(2, adb.Sent.Count());
+    }
+
+    [Fact]
+    public void EveryNotchIsGuardedOnTheScreenItFinds()
+    {
+        // The third notch would start on a slider that pays.
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, inputs < 2 ? Rows(inputs * 900) : Node("Glisser pour payer 20 €", 0, 1000, 1080, 1900, "android.widget.SeekBar")));
+        var report = Act(engine, """[{"do": "scroll", "until": "Row 41"}]""");
+        Assert.Contains("Scrolled 2 notches down, then:", report);
+        Assert.Contains("accord=", report);
+        Assert.Equal(2, adb.Sent.Count());
+        // An app that comes to the front is neither scrolled nor searched.
+        var (other, _, sent, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900)) is var page && inputs < 2 ? page : page with { State = page.State.Replace(App, "com.revolut.revolut", StringComparison.Ordinal), Xml = page.Xml.Replace(App, "com.revolut.revolut", StringComparison.Ordinal) });
+        Assert.Contains("✗ scroll: another app came to the front", Act(other, """[{"do": "scroll", "until": "Row 41"}]"""));
+        Assert.Equal(2, sent.Sent.Count());
+    }
+
+    [Fact]
+    public void TheUsersFingerOrTheStopEndsAScrollUntil()
+    {
+        // Nobody for a minute, then a touch right after our second notch.
+        var (engine, _, adb, _) = Start((inputs, ms) => Screen(Page, Rows(inputs * 900)) with { ReadAt = DateTimeOffset.UtcNow, Idle = inputs == 0 ? 60 : inputs == 1 ? ms / 1000.0 + 0.05 : -0.2 });
+        var report = Act(engine, """[{"do": "scroll", "until": "Row 41"}]""");
+        Assert.Contains("✗ scroll: The user touched the phone meanwhile", report);
+        Assert.Equal(2, adb.Sent.Count());
+
+        using var stop = new CancellationTokenSource();
+        var (halted, _, sent, _) = Start((inputs, _) =>
+        {
+            if (inputs == 2)
+                stop.Cancel();
+            return Screen(Page, Rows(inputs * 900));
+        });
+        var previous = NativeSafety.Cancellation.Value;
+        NativeSafety.Cancellation.Value = stop.Token;
+        try
+        {
+            Assert.Contains("✗ scroll", Act(halted, """[{"do": "scroll", "until": "Row 41"}]""", "none"));
+        }
+        finally { NativeSafety.Cancellation.Value = previous; }
+        Assert.Equal(2, sent.Sent.Count());
+    }
+
+    [Fact]
+    public void AScrollUntilReadsTheWordsThatOnlyTheImageShows()
+    {
+        // One word a page, the same one from the fifth on; two pictures, since the game's tree says nothing.
+        var page = 0;
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var (engine, _, adb, _) = Start((inputs, _) =>
+        {
+            page = Math.Min(inputs, 5);
+            return Screen(Page) with { Image = picture };
+        });
+        engine.OcrReader = _ => [new("Level " + page, 400, 900, 700, 1000)];
+        Assert.Contains("✓ scroll: \"level 3\" found, OCR \"Level 3\", after 3 notches down", Act(engine, """[{"do": "scroll", "until": "level 3"}]"""));
+        Assert.Contains("end of the list", Act(engine, """[{"do": "scroll", "until": "Level 9"}]"""));
+        Assert.Equal(6, adb.Sent.Count());
+    }
+
+    [Fact]
+    public void AFoundFieldThatHoldsASecretIsNamedWithoutIt()
+    {
+        var (engine, _, _, _) = Start((_, _) => Screen(Page, Node("hunter2", 0, 300, 1080, 400, "android.widget.EditText", "app:id/password", "password='true'")));
+        var report = Act(engine, """[{"do": "scroll", "until": "id:app:id/password"}]""");
+        Assert.Contains("✓ scroll", report);
+        Assert.DoesNotContain("hunter2", report);
+    }
+
+    [Fact]
+    public void ACarouselThatOnlySlidesSidewaysIsReadBack()
+    {
+        var (engine, _, _, _) = Start((inputs, _) => Screen(Page, Node("Card A", 600 - inputs * 300, 800, 800 - inputs * 300, 1000), Node("Card B", 850 - inputs * 300, 800, 1050 - inputs * 300, 1000)));
+        Assert.Contains("✓ scroll", Act(engine, """[{"do": "scroll", "direction": "right"}]"""));
+    }
+
+    [Fact]
+    public void ARoutineKeepsWhatAScrollLooksFor()
+    {
+        var (engine, _, _, state) = Start((inputs, _) => Screen(Page, Rows(inputs * 900)));
+        engine.Execute("act", new JsonObject { ["steps"] = JsonNode.Parse("""[{"do": "scroll", "until": "Row 14"}]"""), ["remember"] = "to-14" });
+        Assert.Equal("Row 14", JsonNode.Parse(File.ReadAllText(Path.Join(state, "routine-to-14.json")))!["steps"]![0]!["until"]!.ToString());
+    }
+}

@@ -26,7 +26,8 @@ Do not create a question card just to report progress.
      full image.
    - Steps: `tap`, `long_press`, `double_tap`, `type` (accents and emoji work; `target` = field to tap first),
      `clear`, `key` (`back`, `home`, `recent`, arrows; `enter` needs `confirm=true` and an accord), `scroll` (`direction` = reading
-     direction; about a third of the screen per notch, stopping where the finger stops, no fling), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`, or `gone=true`), `open_url`.
+     direction; about a third of the screen per notch, stopping where the finger stops, no fling; `until="Battery"` goes on until
+     that shows: one step instead of several calls, and the next step can press it by its full name), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`, or `gone=true`), `open_url`.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says
      so; nothing to do yourself. A point given as `x,y` on the keyboard is refused: use `type`, or `key`.
    - Web pages in Chrome: listed and pressed like an app; `OCR` rows are words read on the image (press by name), a
@@ -53,7 +54,8 @@ Do not create a question card just to report progress.
   only when the user explicitly says "send" for this draft: `draft` returns the exact `act` step (target, `confirm=true`, accord): send it as is, and check that it left (`look(show="both")`). If the draft
   changed, the token is refused: show the new summary and ask again.
 - `capture`: save a screenshot (codes blacked out) or a screen video (`record` with `seconds`, or `start`/`stop`;
-  180 s max, codes NOT masked) to `~\Downloads\Telephone`; the response gives the path. A protected app visibly
+  180 s max, `start` up to 1800 s on Android 14+, codes NOT masked) to `~\Downloads\Telephone`; the response gives the path. A copy that
+  fails keeps the video on the phone: `stop` again (`dest` for another folder), or `discard`. A protected app visibly
   sharing the screen requires explicit screenshot confirmation even if another app has focus. Video is refused
   with a protected app shown; if a protected app is observed during recording, even by another tool or session,
   the recording is discarded and its private temporary file is erased instead of being delivered.

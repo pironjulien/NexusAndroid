@@ -157,6 +157,8 @@ public sealed partial class NativeEngine
             var start = args.DeepClone().AsObject();
             start["action"] = "start";
             start["seconds"] = Num(args, "seconds", 30);
+            if (Num(start, "seconds", 0) > VideoPlainSeconds)
+                throw new ArgumentException($"record waits for the end of the video, {VideoPlainSeconds} s at most: nothing recorded. For a longer one, start (up to {VideoMaxSeconds} s), then stop");
             Run("capture", start);
             var recording = video!;
             try
@@ -180,7 +182,7 @@ public sealed partial class NativeEngine
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
-            var stopping = name == "capture" && Str(args, "action") == "stop" && video is not null;
+            var stopping = name == "capture" && Str(args, "action") is "stop" or "discard" && video is not null;
             // Stopping a video always goes to the phone it records, whatever device says, found again by its identity:
             // its USB or Wi-Fi address may have changed since the start.
             var target = stopping ? VideoPhoneNow() : adb.ResolveDevice(args["device"]?.GetValue<string>());
@@ -191,7 +193,7 @@ public sealed partial class NativeEngine
             if (video is not null && key != videoKey)
             {
                 if (VideoPhoneConnected())
-                    throw new InvalidOperationException("A video is recording on " + videoName + "; stop it first (capture action=stop). Nothing done");
+                    throw new InvalidOperationException(VideoInTheWay() + ". Nothing done");
                 AbandonVideo();
             }
             adb.RequestedSerial = target?.Serial;
@@ -367,7 +369,7 @@ public sealed partial class NativeEngine
     {
         string? owner;
         lock (gate)
-            owner = video is null ? null : videoOwner;
+            owner = video is null ? null : videoHold?.Owner;
         if (owner is not null)
             DiscardVideo(owner);
         lock (gate)
@@ -1268,6 +1270,13 @@ public sealed partial class NativeEngine
             Guard(screen, elements, step, aim.Element, guardGesture, authorize: action != "type", destination: aim.EndElement);
         if (action is "tap" or "long_press" or "double_tap" or "swipe" or "drag" && !Bool(step, "confirm") && (Unseen(screen, elements, aim.X, aim.Y) || action is "swipe" or "drag" && Unseen(screen, elements, aim.EndX, aim.EndY)))
             throw new NativeSafety.GuardRefusal("This web page could not be read on its image (it keeps moving): what stands at this point is unknown, nothing sent. Look again once it stands still; confirm=true only on the user's explicit order for this press", "unread_page");
+        if (action == "scroll" && step["until"] is not null)
+        {
+            run.Reports.Add(ScrollUntil(step, aim, screen, elements, run));
+            NativeJournal.Write(action, run.Package, "✓", began.Elapsed.TotalMilliseconds);
+            RecordStep(step, template, aim, run);
+            return true;
+        }
         run.Sending = true;
         (screen, elements) = SendStep(step, action, aim, screen, elements, keyCodes);
         run.Sent = true;
@@ -1292,8 +1301,13 @@ public sealed partial class NativeEngine
             run.ImageWanted = after.Xml == screen.Xml;
             return false;
         }
-        // The gesture already went through: only a requested routine needs stable targets, and an unstable one
-        // cancels the recording, never the reported success (a false ✗ invites a double tap).
+        RecordStep(step, template, aim, run);
+        return true;
+    }
+    /// <summary>Keeps a step that went through for the routine being recorded. Only a requested routine needs stable targets,
+    /// and an unstable one cancels the recording, never the reported success (a false ✗ invites a double tap).</summary>
+    private static void RecordStep(JsonObject step, JsonObject template, Aim aim, ActRun run)
+    {
         var record = template.DeepClone().AsObject();
         record.Remove("confirm");
         record.Remove("accord");
@@ -1304,7 +1318,6 @@ public sealed partial class NativeEngine
         if (record["target"]?.ToString() is { Length: 0 } || record["to"]?.ToString() is { Length: 0 })
             run.UnstableTarget = true;
         run.SavedSteps.Add((JsonNode?)record);
-        return true;
     }
     /// <summary>The screen a step is judged on: owner not holding the phone, trusted lock lifted, screen awake.</summary>
     private NativeScreen Observe(string action)
@@ -1567,37 +1580,81 @@ public sealed partial class NativeEngine
             Thread.Sleep(Tuning.SettlePollMs);
         }
     }
-    /// <summary>Where a scroll may move the finger: inside the list that was named (or that holds what was named), never
-    /// over the keyboard, whose keys would take it for typing.</summary>
-    private static (int Left, int Top, int Right, int Bottom) ScrollArea(JsonObject step, Aim aim, NativeScreen screen, List<UiElement> elements)
+    /// <summary>The list that was named, or that holds what was named; null when no target names one.</summary>
+    private static UiElement? NamedList(JsonObject step, Aim aim, List<UiElement> elements) => step["target"] is null || IsPoint(step["target"]) || aim.Element is not { } named ? null
+        : named.Scrollable ? named : ListOf(named, elements);
+    /// <summary>The list that "until" goes through, whose visible size bounds each notch: the one named, else the one in front
+    /// at the point aimed at, else the largest on the screen. Rows of chips and carousels that lie across the way are left
+    /// out: the finger moves the list around them.</summary>
+    private static UiElement? ListToSearch(JsonObject step, Aim aim, NativeScreen screen, List<UiElement> elements, bool vertical)
+    {
+        if (NamedList(step, aim, elements) is { } named)
+            return named;
+        bool Along(UiElement list)
+        {
+            if (vertical ? list.Bottom - list.Top < screen.Height / 8 || list.ClassName.Contains("Horizontal", StringComparison.Ordinal) : list.Right - list.Left < screen.Width / 8)
+                return false;
+            var start = list.ZPath.Length + 1;
+            var items = elements.Where(e => e.ZPath.StartsWith(list.ZPath + "/", StringComparison.Ordinal)).GroupBy(e => e.ZPath[start..].Split('/')[0], StringComparer.Ordinal)
+                .Select(g => vertical ? (From: g.Min(e => e.Top), To: g.Max(e => e.Bottom)) : (From: g.Min(e => e.Left), To: g.Max(e => e.Right))).ToList();
+            return items.Count < 2 || items.Max(i => i.From) >= items.Min(i => i.To);
+        }
+        var front = AtPoint(elements, aim.X, aim.Y);
+        for (var list = front is { Scrollable: true } ? front : front is null ? null : ListOf(front, elements); list is not null; list = ListOf(list, elements))
+            if (Along(list))
+                return list;
+        return step["target"] is not null ? null
+            : elements.Where(e => e.Scrollable && e.ZPath.Length > 0 && Along(e) && ClearPoint(e, elements, out _) is not null).MaxBy(e => (long)(e.Right - e.Left) * (e.Bottom - e.Top));
+    }
+    /// <summary>Where a scroll may move the finger: inside its list when it has one, never over the keyboard, whose keys
+    /// would take it for typing.</summary>
+    private static (int Left, int Top, int Right, int Bottom) ScrollArea(UiElement? list, NativeScreen screen)
     {
         var area = (Left: 0, Top: 0, Right: screen.Width, Bottom: screen.Height);
-        if (step["target"] is not null && !IsPoint(step["target"]) && aim.Element is { } named)
-        {
-            var list = named.Scrollable ? named : elements.Where(e => e.Scrollable && e.ZPath.Length > 0 && named.ZPath.StartsWith(e.ZPath + "/", StringComparison.Ordinal)).MaxBy(e => e.ZPath.Length);
-            if (list is not null)
-                area = (Math.Max(0, list.Left), Math.Max(0, list.Top), Math.Min(screen.Width, list.Right), Math.Min(screen.Height, list.Bottom));
-        }
+        if (list is not null)
+            area = (Math.Max(0, list.Left), Math.Max(0, list.Top), Math.Min(screen.Width, list.Right), Math.Min(screen.Height, list.Bottom));
         if (Keyboard(screen) is { } keys && keys.Top > area.Top)
             area.Bottom = Math.Min(area.Bottom, keys.Top);
         return area;
     }
+    /// <summary>The innermost list that holds an element.</summary>
+    private static UiElement? ListOf(UiElement element, List<UiElement> elements) => elements.Where(e => e.Scrollable && e.ZPath.Length > 0 && element.ZPath.StartsWith(e.ZPath + "/", StringComparison.Ordinal)).MaxBy(e => e.ZPath.Length);
+    private static string Direction(JsonObject step) => Str(step, "direction", "down") is "up" or "down" or "left" or "right" ? Str(step, "direction", "down")
+        : throw new ArgumentException("scroll requires up/down/left/right; use zoom for in/out");
+    private const int ShortestScroll = 40;
+    /// <summary>The finger's way for one notch of this length, inside the area.</summary>
+    /// <param name="stay">A point given as x,y stays where it was asked, unless the keyboard is in the way.</param>
+    private static ((int X, int Y) From, (int X, int Y) To) ScrollPath(string direction, Aim aim, (int Left, int Top, int Right, int Bottom) area, int length, bool stay)
+    {
+        if (length < ShortestScroll)
+            throw new ArgumentException("Target too small to scroll");
+        var dx = direction == "left" ? length : direction == "right" ? -length : 0;
+        var dy = direction == "down" ? -length : direction == "up" ? length : 0;
+        var centerX = stay ? aim.X : Math.Clamp(aim.X, area.Left + Math.Abs(dx) / 2, Math.Max(area.Left + Math.Abs(dx) / 2, area.Right - 1 - Math.Abs(dx) / 2));
+        var centerY = stay && aim.Y + Math.Abs(dy) / 2 < area.Bottom ? aim.Y : Math.Clamp(aim.Y, area.Top + Math.Abs(dy) / 2, Math.Max(area.Top + Math.Abs(dy) / 2, area.Bottom - 1 - Math.Abs(dy) / 2));
+        return ((centerX - dx / 2, centerY - dy / 2), (centerX + dx / 2, centerY + dy / 2));
+    }
+    /// <summary>One notch, judged on the screen just read, right before the finger moves.</summary>
+    private void ScrollOnce(JsonObject step, (int X, int Y) from, (int X, int Y) to, NativeScreen screen, List<UiElement> elements)
+    {
+        if (from.X < 0 || from.Y < 0 || to.X < 0 || to.Y < 0 || from.X >= screen.Width || to.X >= screen.Width || from.Y >= screen.Height || to.Y >= screen.Height)
+            throw new ArgumentException("Scroll path outside screen");
+        Guard(screen, elements, step, AtPoint(elements, from.X, from.Y), "scroll", destination: AtPoint(elements, to.X, to.Y));
+        if (Tuning.SteadyScroll)
+            SteadySwipe(from.X, from.Y, to.X, to.Y);
+        else
+        {
+            NativeJournal.Via("adb:input");
+            Shell("input", "swipe", from.X.ToString(CultureInfo.InvariantCulture), from.Y.ToString(CultureInfo.InvariantCulture), to.X.ToString(CultureInfo.InvariantCulture), to.Y.ToString(CultureInfo.InvariantCulture), "350");
+        }
+    }
     private (NativeScreen Screen, List<UiElement> Elements) Scroll(JsonObject step, Aim aim, NativeScreen screen, List<UiElement> elements)
     {
-        var direction = Str(step, "direction", "down");
-        if (direction is not ("up" or "down" or "left" or "right"))
-            throw new ArgumentException("scroll requires up/down/left/right; use zoom for in/out");
-        var area = ScrollArea(step, aim, screen, elements);
+        var direction = Direction(step);
+        var area = ScrollArea(NamedList(step, aim, elements), screen);
         // A third of the screen, less when the list itself is smaller.
-        var across = Math.Min(screen.Width / 3, (area.Right - area.Left) * 8 / 10);
-        var along = Math.Min(screen.Height / 3, (area.Bottom - area.Top) * 8 / 10);
-        var dx = direction == "left" ? across : direction == "right" ? -across : 0;
-        var dy = direction == "down" ? -along : direction == "up" ? along : 0;
-        if (Math.Abs(dx) + Math.Abs(dy) < 40)
-            throw new ArgumentException("Target too small to scroll");
-        // Kept inside the area; a point given as x,y stays where it was asked, unless the keyboard is in the way.
-        var centerX = IsPoint(step["target"]) ? aim.X : Math.Clamp(aim.X, area.Left + Math.Abs(dx) / 2, Math.Max(area.Left + Math.Abs(dx) / 2, area.Right - 1 - Math.Abs(dx) / 2));
-        var centerY = IsPoint(step["target"]) && aim.Y + Math.Abs(dy) / 2 < area.Bottom ? aim.Y : Math.Clamp(aim.Y, area.Top + Math.Abs(dy) / 2, Math.Max(area.Top + Math.Abs(dy) / 2, area.Bottom - 1 - Math.Abs(dy) / 2));
+        var length = direction is "up" or "down" ? Math.Min(screen.Height / 3, (area.Bottom - area.Top) * 8 / 10) : Math.Min(screen.Width / 3, (area.Right - area.Left) * 8 / 10);
+        var (from, to) = ScrollPath(direction, aim, area, length, IsPoint(step["target"]));
         var amount = Math.Clamp(Num(step, "amount", 1), 1, 10);
         if (step["accord"] is not null && amount > 1)
             throw new InvalidOperationException("An accord authorizes one scroll only; amount must be 1");
@@ -1609,21 +1666,150 @@ public sealed partial class NativeEngine
                 screen = Read();
                 elements = Elements(screen);
             }
-            var from = (X: centerX - dx / 2, Y: centerY - dy / 2);
-            var to = (X: centerX + dx / 2, Y: centerY + dy / 2);
-            if (from.X < 0 || from.Y < 0 || to.X < 0 || to.Y < 0 || from.X >= screen.Width || to.X >= screen.Width || from.Y >= screen.Height || to.Y >= screen.Height)
-                throw new ArgumentException("Scroll path outside screen");
-            Guard(screen, elements, step, AtPoint(elements, from.X, from.Y), "scroll", destination: AtPoint(elements, to.X, to.Y));
-            if (Tuning.SteadyScroll)
-                SteadySwipe(from.X, from.Y, to.X, to.Y);
-            else
-            {
-                NativeJournal.Via("adb:input");
-                Shell("input", "swipe", from.X.ToString(CultureInfo.InvariantCulture), from.Y.ToString(CultureInfo.InvariantCulture), to.X.ToString(CultureInfo.InvariantCulture), to.Y.ToString(CultureInfo.InvariantCulture), "350");
-            }
+            ScrollOnce(step, from, to, screen, elements);
         }
         // Verification compares with the screen before the first swipe, whatever the amount.
         return amount > 1 ? original : (screen, elements);
+    }
+    /// <summary>Scrolls until an element shows, and says which. Every notch is a gesture of its own: screen read again, user's
+    /// touch, emergency stop and guard checked. Fails (✗) at the end of the list, at the limits, or when another app comes.</summary>
+    private string ScrollUntil(JsonObject step, Aim aim, NativeScreen screen, List<UiElement> elements, ActRun run)
+    {
+        var wanted = Str(step, "until").Trim();
+        if (NativeSafety.Comparable(wanted).Length == 0 || Regex.IsMatch(wanted, @"^\[\d+\]$"))
+            throw new ArgumentException("until needs what to look for: words on it, id:, desc: or /regular expression/ ([N] names what is already on the screen)");
+        if (step["accord"] is not null)
+            throw new InvalidOperationException("An accord authorizes one scroll only: scroll without until");
+        var direction = Direction(step);
+        var vertical = direction is "up" or "down";
+        var most = Math.Clamp(Num(step, "amount", 30), 1, 50);
+        var seconds = Math.Clamp(step["timeout"]?.GetValue<double>() ?? 30, 0, 30);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var shown = "\"" + NativeSafety.Mask(wanted) + "\"";
+        var notches = 0;
+        // As look shows it: masked fields and codes stay masked.
+        static string Label(UiElement e) => e.ClassName.Split('.').Last() + (e.Text.Length > 0 ? e.Text : e.ContentDesc) switch { "" => "", { Length: > 80 } words => $" \"{words[..80]}…\"", var words => $" \"{words}\"" };
+        string Way() => $"{notches} notch{(notches == 1 ? "" : "es")} {direction}";
+        // The first screen of a batch has not been read on its image yet, if it needs it.
+        screen = WithWords(screen);
+        elements = Elements(screen);
+        try
+        {
+            for (var cut = false; ;)
+            {
+                var found = Sought(wanted, screen, elements);
+                var list = ListToSearch(step, aim, screen, elements, vertical);
+                var area = ScrollArea(list, screen);
+                // Half a screen at most, and never more than three quarters of what the list shows: each row stands on two
+                // screens, or is seen whole on one.
+                var length = vertical ? Math.Min(screen.Height / 2, (area.Bottom - area.Top) * 3 / 4) : Math.Min(screen.Width / 2, (area.Right - area.Left) * 3 / 4);
+                string Found() => $"✓ scroll: {shown} found, {Label(found!)}, " + (notches == 0 ? "already on the screen" : "after " + Way());
+                // A row cut by the bottom of its list has its middle on the edge, or under Android's own bar: one more notch,
+                // half the way to the other edge at most, so that the row never leaves by that one.
+                if (found is not null)
+                {
+                    length = Math.Min(length, (direction == "down" ? found.Top - area.Top : area.Bottom - found.Bottom) / 2);
+                    if (cut || !(cut = Cut(found, direction, screen, elements)) || length < ShortestScroll)
+                        return Found();
+                }
+                if (notches >= most || clock.Elapsed.TotalSeconds >= seconds)
+                    return found is not null ? Found() : throw new TimeoutException($"{shown} not reached within {(notches >= most ? most + " notches" : seconds.ToString("0.#", CultureInfo.InvariantCulture) + " s")}, end of the list not seen: same step again to continue");
+                var (from, to) = ScrollPath(direction, aim, area, length, stay: false);
+                run.Sending = true;
+                ScrollOnce(step, from, to, screen, elements);
+                run.Sent = true;
+                notches++;
+                lastInput = DateTimeOffset.UtcNow;
+                KeepScreenAwake(screen);
+                // What moves elsewhere (a clock, a player) is not the list moving.
+                var within = list?.ZPath + "/";
+                if (!elements.Any(e => e.IsOcr || e.ZPath.StartsWith(within, StringComparison.Ordinal)))
+                    within = "/";
+                var before = ScrolledContent(screen, elements, within);
+                var next = SettleWords(screen, now => ScrolledContent(now, Elements(now), within) != before);
+                var moved = Unread(screen, next) || ListMoved(ScrolledRows(screen, elements, within), ref next, within, vertical);
+                run.Sent = false;
+                // The user's finger since our last one, whatever the pace: a loop leaves no pause in which they would be seen.
+                if (next.Idle is { } idle && next.ReadAt.AddSeconds(-idle) > lastInput.AddMilliseconds(Tuning.OwnInputMs))
+                    throw new NativeSafety.UserActive("The user touched the phone meanwhile: scrolling stopped");
+                if (Foreground(next) != run.Package)
+                    throw new InvalidOperationException("another app came to the front: scrolling stopped");
+                if (!moved)
+                    return found is not null ? Found() : throw new InvalidOperationException($"{shown} not found: {(notches == 1 ? "nothing moved, already at the end or not a list" : "end of the list")} ({direction})");
+                (screen, elements) = (next, Elements(next));
+            }
+        }
+        catch (Exception e) when (NativeSafety.Recoverable(e))
+        {
+            if (notches > 0)
+                run.Reports.Add("Scrolled " + Way() + ", then:");
+            throw;
+        }
+    }
+    /// <summary>What a scroll looks for, once it can be pressed where it stands: "id:" and "desc:" as in a target,
+    /// "/pattern/" or "/pattern/i", else words it holds, as wait reads them. An element of that very name comes first.</summary>
+    private static UiElement? Sought(string wanted, NativeScreen screen, List<UiElement> elements)
+    {
+        var words = NativeSafety.Comparable(wanted);
+        var pattern = Regex.Match(wanted, "^/(.+)/(i?)$");
+        bool Named(UiElement e, Func<string, bool> judge) => judge(e.Text) || judge(e.ContentDesc);
+        bool Matches(UiElement e) => wanted.StartsWith("id:", StringComparison.Ordinal) ? SameId(e.ResourceId, wanted[3..])
+            : wanted.StartsWith("desc:", StringComparison.Ordinal) ? e.ContentDesc == wanted[5..]
+            // Neither the list itself nor what is being typed (the search field) is what the list holds.
+            : !e.Scrollable && !(e.Editable && e.Focused) && (pattern.Success ? Named(e, t => Regex.IsMatch(t, pattern.Groups[1].Value, pattern.Groups[2].Length > 0 ? RegexOptions.IgnoreCase : RegexOptions.None, TimeSpan.FromMilliseconds(200)))
+                : Named(e, t => NativeSafety.Comparable(t).Contains(words, StringComparison.Ordinal)));
+        var keys = Keyboard(screen);
+        bool Pressable(UiElement e) => e.Right > e.Left && e.Bottom > e.Top && ClearPoint(e, elements, out _) is { } at && !(keys is { } k && at.X >= k.Left && at.X < k.Right && at.Y >= k.Top && at.Y < k.Bottom);
+        var found = elements.Where(e => Matches(e) && Pressable(e)).ToList();
+        return found.FirstOrDefault(e => Named(e, t => NativeSafety.Comparable(t) == words)) ?? found.FirstOrDefault();
+    }
+    /// <summary>The end of a list still hides part of this element, on the side the scroll brings in.</summary>
+    private static bool Cut(UiElement element, string direction, NativeScreen screen, List<UiElement> elements) => ListOf(element, elements) is { } list
+        && (direction == "down" ? element.Bottom >= Math.Min(list.Bottom, screen.Height * 95 / 100) && element.Top > list.Top : direction == "up" && element.Top <= list.Top && element.Bottom < list.Bottom);
+    /// <summary>What a scroll moves: the rows of the app, or of one list of it, and where they stand.</summary>
+    private static List<UiElement> ScrolledRows(NativeScreen view, List<UiElement> elements, string list) => elements.Where(e => list == "/" ? e.PackageName == Foreground(view) : e.IsOcr || e.ZPath.StartsWith(list, StringComparison.Ordinal)).ToList();
+    private static string ScrolledContent(NativeScreen view, List<UiElement> elements, string list = "/") => Hash(string.Join('|', ScrolledRows(view, elements, list).Select(e => $"{e.ResourceId}|{e.RawText}|{e.Left}|{e.Top}|{e.Right}|{e.Bottom}")));
+    /// <summary>Whether a notch moved the list. Rows in the same places whose words alone changed: a page that took the place
+    /// of another, or a list at its end where something ticks (a download, a timer). What ticks changes again while nothing
+    /// is sent: "next" is then the last screen read.</summary>
+    private bool ListMoved(List<UiElement> before, ref NativeScreen next, string list, bool vertical)
+    {
+        // Along the way only: words that change take more or less room across it.
+        (string, int, int) Place(UiElement e) => vertical ? (e.ResourceId, e.Top, e.Bottom) : (e.ResourceId, e.Left, e.Right);
+        static string Words(UiElement e) => e.RawText + "\n" + e.RawDescription;
+        bool Slid(List<UiElement> rows) => !rows.Select(Place).SequenceEqual(before.Select(Place));
+        var now = ScrolledRows(next, Elements(next), list);
+        if (Slid(now))
+            return true;
+        var changed = Enumerable.Range(0, now.Count).Where(i => Words(now[i]) != Words(before[i])).ToHashSet();
+        for (var clock = System.Diagnostics.Stopwatch.StartNew(); changed.Count > 0 && clock.ElapsedMilliseconds < Tuning.TickingMs;)
+        {
+            NativeSafety.StopGuard();
+            Thread.Sleep(Tuning.SettlePollMs);
+            next = ReadWords();
+            var later = ScrolledRows(next, Elements(next), list);
+            if (Slid(later))
+                return true;
+            changed.RemoveWhere(i => Words(later[i]) != Words(now[i]));
+        }
+        return changed.Count > 0;
+    }
+    /// <summary>The screen after a notch, standing still, with its words even when only its image has some.</summary>
+    private NativeScreen SettleWords(NativeScreen before, Func<NativeScreen, bool> moved)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        NativeScreen next;
+        try
+        {
+            next = WithWords(SettleAfter(before, moved, more: true));
+        }
+        catch (ScreenMovingException) { next = ReadWords(); }
+        while (next.Image is null && !HasWords(next) && clock.ElapsedMilliseconds < Tuning.SettleMaxMs)
+        {
+            NativeSafety.StopGuard();
+            next = ReadWords();
+        }
+        return next;
     }
     /// <summary>A scroll that stops where the finger stops: down, even moves, a hold, a last move on the spot, then up, in one shell.
     /// `input swipe` lifts while still moving, so lists fling on (600 px moved a Settings list ~1,070 px on the Fold;
@@ -1691,10 +1877,7 @@ public sealed partial class NativeEngine
         if (action == "type")
             return same is { Focused: true, Editable: true } && same.RawText != aim.Element!.RawText && same.RawText.Contains(Str(step, "text"), StringComparison.Ordinal);
         if (action == "scroll")
-        {
-            string Content(NativeScreen view, List<UiElement> list) => Hash(string.Join('|', list.Where(e => e.PackageName == Foreground(view)).Select(e => $"{e.ResourceId}|{e.RawText}|{e.Top}|{e.Bottom}")));
-            return Content(after, afterElements) != Content(screen, elements);
-        }
+            return ScrolledContent(after, afterElements) != ScrolledContent(screen, elements);
         if (Foreground(after).Length > 0 && Foreground(after) != Foreground(screen))
             return true;
         // A swipe or a pinch over a player or a stopwatch: what only counts is not its effect, unless the finger moved the

@@ -246,16 +246,37 @@ public partial class AdbClient
     }
     private (string Stdout, string Stderr) RunProcess(string fullArgs, int timeoutMs)
         => RunProcess(new ProcessStartInfo(AdbPath, fullArgs), timeoutMs);
-    private static (string Stdout, string Stderr) RunProcess(ProcessStartInfo psi, int timeoutMs)
+    /// <summary>The one way adb.exe is started: no window, and an input that ends at once. Otherwise "adb shell" reads the
+    /// server's own input, where a stdio client's next requests arrive.</summary>
+    private static Process StartAdb(ProcessStartInfo psi)
     {
+        psi.RedirectStandardInput = true;
         psi.RedirectStandardOutput = true;
         psi.RedirectStandardError = true;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ADB process");
+        try
+        {
+            proc.StandardInput.Close();
+        }
+        catch (IOException) { /* adb has already ended */ }
+        return proc;
+    }
+    /// <summary>A command of the selected phone that goes on beside the calls (screenrecord, scrcpy).</summary>
+    internal Process StartShell(string command)
+    {
+        var psi = new ProcessStartInfo(AdbPath);
+        foreach (var argument in new[] { "-s", SelectedSerial ?? throw new IOException("No phone selected"), "shell", command })
+            psi.ArgumentList.Add(argument);
+        return StartAdb(psi);
+    }
+    private static (string Stdout, string Stderr) RunProcess(ProcessStartInfo psi, int timeoutMs)
+    {
         psi.StandardOutputEncoding = Encoding.UTF8;
         psi.StandardErrorEncoding = Encoding.UTF8;
 
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ADB process");
+        using var proc = StartAdb(psi);
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
 
@@ -348,15 +369,7 @@ public partial class AdbClient
             fullArgs = $"-s {SelectedSerial} {fullArgs}";
         }
 
-        var psi = new ProcessStartInfo(AdbPath, fullArgs)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ADB screencap");
+        using var proc = StartAdb(new ProcessStartInfo(AdbPath, fullArgs));
         using var ms = new MemoryStream();
         var output = proc.StandardOutput.BaseStream.CopyToAsync(ms);
         var errors = proc.StandardError.ReadToEndAsync();

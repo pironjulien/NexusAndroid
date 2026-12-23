@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-23
+
+### Added
+- `act`: `scroll` takes `until`, what to look for (words, `id:`, `desc:` or `/regular expression/`), and scrolls until it
+  shows and can be pressed, in one step instead of several calls; the next step can press it. Every notch is judged like a
+  gesture of its own: screen read again, safeguards, emergency stop, the user's touch, the app in front. A notch is shorter
+  than what the list shows, above the keyboard or in a sheet included. It stops at the end of the list (✗, even when a clock
+  or a download ticks on the screen or in the list) or at its limits (`amount`, 30 notches by default; `timeout`, 30 s), and
+  reads drawn screens on their image.
+- `capture`: a video started with `start` lasts up to 30 minutes (`seconds=1800`) on Android 14 or later, whose recorder has
+  no limit any more. The default stays 180 s, so that a forgotten recording ends by itself. The phone must have twice the room
+  the video needs. Android 13 and earlier still stop at 180 s: a longer video is refused there, and the answer says so.
+- `capture(action="discard")` ends a video and erases it from the phone without saving it.
+
+### Changed
+- `capture(action="record")` with more than 180 s is refused and points to `start` and `stop`; it recorded 180 s silently.
+- An HTTP session stays open while its video records, then for the usual 27 minutes of silence: closing it erases the video.
+
+### Fixed
+- A stdio server no longer loses its client's requests during a video or a zoom: `adb` was reading them in its place. Every
+  `adb` it starts now has an input of its own.
+- A video whose copy to the PC fails stays on the phone, and `capture(action="stop")` tries again, with another `dest` or
+  `name` if needed; it was erased. The copy gets the time its size needs, is given up when nothing arrives for 30 s, and ends
+  when the client cancels it or on the emergency stop.
+- One missed read of the foreground app no longer discards a video: as documented, only 5 seconds without any do. A
+  protected app still discards it at once.
+- A video is no longer saved when nobody watched it for more than 5 seconds because the PC slept until after its end, because
+  slow reads of the foreground left such a gap, or because the stop came during one or took that long to reach the phone: it
+  is discarded, as documented.
+- A discarded video whose phone does not answer at that moment is stopped and erased there as soon as it answers again; only
+  `stop` tried again.
+- A video no longer replaces a file of the same name created while it was recording: it takes the next free name.
+- A video that a cut-off recording left on the phone is erased by the first recording started more than 24 hours later; a
+  younger one may belong to another server and stays.
+- A horizontal scroll that only shifts the same elements sideways is read back (✓); it was reported as unverified.
+
 ## [1.1.3] - 2026-12-23
 
 ### Added
@@ -2171,7 +2207,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.3...v1.2.0
 [1.1.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.0...v1.1.1

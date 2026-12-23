@@ -252,8 +252,13 @@ public partial class AdbClient
         catch (Exception error) when (error is IOException or InvalidOperationException or TimeoutException) { /* best-effort: the device may already be disconnected */ }
     }
 
+    /// <summary>Set by a background watch that reads again after a failure: a failed read of its own leaves the link open.</summary>
+    internal static readonly AsyncLocal<bool> KeepLink = new();
+
     public void ConnectionLost(string? serial = null)
     {
+        if (KeepLink.Value)
+            return;
         lock (connectionGate)
         {
             var stale = serial ?? SelectedSerial;

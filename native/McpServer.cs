@@ -391,8 +391,7 @@ public sealed class McpServer
                     }
                     finally { Interlocked.Decrement(ref activeConnections); }
                 }, CancellationToken.None);
-                var stale = httpSessions.Where(p => DateTimeOffset.UtcNow - p.Value > TimeSpan.FromSeconds(1618) && !requests.Keys.Any(k => k.StartsWith(p.Key + ":", StringComparison.Ordinal))).Select(p => p.Key).ToList();
-                foreach (var key in stale)
+                foreach (var key in StaleSessions(DateTimeOffset.UtcNow))
                     _ = httpSessions.TryRemove(key, out _) ? Task.Run(() => CloseSession(key), cancellationToken) : Task.CompletedTask;
             }
         }
@@ -405,6 +404,18 @@ public sealed class McpServer
             catch (SocketException) { /* best-effort cleanup: listener may already be stopped */ }
         }
     }
+
+    internal string OpenSession()
+    {
+        var session = Guid.NewGuid().ToString("N");
+        httpSessions[session] = DateTimeOffset.UtcNow;
+        return session;
+    }
+    /// <summary>Sessions to close: silent for 1618 s with no call in progress. A video counts as activity until it ends by
+    /// itself, since closing its session erases it: its client is only waiting for it.</summary>
+    internal List<string> StaleSessions(DateTimeOffset now) => httpSessions
+        .Where(p => now - p.Value > SessionIdle && now - _engine.VideoEnds(p.Key) > SessionIdle && !requests.Keys.Any(k => k.StartsWith(p.Key + ":", StringComparison.Ordinal))).Select(p => p.Key).ToList();
+    private static readonly TimeSpan SessionIdle = TimeSpan.FromSeconds(1618);
 
     private int activeConnections;
 
@@ -609,8 +620,7 @@ public sealed class McpServer
                 {
                     if (reqObj["method"]?.ToString() == "initialize")
                     {
-                        NativeSafety.Session.Value = Guid.NewGuid().ToString("N");
-                        httpSessions[NativeSafety.Session.Value] = DateTimeOffset.UtcNow;
+                        NativeSafety.Session.Value = OpenSession();
                     }
                     else
                     {

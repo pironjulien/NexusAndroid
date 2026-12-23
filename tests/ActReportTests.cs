@@ -5,7 +5,7 @@ using NexusAndroid.Tests.Engine;
 namespace NexusAndroid.Tests.Gestures;
 
 /// <summary>What the agent receives from look and act, on a phone whose screen is scripted read by read.</summary>
-public sealed class ActReportTests
+public sealed partial class ActReportTests
 {
     private const string App = "com.example.app";
 

@@ -49,10 +49,7 @@ public sealed class ScrcpyChannel : IDisposable
         adb.RunAdb($"push \"{jar}\" /data/local/tmp/nexus-scrcpy.jar");
         var scid = RandomNumberGenerator.GetInt32(1, int.MaxValue).ToString("x8", CultureInfo.InvariantCulture);
         port = adb.RunAdb("forward tcp:0 localabstract:scrcpy_" + scid).Stdout.Trim();
-        var psi = new ProcessStartInfo(adb.AdbPath) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in new[] { "-s", adb.SelectedSerial!, "shell", $"CLASSPATH=/data/local/tmp/nexus-scrcpy.jar app_process / com.genymobile.scrcpy.Server 5.0.1 scid={scid} log_level=warn tunnel_forward=true video=false audio=false control=true send_device_meta=false send_dummy_byte=true clipboard_autosync=false cleanup=false" })
-            psi.ArgumentList.Add(arg);
-        server = Process.Start(psi)!;
+        server = adb.StartShell($"CLASSPATH=/data/local/tmp/nexus-scrcpy.jar app_process / com.genymobile.scrcpy.Server 5.0.1 scid={scid} log_level=warn tunnel_forward=true video=false audio=false control=true send_device_meta=false send_dummy_byte=true clipboard_autosync=false cleanup=false");
         client = new TcpClient();
         var deadline = DateTime.UtcNow.AddSeconds(8);
         while (true)
