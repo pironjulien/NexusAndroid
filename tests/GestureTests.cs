@@ -264,6 +264,18 @@ public sealed class GestureTests
         Assert.DoesNotContain(Inputs(result), i => i.StartsWith("input tap", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void APhoneInAPocketIsSaidCoveredNotLockedWithACode()
+    {
+        const string pocket = "<hierarchy><node text='Protection' resource-id='com.android.systemui:id/unintentional_title' package='com.android.systemui' class='android.widget.TextView' bounds='[0,200][1080,300]' enabled='true'/></hierarchy>";
+        var fixture = Fixture(pocket, pocket);
+        fixture["state"] = $"mCurrentFocus=Window{{fixture u0 {App}/.Main}}\nmWakefulness=Awake\nisKeyguardShowing=true";
+        fixture["shell"]!["dumpsys trust"] = "(current): deviceLocked=0";
+        var result = Act(fixture, """{"steps": [{"do": "tap", "target": "Protection"}]}""");
+        Assert.Contains("in a pocket, face down or covered", result.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(Inputs(result), i => i.StartsWith("input tap", StringComparison.Ordinal));
+    }
+
     // ------------------------------------------------------------------ a target under the keyboard
     // The keyboard is another window: never in the tree, only in the insets line of the screen state.
 

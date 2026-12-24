@@ -196,6 +196,10 @@ public sealed partial class NativeEngine
         } while (DateTime.UtcNow < until);
         return screen;
     }
+    /// <summary>Samsung's protection against accidental touches (phone in a pocket, face down or covered): it stays over the
+    /// lock screen, whatever is sent, until the phone is uncovered.</summary>
+    private static bool Covered(NativeScreen screen) => Locked(screen) && screen.Xml.Contains("com.android.systemui:id/unintentional_", StringComparison.Ordinal);
+    private const string CoveredReason = "The phone is in a pocket, face down or covered: its protection against accidental touches hides the screen. Ask the user to uncover it";
     private void KeepScreenAwake(NativeScreen screen)
     {
         if (Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE") == "0" || Locked(screen))

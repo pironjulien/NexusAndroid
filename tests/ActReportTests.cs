@@ -385,8 +385,60 @@ public sealed partial class ActReportTests
     public void AWaitNamesWhatItWaitedForAndNeedsAText()
     {
         var (engine, _, _, _) = Start((_, _) => Screen(Open));
-        Assert.Contains("after 0.1 s: \"Results\" not on the screen below", Act(engine, """[{"do": "wait", "text": "Results", "timeout": 0.1}]"""));
+        Assert.Contains("✗ wait: not on the screen below after 0.1 s: \"Results\"", Act(engine, """[{"do": "wait", "text": "Results", "timeout": 0.1}]"""));
+        Assert.Contains("✗ wait: still there after 0.1 s: \"Open\"", Act(engine, """[{"do": "wait", "text": "Open", "gone": true, "timeout": 0.1}]"""));
         Assert.Contains("wait needs the text", Act(engine, """[{"do": "wait"}]"""));
+    }
+
+    [Theory]
+    [InlineData("id:banner")]
+    [InlineData("desc:Order state")]
+    [InlineData("/^(Sent|Failed)$/")]
+    [InlineData("/^sent/i")]
+    [InlineData("sent order state")]   // words: text and description together, as before
+    [InlineData("id:spinner")]         // nothing to read nor to press: not in the list, still there
+    public void AWaitTakesWhatAScrollUntilTakes(string text)
+    {
+        var shown = Node("Sent", 0, 200, 1080, 300, "android.widget.TextView", App + ":id/banner", "", "Order state") + Node("", 0, 300, 100, 400, "android.widget.ProgressBar", App + ":id/spinner", "");
+        string Wait(bool before, bool after, bool gone, double timeout)
+        {
+            var reads = 0;
+            var (engine, _, _, _) = Start((_, _) => (++reads < 3 ? before : after) ? Screen(Open, shown) : Screen(Open));
+            return Act(engine, $$"""[{"do": "wait", "text": "{{text}}", "gone": {{(gone ? "true" : "false")}}, "timeout": {{(timeout > 1 ? "5" : "0.2")}}}]""");
+        }
+        Assert.Contains("✓ wait", Wait(false, true, false, 5));
+        Assert.Contains("✓ wait", Wait(true, false, true, 5));
+        Assert.Contains("✗ wait: not on the screen below", Wait(false, false, false, 0.2));
+        Assert.Contains("✗ wait: still there", Wait(true, true, true, 0.2));
+    }
+
+    [Fact]
+    public void AnIdIsSaidGoneByTheTreeOfAScreenWithoutAWord()
+    {
+        var reads = 0;
+        var (engine, _, _, _) = Start((_, _) => ++reads < 3 ? Screen(Page, Node("", 0, 300, 100, 400, "android.widget.ProgressBar", "spinner", "")) : Screen(Page));
+        Assert.Contains("✓ wait", Act(engine, """[{"do": "wait", "text": "id:spinner", "gone": true}]"""));
+    }
+
+    [Theory]
+    [InlineData("""{"do": "wait", "text": "/(Sent/"}""", "Invalid regular expression, no input sent")]
+    [InlineData("""{"do": "scroll", "until": "/(Sent/"}""", "Invalid regular expression, no input sent")]
+    [InlineData("""{"do": "wait", "text": "id:"}""", "Nothing after id: no input sent")]
+    public void APatternThatCannotBeReadIsRefusedBeforeTheFirstGesture(string step, string refusal)
+    {
+        var (engine, _, adb, _) = Start((inputs, _) => inputs == 0 ? Screen(Open) : Screen(Node("Welcome", 0, 200, 1080, 300)));
+        Assert.StartsWith(refusal, Assert.Throws<ArgumentException>(() => Act(engine, """[{"do": "tap", "target": "Open"}, """ + step + "]")).Message);
+        Assert.Empty(adb.Sent);
+    }
+
+    [Theory]
+    [InlineData("""{"do": "type", "text": "hello"}""")]
+    [InlineData("""{"do": "clear"}""")]
+    public void TypingWithoutAFieldInFocusSaysSoAndWhatToDo(string step)
+    {
+        var (engine, _, adb, _) = Start((_, _) => Screen(Open, Node("", 0, 200, 1080, 300, "android.widget.EditText", "field")));
+        Assert.Contains(": No editable field has the focus, no input sent: give target", Act(engine, "[" + step + "]"));
+        Assert.Empty(adb.Sent);
     }
 
     [Fact]

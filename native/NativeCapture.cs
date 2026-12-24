@@ -269,6 +269,8 @@ public sealed partial class NativeEngine
             screen = Read();
         }
         screen = LiftTrustedLock(screen);
+        if (Covered(screen))
+            throw new InvalidOperationException(CoveredReason + "; no capture saved");
         if (Locked(screen) || !LockKnown(screen))
             throw new InvalidOperationException("Phone locked with a code or lock state unreadable; no capture saved. The agent never enters a code.");
         if (action == "screenshot")

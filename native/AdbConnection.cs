@@ -15,6 +15,8 @@ public partial class AdbClient
 {
     private readonly object connectionGate = new();
     private double absentUntil;
+    // What the search that set absentUntil saw at the last known address, told first for as long; "" when it proves nothing.
+    private string absentCause = "";
     private const double AbsentSeconds = 120;
     private const int MaxWifiAttempts = 4;
     private const uint Cnxn = 0x4E584E43, Auth = 0x48545541, Stls = 0x534C5453;
@@ -427,12 +429,31 @@ public partial class AdbClient
         catch (SocketException) { return false; }
     }
 
-    protected virtual IReadOnlyList<int> FindAdbPorts(string host)
+    /// <summary>Whether a device is there, were it only to refuse the port. Windows tries a refused port again and tells it
+    /// after two seconds: the scan's own attempts are too short to see one.</summary>
+    internal static async Task<bool> AnswersAsync(string host, int port, CancellationToken until)
     {
+        using var socket = new TcpClient(AddressFamily.InterNetwork);
+        try
+        {
+            await socket.ConnectAsync(IPAddress.Parse(host), port, until);
+            return true;
+        }
+        catch (SocketException error) { return error.SocketErrorCode is SocketError.ConnectionRefused or SocketError.ConnectionReset; }
+        catch (OperationCanceledException) { return false; }
+    }
+
+    /// <summary>The ports that speak ADB there, and whether anything answers at all: asked on the last known port for as long
+    /// as the scan lasts, which it neither slows nor changes.</summary>
+    protected virtual IReadOnlyList<int> FindAdbPorts(string host, int lastPort, out bool answered)
+    {
+        answered = false;
         if (!ValidIpv4(host))
             return [];
         var found = new ConcurrentBag<int>();
         var cancellation = NativeSafety.Cancellation.Value;
+        using var scanned = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var answers = AnswersAsync(host, lastPort, scanned.Token);
         Parallel.ForEachAsync(Enumerable.Range(30000, 20000), new ParallelOptions { MaxDegreeOfParallelism = 800, CancellationToken = cancellation }, async (port, token) =>
         {
             using var socket = new TcpClient(AddressFamily.InterNetwork);
@@ -457,6 +478,8 @@ public partial class AdbClient
                 token.ThrowIfCancellationRequested();
             }
         }).GetAwaiter().GetResult();
+        scanned.Cancel();
+        answered = answers.GetAwaiter().GetResult();
         return found.Order().ToArray();
     }
 
@@ -494,10 +517,18 @@ public partial class AdbClient
         }
         if (!scan)
             return [];
+        absentCause = "";
         if (TryAddress(address, out var host) && SameWifiSubnet(host))
-            foreach (var port in FindAdbPorts(host).Where(p => p is >= 30000 and < 50000 && $"{host}:{p}" != address).Distinct().Order().Take(MaxWifiAttempts))
+        {
+            var ports = FindAdbPorts(host, int.Parse(address[(host.Length + 1)..], CultureInfo.InvariantCulture), out var answered);
+            foreach (var port in ports.Where(p => p is >= 30000 and < 50000 && $"{host}:{p}" != address).Distinct().Order().Take(MaxWifiAttempts))
                 if (TryWifi($"{host}:{port}", known))
                     return Mine(GetDevices(), known);
+            // ADB there, but not this phone's or not paired any more: neither cause holds.
+            if (ports.Count == 0)
+                absentCause = answered ? "The phone's last Wi-Fi address answers, but wireless debugging looks off (or another device now has that address). "
+                    : "Nothing answers at the phone's last Wi-Fi address (off, away from this Wi-Fi, or its address changed). ";
+        }
         absentUntil = ConnectionClock + AbsentSeconds;
         return [];
     }
@@ -550,7 +581,7 @@ public partial class AdbClient
                     throw new IOException("Phone not authorized: accept Allow USB debugging on its screen");
                 if (devicesNow.Any(d => d.State == "no permissions"))
                     throw new IOException("USB permissions block ADB; no phone selected");
-                throw new IOException(known.Length == 0 ? "No phone registered yet: one authorized USB phone is required; unknown Wi-Fi devices and emulators are ignored" : "Registered phone not found; unrelated devices ignored. Connect its USB cable or enable its paired wireless debugging" + (ConnectionClock < absentUntil ? $". Next Wi-Fi search in {Math.Ceiling(absentUntil - ConnectionClock)} s; USB is checked immediately" : ""));
+                throw new IOException(known.Length == 0 ? "No phone registered yet: one authorized USB phone is required; unknown Wi-Fi devices and emulators are ignored" : (ConnectionClock < absentUntil ? absentCause : "") + "Registered phone not found; unrelated devices ignored. Connect its USB cable or enable its paired wireless debugging" + (ConnectionClock < absentUntil ? $". Next Wi-Fi search in {Math.Ceiling(absentUntil - ConnectionClock)} s; USB is checked immediately" : ""));
             }
             var chosen = mine.OrderBy(m => IsWirelessSerial(m.Device.Serial)).ThenBy(m => m.Device.Serial, StringComparer.Ordinal).First();
             if (!IsWirelessSerial(chosen.Device.Serial))

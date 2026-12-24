@@ -253,6 +253,65 @@ internal static class ConnectionContracts
             adb.Ids["MY-USB"] = "MY-HARDWARE";
             Assert(adb.PickDevice()?.Serial == "MY-USB", "USB hidden by Wi-Fi absence cache");
         });
+        Test("Absence says first whether the last address answers, for as long as the pause lasts", () =>
+        {
+            foreach (var (answered, cause) in new[] { (false, "Nothing answers at the phone's last Wi-Fi address"), (true, "The phone's last Wi-Fi address answers, but wireless debugging looks off") })
+            {
+                var adb = New();
+                Registered(adb);
+                adb.Answered = answered;
+                for (var call = 0; call < 2; call++, adb.Now += 60)
+                {
+                    var message = "";
+                    try
+                    {
+                        adb.PickDevice();
+                    }
+                    catch (IOException error) { message = error.Message; }
+                    Assert(message.StartsWith(cause, StringComparison.Ordinal) && message.Contains("Registered phone not found") && message.Contains("Next Wi-Fi search in"), "cause missing: " + message);
+                    // What the journal keeps of it.
+                    Assert(NativeJournal.Detail(message) == cause, "cause cut in the journal: " + NativeJournal.Detail(message));
+                }
+                Assert(adb.Scans.Count == 1, "searched again during the pause");
+                // Pause over, no new search: what was seen then proves nothing now.
+                adb.Now += 60;
+                Denied(() => adb.ConnectRemembered(false), "Registered phone not found");
+                try
+                {
+                    adb.ConnectRemembered(false);
+                }
+                catch (IOException error) { Assert(!error.Message.Contains(cause), "old cause told: " + error.Message); }
+            }
+        });
+        Test("ADB found at the last address without the phone behind it claims neither cause", () =>
+        {
+            var adb = New();
+            Registered(adb);
+            adb.Ports = [40000];
+            adb.Answered = true;
+            try
+            {
+                adb.PickDevice();
+            }
+            catch (IOException error)
+            {
+                Assert(error.Message.StartsWith("Registered phone not found", StringComparison.Ordinal), "cause invented: " + error.Message);
+                return;
+            }
+            throw new Exception("phone found");
+        });
+        Test("A port refused or open is an answer, silence is not (this PC only)", () =>
+        {
+            using var open = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            open.Start();
+            var port = ((IPEndPoint)open.LocalEndpoint).Port;
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            Assert(AdbClient.AnswersAsync("127.0.0.1", port, limit.Token).GetAwaiter().GetResult(), "open port");
+            open.Stop();
+            Assert(AdbClient.AnswersAsync("127.0.0.1", port, limit.Token).GetAwaiter().GetResult(), "refused port");
+            using var over = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+            Assert(!AdbClient.AnswersAsync("127.0.0.1", port, over.Token).GetAwaiter().GetResult(), "no answer in time");
+        });
         Test("Absence cache expires and permits a new Wi-Fi search", () =>
         {
             var adb = New();
@@ -543,6 +602,7 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
     public double Now = 100;
     public int Saves;
     public IReadOnlyList<int> Ports = [];
+    public bool Answered;
     public List<string> Connects => Commands.Where(c => c.StartsWith("connect ", StringComparison.Ordinal)).Select(c => c[8..]).ToList();
     protected override string? ForcedDeviceSerial => Forced;
     protected override double ConnectionClock => Now;
@@ -560,8 +620,9 @@ sealed class FakeAdb(string? statePath = null) : AdbClient("never-run-real-adb.e
         Saves++;
     }
     protected override bool SameWifiSubnet(string host) => LocalSubnet;
-    protected override IReadOnlyList<int> FindAdbPorts(string host)
+    protected override IReadOnlyList<int> FindAdbPorts(string host, int lastPort, out bool answered)
     {
+        answered = Answered;
         Scans.Add(host);
         return Ports;
     }

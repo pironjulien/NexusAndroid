@@ -880,7 +880,7 @@ public sealed partial class NativeEngine
     {
         NativeSafety.StopGuard();
         if (Locked(screen) && gesture is not ("back" or "home" or "recent"))
-            throw new InvalidOperationException("Phone locked: no input sent. A required code is never entered by this tool.");
+            throw new InvalidOperationException(Covered(screen) ? CoveredReason + "; no input sent" : "Phone locked: no input sent. A required code is never entered by this tool.");
         var pkg = Foreground(screen);
         if (pkg.Length == 0)
             throw new InvalidOperationException("Foreground app unknown: no input sent");
@@ -1216,6 +1216,9 @@ public sealed partial class NativeEngine
         {
             if (node is not JsonObject s || !Gestures.Contains(Str(s, "do")))
                 throw new ArgumentException("Unknown gesture or missing do; no input sent");
+            // A pattern that cannot be read is refused before the first gesture, not once the screen it was for is there.
+            if (Str(s, "do") is "wait" or "scroll")
+                Named(Str(s, Str(s, "do") == "wait" ? "text" : "until").Trim());
         }
         return (steps, templates);
     }
@@ -1343,31 +1346,37 @@ public sealed partial class NativeEngine
     {
         var seconds = Math.Clamp(step["timeout"]?.GetValue<double>() ?? 5, 0, 30);
         var deadline = DateTime.UtcNow.AddSeconds(seconds);
-        var wanted = NativeSafety.Comparable(Str(step, "text"));
-        if (wanted.Length == 0)
-            throw new ArgumentException("wait needs the text to wait for");
+        var wanted = Str(step, "text").Trim();
+        var words = NativeSafety.Comparable(wanted);
+        var named = Named(wanted);
+        if (named is null && words.Length == 0)
+            throw new ArgumentException("wait needs the text to wait for: words, id:, desc: or /regular expression/");
+        var id = wanted.StartsWith("id:", StringComparison.Ordinal) ? wanted[3..] : null;
+        // Only the app's tree holds these: it says them gone by itself, without a word on the screen.
+        var inTree = id is not null || wanted.StartsWith("desc:", StringComparison.Ordinal);
         var gone = Bool(step, "gone");
         var readable = lastScreen is not null && HasTree(lastScreen) ? lastScreen : screen;
         // Read before: anywhere, and in the app's own tree (neither on an image nor in a web page).
         var (seen, native) = (false, false);
-        bool Shows(List<UiElement> elements)
+        bool Shows(List<UiElement> elements, string tree)
         {
-            var showing = elements.Where(e => NativeSafety.Comparable(e.Text + " " + e.ContentDesc).Contains(wanted, StringComparison.Ordinal)).ToList();
+            var showing = elements.Where(e => named?.Invoke(e) ?? NativeSafety.Comparable(e.Text + " " + e.ContentDesc).Contains(words, StringComparison.Ordinal)).ToList();
             seen |= showing.Count > 0;
             native |= showing.Any(e => !e.IsOcr && e.Web < 0);
-            return showing.Count > 0;
+            // An id may stand on what the list leaves out: a spinner has nothing to read nor to press.
+            return showing.Count > 0 || id is not null && Regex.Matches(tree, "resource-id=([\"'])(.*?)\\1").Any(m => SameId(m.Groups[2].Value, id));
         }
-        Shows(last);
+        Shows(last, "");
         // Why nothing can be said of the text: null when it can.
         string? blind = null;
         bool Met(NativeScreen now)
         {
             var elements = Elements(now);
-            var shown = Shows(elements);
+            var shown = Shows(elements, now.Xml);
             // Not a word read, in the tree or on the image: that proves a text gone only if it was read before, and only on
             // an image that Windows could read. A web page left unread proves nothing of a text that may be in it.
             blind = shown ? null
-                : !elements.Any(e => e.Text.Length > 0 || e.ContentDesc.Length > 0) && !(seen && now.Image is not null && !ocrFailed) ? "no text could be read on the screen"
+                : !(inTree && HasTree(now)) && !elements.Any(e => e.Text.Length > 0 || e.ContentDesc.Length > 0) && !(seen && now.Image is not null && !ocrFailed) ? "no text could be read on the screen"
                 : !native && now.Image is null && DrawnPages(now).Count > 0 ? "the web page could not be read on its image (it keeps moving)" : null;
             return !Unread(readable, now) && blind is null && shown != gone;
         }
@@ -1375,7 +1384,8 @@ public sealed partial class NativeEngine
         {
             NativeSafety.StopGuard();
             if (DateTime.UtcNow >= deadline)
-                throw new TimeoutException($"Expected screen condition not observed after {seconds.ToString("0.#", CultureInfo.InvariantCulture)} s: \"{NativeSafety.Mask(Str(step, "text"))}\" {blind ?? (gone ? "still there" : "not on the screen below")}");
+                // The reason first: the journal keeps the start of a message, up to the first quote or colon.
+                throw new TimeoutException($"{blind ?? (gone ? "still there" : "not on the screen below")} after {seconds.ToString("0.#", CultureInfo.InvariantCulture)} s: \"{NativeSafety.Mask(wanted)}\"");
             Thread.Sleep(80);
             screen = ReadWords();
             if (HasTree(screen))
@@ -1421,7 +1431,7 @@ public sealed partial class NativeEngine
         }
         else if (action is "type" or "clear" && step["target"] is null)
         {
-            aim.Element = elements.SingleOrDefault(e => e.Focused && e.Editable) ?? throw new InvalidOperationException("Input focus changed; no input sent");
+            aim.Element = elements.SingleOrDefault(e => e.Focused && e.Editable) ?? throw new InvalidOperationException("No editable field has the focus, no input sent: give target (the field), or tap the field first");
         }
         else if (action is "scroll" or "zoom" && step["target"] is null)
         {
@@ -1746,22 +1756,39 @@ public sealed partial class NativeEngine
             throw;
         }
     }
-    /// <summary>What a scroll looks for, once it can be pressed where it stands: "id:" and "desc:" as in a target,
-    /// "/pattern/" or "/pattern/i", else words it holds, as wait reads them. An element of that very name comes first.</summary>
+    /// <summary>Whether an element is the one that wait or scroll until names: "id:" and "desc:" as in a target, "/pattern/"
+    /// or "/pattern/i" in its text or its description. Null for plain words, which each of them compares its own way.</summary>
+    private static Func<UiElement, bool>? Named(string wanted)
+    {
+        if (wanted is "id:" or "desc:")
+            throw new ArgumentException($"Nothing after {wanted} no input sent");
+        if (wanted.StartsWith("id:", StringComparison.Ordinal))
+            return e => SameId(e.ResourceId, wanted[3..]);
+        if (wanted.StartsWith("desc:", StringComparison.Ordinal))
+            return e => e.ContentDesc == wanted[5..];
+        if (Regex.Match(wanted, "^/(.+)/(i?)$") is not { Success: true } pattern)
+            return null;
+        try
+        {
+            var judge = new Regex(pattern.Groups[1].Value, pattern.Groups[2].Length > 0 ? RegexOptions.IgnoreCase : RegexOptions.None, TimeSpan.FromMilliseconds(200));
+            return e => judge.IsMatch(e.Text) || judge.IsMatch(e.ContentDesc);
+        }
+        catch (ArgumentException e) { throw new ArgumentException("Invalid regular expression, no input sent: " + e.Message, e); }
+    }
+    /// <summary>What a scroll looks for, once it can be pressed where it stands: what Named reads, else words it holds. An
+    /// element of that very name comes first.</summary>
     private static UiElement? Sought(string wanted, NativeScreen screen, List<UiElement> elements)
     {
         var words = NativeSafety.Comparable(wanted);
-        var pattern = Regex.Match(wanted, "^/(.+)/(i?)$");
-        bool Named(UiElement e, Func<string, bool> judge) => judge(e.Text) || judge(e.ContentDesc);
-        bool Matches(UiElement e) => wanted.StartsWith("id:", StringComparison.Ordinal) ? SameId(e.ResourceId, wanted[3..])
-            : wanted.StartsWith("desc:", StringComparison.Ordinal) ? e.ContentDesc == wanted[5..]
+        var named = Named(wanted);
+        bool Says(UiElement e, Func<string, bool> judge) => judge(e.Text) || judge(e.ContentDesc);
+        bool Matches(UiElement e) => named is not null && !wanted.StartsWith('/') ? named(e)
             // Neither the list itself nor what is being typed (the search field) is what the list holds.
-            : !e.Scrollable && !(e.Editable && e.Focused) && (pattern.Success ? Named(e, t => Regex.IsMatch(t, pattern.Groups[1].Value, pattern.Groups[2].Length > 0 ? RegexOptions.IgnoreCase : RegexOptions.None, TimeSpan.FromMilliseconds(200)))
-                : Named(e, t => NativeSafety.Comparable(t).Contains(words, StringComparison.Ordinal)));
+            : !e.Scrollable && !(e.Editable && e.Focused) && (named?.Invoke(e) ?? Says(e, t => NativeSafety.Comparable(t).Contains(words, StringComparison.Ordinal)));
         var keys = Keyboard(screen);
         bool Pressable(UiElement e) => e.Right > e.Left && e.Bottom > e.Top && ClearPoint(e, elements, out _) is { } at && !(keys is { } k && at.X >= k.Left && at.X < k.Right && at.Y >= k.Top && at.Y < k.Bottom);
         var found = elements.Where(e => Matches(e) && Pressable(e)).ToList();
-        return found.FirstOrDefault(e => Named(e, t => NativeSafety.Comparable(t) == words)) ?? found.FirstOrDefault();
+        return found.FirstOrDefault(e => Says(e, t => NativeSafety.Comparable(t) == words)) ?? found.FirstOrDefault();
     }
     /// <summary>The end of a list still hides part of this element, on the side the scroll brings in.</summary>
     private static bool Cut(UiElement element, string direction, NativeScreen screen, List<UiElement> elements) => ListOf(element, elements) is { } list

@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-24
+
+### Added
+- `act`: `wait` takes what `scroll` takes in `until`: words, `id:`, `desc:` or `/regular expression/`, with or without
+  `gone`. `/Sent|Failed/` waits for either outcome. They were searched as plain words until the time ran out. An `id:` is also
+  found on an element that the list leaves out, such as a spinner.
+
+### Changed
+- A `wait` that runs out gives its reason first ("not on the screen below after 5 s: ..."), so the local journal keeps it.
+- A regular expression that cannot be read, or an `id:` or `desc:` with nothing after it, is refused before the first gesture
+  of the `act`, in `wait` as in `scroll` with `until`.
+
+### Fixed
+- `type` or `clear` without `target` said "Input focus changed" when no field had the focus, even if nothing had changed. It
+  now says so, and to give `target` or tap the field first.
+- Registered phone not found: the message starts with the cause, and keeps it during the 120 s pause between two Wi-Fi
+  searches: nothing answers at the phone's last address, or it answers but wireless debugging looks off. The search itself is
+  unchanged.
+- A Samsung phone in a pocket, face down or covered was said to be "locked with a code" by a capture. The answer now names the
+  protection against accidental touches and asks to uncover the phone.
+
 ## [1.2.1] - 2026-12-24
 
 ### Fixed
@@ -2223,7 +2244,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.3...v1.2.0
 [1.1.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.2...v1.1.3

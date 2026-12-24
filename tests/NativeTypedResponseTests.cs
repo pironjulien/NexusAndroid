@@ -27,7 +27,7 @@ public sealed class NativeTypedResponseTests
     private static readonly Dictionary<string, string> ReferenceDigests = new(StringComparer.Ordinal)
     {
         ["look"] = "c82507e9366c4d61cd6765e0eacab1c36b95cb7341614bb5524daf8f70b0f79e",
-        ["act"] = "a1d351cce0e6d1c36d2196ce180d37c62ffe20358ec48047753f8540e7257666",
+        ["act"] = "437e6c88b53b4b1fb46b9f9e739c17522b792f9aff46619540477b45bb2827c5",
         ["launch"] = "43aad38bd1df75399ce57514dd82a9b74834d365b2ffbdbde2f2462b5ad52ec4",
         ["messages"] = "8d260b2fb6ca108a94a0911dec555f556fd6c9585e4a0523689aad902a64c594",
         ["draft"] = "2bfc7f073482b847deae683eb3b51d053425e96a94379d8d5fdc04437f98e3b3",
