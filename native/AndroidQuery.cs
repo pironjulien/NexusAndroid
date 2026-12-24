@@ -52,6 +52,8 @@ public sealed record ClipContent(string Text, bool Sensitive, bool PlainText, bo
 public interface IAndroidQuery
 {
     NativeScreen Screen(bool image);
+    /// <summary>The trees of every window on the screen, not only of the one in focus: the other half of a split screen.</summary>
+    NativeScreen AllWindows() => Screen(false);
     List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "");
     /// <summary>Toasts seen by the phone helper after sequence number <paramref name="after"/> (seq, package, text, age_ms).</summary>
     List<Dictionary<string, string>> Toasts(long after) => [];
@@ -226,10 +228,12 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             throw new IOException("Phone helper refused release: " + r.Text());
     }
     private static readonly Regex UserActivity = new(@"(?m)^.*lastUserActivityTime=\d+ \((\d+) ms ago\).*\n?", RegexOptions.Compiled);
-    public NativeScreen Screen(bool image)
+    public NativeScreen Screen(bool image) => Read(image, ["screen", "--image", image ? "full" : "none"]);
+    public NativeScreen AllWindows() => Read(false, ["screen", "--windows"]);
+    private NativeScreen Read(bool image, string[] command)
     {
         var asked = DateTimeOffset.UtcNow;
-        var r = new NetworkReader(Send(["screen", "--image", image ? "full" : "none"]));
+        var r = new NetworkReader(Send(command));
         if (r.Number() != 2)
             throw new IOException("Phone screen helper refused: " + r.Text());
         var s = new NetworkReader(r.Bytes(r.Number()));

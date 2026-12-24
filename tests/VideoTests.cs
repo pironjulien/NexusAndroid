@@ -29,6 +29,8 @@ public sealed class VideoTests
         public string Shown = "com.example.app";
         /// <summary>What the foreground watch reads, or throws.</summary>
         public Func<string> Front = () => "mCurrentFocus=Window{1 u0 com.example.app/.Main}";
+        /// <summary>The same read, given as it is instead.</summary>
+        public volatile string? Raw;
         /// <summary>Stands for a pull that goes on: until its cancellation, writing or not.</summary>
         public Action<string>? Pulling;
         public string Help = LongHelp;
@@ -59,7 +61,7 @@ public sealed class VideoTests
             return command switch
             {
                 "ps -A -o PID,ARGS" => OnPhone ? "4242 screenrecord --time-limit 60 " + Files.Keys.Single() : "",
-                "dumpsys window" => Front(),
+                "dumpsys window" => Raw ?? Windows.Behind(Front()),
                 "pidof screenrecord || true" => Recording,
                 _ when command.StartsWith("find /data/local/tmp -maxdepth 1 -name", StringComparison.Ordinal) && Regex.Match(command, @"-mtime \+(\d+) -exec rm") is { Success: true } age => Erase(f => Files[f] > TimeSpan.FromDays(int.Parse(age.Groups[1].Value, CultureInfo.InvariantCulture))),
                 _ when command.StartsWith("rm -f ", StringComparison.Ordinal) => Erase(f => command.Replace("'", "") == "rm -f " + f || command.Contains('*')),
@@ -355,6 +357,99 @@ public sealed class VideoTests
         }
         var before = Reads();
         Assert.True(SpinWait.SpinUntil(() => Reads() >= before + times, 5000), "the foreground is no longer watched");
+    }
+
+    // The app of the lower half has no focus line of its own (Android 13 and 17, read on real screens).
+    private static string Split(params string[] windows) => App + "\n" + Windows.Display + Windows.StatusBar + Windows.Of("com.example.app") + string.Concat(windows) + Windows.End;
+
+    private static string Android80(string window) => Regex.Replace(window, @"[^\n]*(?:isOnScreen|isVisible)=\w+\n", "");
+
+    [Fact]
+    public void AScreenshotOfAProtectedAppShownWithoutTheFocusAsksConfirm()
+    {
+        var (engine, adb, _) = Start();
+        adb.Front = () => Split(Windows.Of("com.revolut.revolut"));
+        Assert.Contains("com.revolut.revolut", Assert.ThrowsAny<InvalidOperationException>(() => engine.Execute("capture", new() { ["action"] = "screenshot" })).Message);
+        foreach (var unread in new Func<string>[] { () => "mCurrentFocus=null", () => throw new TimeoutException("fixture") })
+        {
+            adb.Front = unread;
+            Assert.Contains("could not be read", Assert.ThrowsAny<InvalidOperationException>(() => engine.Execute("capture", new() { ["action"] = "screenshot" })).Message);
+        }
+        adb.Front = () => Split(Windows.Of("com.example.other"));
+        Assert.DoesNotContain("confirm", Record.Exception(() => engine.Execute("capture", new() { ["action"] = "screenshot" }))?.Message ?? "");
+    }
+
+    [Fact]
+    public void AProtectedAppShownWithoutTheFocusDiscardsTheVideo()
+    {
+        const string Revolut = "com.revolut.revolut", Wallet = "com.samsung.android.spay";
+        foreach (var (name, window, kept) in new[]
+        {
+            ("other half of a split screen", Windows.Of(Revolut), false),
+            ("its dialog", Windows.Of(Revolut, "APPLICATION", 300, 200), false),
+            ("its menu", Windows.Of(Revolut, "APPLICATION_PANEL", 300, 200), false),
+            ("its menu, numbered", Windows.Of(Revolut, "1000", 300, 200), false),
+            ("small floating window or picture-in-picture", Windows.Of(Revolut, w: 300, h: 200), false),
+            ("still drawn while it closes", Windows.Of(Revolut, visible: false), false),
+            ("types numbered by an older Android", Windows.Of(Revolut, "1", 300, 200), false),
+            ("large overlay", Windows.Of(Wallet, "2634", 1200, 900), false),
+            ("overlay of unknown size", Windows.Of(Wallet, "APPLICATION_OVERLAY", -1, -1), false),
+            ("handle of the Samsung Wallet", Windows.Of(Wallet, "2634", 559, 67), true),
+            ("small overlay", Windows.Of(Wallet, "APPLICATION_OVERLAY", 559, 67), true),
+            ("same handle, with a tiny second display", "  Display: mDisplayId=1\n    init=260x512 cur=260x512 app=260x512\n" + Windows.Of(Wallet, "2634", 559, 67), true),
+            ("large overlay of a tiny second display", "  Display: mDisplayId=1\n    init=260x512 cur=260x512 app=260x512\n" + Windows.Of(Wallet, "2634", 260, 400, display: 1), false),
+            ("overlay on a display of unknown size", Windows.Of(Wallet, "2634", 559, 67, display: 7), false),
+            ("open but hidden", Windows.Of(Revolut, visible: false, drawn: false), true),
+            ("open but hidden, before lines about other windows", Windows.Of(Revolut, visible: false, drawn: false) + "\n  Hiding System Alert Windows:\n  #0 Window{1a u0 X}\n    isVisible=true", true),
+            ("on Android 8.0", Android80(Windows.Of(Revolut)), false),
+            ("hidden on Android 8.0", Android80(Windows.Of(Revolut, visible: false, drawn: false)).Replace("isReadyForDisplay()=true", "isReadyForDisplay()=false", StringComparison.Ordinal), true),
+            ("an ordinary app", Windows.Of("com.example.other"), true),
+        })
+        {
+            // Refused at the start, before anything is recorded.
+            var (engine, adb, started) = Start();
+            adb.Front = () => Split(window);
+            var refusal = Record.Exception(() => Capture(engine, "start", 60));
+            Assert.True(refusal is null == kept, name + " at the start: " + refusal?.Message);
+            Assert.Equal(kept ? 1 : 0, started.Count);
+            Assert.True(kept || refusal!.Message.Contains("is on the screen", StringComparison.Ordinal), refusal?.Message);
+
+            // Shown later, while the video runs.
+            (engine, adb, _) = Start();
+            Capture(engine, "start", 60);
+            adb.Front = () => Split(window);
+            if (kept)
+            {
+                Watched(adb);
+                Assert.Contains("Video saved", Capture(engine, "stop"));
+            }
+            else
+            {
+                Assert.True(SpinWait.SpinUntil(() => adb.Files.Count == 0, 3000), name + " was recorded");
+                AssertDiscarded(engine, adb);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("mCurrentFocus=null\n  Window #0 Window{1 u0 com.example.app/.Main}:\n    package=com.example.app appop=NONE\n    isOnScreen=true\n    isVisible=true\n" + Windows.End)]
+    [InlineData(App + "\nno window list")]
+    // Cut before its end: the windows that follow are unknown.
+    [InlineData(App + "\n  Window #0 Window{1 u0 com.example.app/.Main}:\n    package=com.example.app appop=NONE\n    isOnScreen=true\n    isVisible=true\n")]
+    [InlineData(App + "\n  Window #0 Window{1 u0 com.example.app/.Main}:\n    package=com.example.app appop=NONE\n    renamed=true\n" + Windows.End)]
+    [InlineData(App + "\n  Window #0 Window{1 u0 com.example.app/.Main}:\n    isOnScreen=true\n    isVisible=true\n" + Windows.End)]
+    public void AVideoNeedsTheListOfWindows(string dump)
+    {
+        Assert.Null(NativeEngine.FilmedApps(dump));
+        var (engine, adb, started) = Start();
+        adb.Raw = dump;
+        Assert.Contains("cannot be read", Assert.Throws<InvalidOperationException>(() => Capture(engine, "start", 60)).Message);
+        Assert.Empty(started);
+        (engine, adb, _) = Start();
+        Capture(engine, "start", 60);
+        adb.Raw = dump;
+        Assert.True(SpinWait.SpinUntil(() => adb.Files.Count == 0, 3000), "recorded without knowing what shows");
+        AssertDiscarded(engine, adb);
     }
 
     [Theory]

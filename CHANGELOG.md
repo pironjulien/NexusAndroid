@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-24
+
+### Fixed
+- A video could show a protected app (bank, payment, identity, passwords) that was on the screen without having the focus:
+  the other half of a split screen, a floating window or picture-in-picture. Only the app in focus was read. Every app with
+  a window on the screen now counts, at the start of the video (refused, and the answer names the app) and until its end
+  (discarded). An overlay counts from a quarter of its screen, so the small handle of a wallet does not discard a video.
+- The same goes for a browser on a protected site beside the app in focus: the phone helper now reads its address there too.
+- A saved screenshot asks for `confirm=true` in these cases as well, as the guide said, and when the apps shown cannot be
+  read; it was saved without asking.
+- A video is refused at the start when the phone's list of windows cannot be read to its end, instead of going on unwatched.
+
+Checked on an Android 13 emulator, with a test bank app, then Chrome on a bank's address, in the half of the screen without
+the focus: 1.2.0 saved the video of the bank app, 1.2.1 refuses both; two ordinary apps side by side are still recorded.
+Floating windows and picture-in-picture are covered by tests on simulated phones only.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added
@@ -2207,7 +2223,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.3...v1.2.0
 [1.1.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.1...v1.1.2

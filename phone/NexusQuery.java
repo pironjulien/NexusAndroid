@@ -109,6 +109,7 @@ public final class NexusQuery {
     private static final long STATUS_WAIT_MS = 3_000;
     private static final int MAX_NODES = 20_000;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;  // UiAutomation
+    private static final int FLAG_RETRIEVE_INTERACTIVE_WINDOWS = 0x40;  // AccessibilityServiceInfo : getWindows()
     private static final int FLAG_INCLUDE_NOT_IMPORTANT_VIEWS = 2;  // AccessibilityServiceInfo, comme dump (non compressé)
     // État lu dans le même échange : la commande STATE_SH de screen.py (mot pour mot, vérifié par les tests), puis le
     // pliage. Texte fixe : la requête n'y met rien. La ligne InsetsSource du clavier (type=ime, ITYPE_IME avant
@@ -585,7 +586,7 @@ public final class NexusQuery {
         ua.setOnAccessibilityEventListener(NexusQuery::observe);
         AccessibilityServiceInfo info = ua.getServiceInfo();
         if (info != null) {
-            info.flags |= FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+            info.flags |= FLAG_INCLUDE_NOT_IMPORTANT_VIEWS | FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             ua.setServiceInfo(info);
         }
         return ua;
@@ -886,13 +887,14 @@ public final class NexusQuery {
 
     private static byte[] screen(String[] argv) {
         boolean image = argv.length == 3 && "full".equals(argv[2]);
-        if (argv.length != 1 && (argv.length != 3 || !"--image".equals(argv[1]) || !image && !"none".equals(argv[2]))) {
-            return failure("Error: screen [--image none|full]");
+        boolean all = argv.length == 2 && "--windows".equals(argv[1]);
+        if (argv.length != 1 && !all && (argv.length != 3 || !"--image".equals(argv[1]) || !image && !"none".equals(argv[2]))) {
+            return failure("Error: screen [--image none|full] [--windows]");
         }
         synchronized (SCREEN_LOCK) {
             lastScreen = System.currentTimeMillis();
             try {
-                return snapshot(image);
+                return snapshot(image, all);
             } catch (Throwable e) {
                 return failure("Error: screen read failed (" + e + ")");
             } finally {
@@ -920,7 +922,8 @@ public final class NexusQuery {
         }
     }
 
-    private static View view() {
+    /** all : l'arbre de toutes les fenêtres de l'affichage 0, pas seulement celle qui a le focus (écran partagé). */
+    private static View view(boolean all) {
         View view = new View();
         Future<String> status = DUMPS.submit(NexusQuery::status);
         try {
@@ -945,7 +948,19 @@ public final class NexusQuery {
             if (root == null) {
                 view.error = "ERROR: null root node returned by UiTestAutomationBridge.";
             } else {
-                walk(root, new DataOutputStream(tree), count, view.width, view.height, 0);
+                DataOutputStream out = new DataOutputStream(tree);
+                List<AccessibilityNodeInfo> roots = all ? windowRoots() : new ArrayList<>();
+                // La fenêtre active, déjà lue, même si Android ne l'a pas rendue avec les autres.
+                boolean listed = false;
+                for (AccessibilityNodeInfo window : roots) {
+                    listed |= window.getWindowId() == root.getWindowId();
+                }
+                if (!listed) {
+                    roots.add(root);
+                }
+                for (AccessibilityNodeInfo window : roots) {
+                    walk(window, out, count, view.width, view.height, 0);
+                }
             }
         } catch (Throwable e) {
             view.error = "UI tree unavailable (" + e + ")";
@@ -961,12 +976,25 @@ public final class NexusQuery {
         return view;
     }
 
+    /** Racines des fenêtres affichées ; vide si Android ne les donne pas. */
+    private static List<AccessibilityNodeInfo> windowRoots() throws Exception {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        List<?> windows = (List<?>) UiAutomation.class.getMethod("getWindows").invoke(connect());
+        for (Object window : windows) {
+            AccessibilityNodeInfo root = (AccessibilityNodeInfo) window.getClass().getMethod("getRoot").invoke(window);
+            if (root != null) {
+                roots.add(root);
+            }
+        }
+        return roots;
+    }
+
     /**
      * L'écran et, à la demande, sa capture : l'arbre et l'état sont relus juste après la capture, avant la compression
      * (la partie longue), et l'image n'est rendue que si rien n'a bougé entre les deux.
      */
-    private static byte[] snapshot(boolean image) throws Exception {
-        View view = view();
+    private static byte[] snapshot(boolean image, boolean all) throws Exception {
+        View view = view(all);
         Bitmap shot = null;
         String imageError = null;
         boolean moving = false;
@@ -981,7 +1009,7 @@ public final class NexusQuery {
                 imageError = "no screenshot";
                 break;
             }
-            View after = view();
+            View after = view(all);
             moving = view.error == null && !view.same(after);
             if (!moving) {
                 break;

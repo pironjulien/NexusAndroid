@@ -598,7 +598,7 @@ internal static class EngineContracts
                 var previousSession = NativeSafety.Session.Value;
                 NativeSafety.Session.Value = "record-menu";
                 var videoPhone = new FakePhone();
-                var videoAdb = new FakeAdb(videoPhone) { WindowDump = dump };
+                var videoAdb = new FakeAdb(videoPhone);
                 var videoRoot = Path.Join(dir, "menu-video-" + Guid.NewGuid().ToString("N"));
                 var videoEngine = new NativeEngine(videoAdb, videoPhone, videoRoot, () => new FakeControl(videoPhone), (remote, seconds, screen) =>
                 {
@@ -608,7 +608,8 @@ internal static class EngineContracts
                 try
                 {
                     videoEngine.Execute("capture", new JsonObject { ["action"] = "start", ["seconds"] = 30, ["dest"] = videoRoot, ["confirm"] = true });
-                    Thread.Sleep(300);  // the watch reads the focus at once, then every 400 ms
+                    videoAdb.WindowDump = dump;  // shown once the video runs: its start would refuse the last two
+                    Thread.Sleep(1200);  // the watch reads the focus at once, then every 400 ms
                     var discarded = Throws(() => videoEngine.Execute("capture", new JsonObject { ["action"] = "stop" }), "discarded");
                     Assert(discarded != kept, "recording " + (kept ? "discarded behind a menu" : "kept in front of a protected or unreadable app") + ": " + dump);
                     Assert(videoAdb.Commands.Any(command => command.StartsWith("pull ", StringComparison.Ordinal)) == kept, "video delivery does not match: " + dump);
@@ -792,7 +793,7 @@ sealed class FakeAdb(FakePhone phone) : AdbClient("fake-adb.exe", ConnectionFixt
         if (command.Contains("@@NEXUS-STATUS@@"))
             return string.Join("@@NEXUS-STATUS@@", new[] { Hardware, "Fake", "17", "00000000-0000-0000-0000-000000000001", phone.Screen(false).State, "(current): deviceLocked=0", phone.Screen(false).State });
         if (command == "dumpsys window")
-            return WindowDump;
+            return Windows.Behind(WindowDump);
         if (command == "ps -A -o PID,ARGS" && VideoRemote.Length > 0)
             return (VideoStopped ? "" : "31415 screenrecord --time-limit 1 " + VideoRemote + "\n") + "31416 sh -c screenrecord --time-limit 1 " + VideoRemote + "\n31417 screenrecord --time-limit 180 /some-other-file.mp4";
         if (command == "kill -2 31415")

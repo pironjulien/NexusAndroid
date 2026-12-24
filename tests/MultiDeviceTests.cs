@@ -220,7 +220,7 @@ public sealed class MultiDeviceTests
         var phone = new Engine.ConfiguredPhone(new JsonObject
         {
             ["xml"] = "<hierarchy><node text='Open' content-desc='' resource-id='open' package='com.example.app' class='android.widget.Button' bounds='[100,1500][500,1600]' enabled='true' clickable='true'/></hierarchy>",
-            ["shell"] = new JsonObject { ["dumpsys window"] = "mCurrentFocus=Window{1 u0 com.example.app/.Main}\n  mFocusedApp=ActivityRecord{2 u0 com.example.app/.Main t1}", ["getprop ro.serialno"] = "fixture-hardware", ["get system screen_off_timeout"] = "1800000" },
+            ["shell"] = new JsonObject { ["dumpsys window"] = Windows.Behind("mCurrentFocus=Window{1 u0 com.example.app/.Main}\n  mFocusedApp=ActivityRecord{2 u0 com.example.app/.Main t1}"), ["getprop ro.serialno"] = "fixture-hardware", ["get system screen_off_timeout"] = "1800000" },
         });
         var adb = new TwoPhoneAdb(phone);
         var state = Path.Join(TestPaths.Root, "multi-device-" + Guid.NewGuid().ToString("N"));

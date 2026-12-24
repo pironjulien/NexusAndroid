@@ -14,9 +14,10 @@ public sealed class BrowserSiteTests
 
     private sealed class Phone : IAndroidQuery
     {
-        public volatile string Xml = "", Front = Chrome;
+        public volatile string Xml = "", Front = Chrome, Beside = "", BesideXml = "";
         public int Inputs;
         public NativeScreen Screen(bool image) => new($"mCurrentFocus=Window{{fixture u0 {Front}/.Main}}\nmWakefulness=Awake\nisKeyguardShowing=false", Xml, 1080, 1920, null);
+        public NativeScreen AllWindows() => Screen(false) with { Xml = "<hierarchy>" + Regex.Replace(Xml + BesideXml, "</?hierarchy>", "") + "</hierarchy>" };
         public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "") => [];
     }
     private sealed class Adb(Phone phone) : AdbClient("fixture-adb.exe", ConnectionFixtureState.New())
@@ -39,7 +40,7 @@ public sealed class BrowserSiteTests
             if (plain.StartsWith("input ", StringComparison.Ordinal) || plain.Contains("input motionevent", StringComparison.Ordinal))
                 phone.Inputs++;
             if (plain == "dumpsys window")
-                return $"mCurrentFocus=Window{{1 u0 {phone.Front}/.Main}}\n  mFocusedApp=ActivityRecord{{2 u0 {phone.Front}/.Main t1}}";
+                return Windows.Behind($"mCurrentFocus=Window{{1 u0 {phone.Front}/.Main}}\n  mFocusedApp=ActivityRecord{{2 u0 {phone.Front}/.Main t1}}").Replace(Windows.Display, Windows.Display + (phone.Beside.Length > 0 ? Windows.Of(phone.Beside) : ""), StringComparison.Ordinal);
             if (plain == "ps -A -o PID,ARGS" && Remote.Length > 0 && !Stopped)
                 return "31415 screenrecord --time-limit 1 " + Remote;
             if (plain == "kill -2 31415")
@@ -284,6 +285,32 @@ public sealed class BrowserSiteTests
             phone.Xml = bank;
             Assert.True(SpinWait.SpinUntil(() => adb.Stopped, 5000), "recording kept in front of a bank's site");
             phone.Xml = ordinary;
+            Assert.Contains("discarded", Assert.Throws<InvalidOperationException>(() => engine.Execute("capture", new() { ["action"] = "stop" })).Message);
+        }
+        finally { NativeSafety.Session.Value = previous; }
+    }
+
+    [Fact]
+    public void AProtectedSiteInABrowserWithoutTheFocusIsNotFilmed()
+    {
+        const string app = "com.example.app";
+        var previous = NativeSafety.Session.Value;
+        NativeSafety.Session.Value = "browser-beside-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var bank = Window(Chrome, Bar("mabanque.bnpparibas"), Content);
+            JsonObject Start30() => new() { ["action"] = "start", ["seconds"] = 30, ["dest"] = Path.Join(TestPaths.Transfers, "site-video"), ["confirm"] = true };
+            var (engine, phone, adb) = Start(Window(app, Node(app, "Ouvrir", 1500, "open")));
+            (phone.Front, phone.Beside, phone.BesideXml) = (app, Chrome, bank);
+            Assert.Contains(Chrome + " on a protected site is on the screen", Assert.Throws<InvalidOperationException>(() => engine.Execute("capture", Start30())).Message);
+            Assert.Contains(Chrome + " on a protected site", Assert.ThrowsAny<InvalidOperationException>(() => engine.Execute("capture", new() { ["action"] = "screenshot" })).Message);
+            // Left since: what was noted then no longer counts.
+            phone.BesideXml = Window(Chrome, Bar("lemonde.fr"), Content);
+            engine.Execute("capture", Start30());
+            Thread.Sleep(600);
+            Assert.False(adb.Stopped);
+            phone.BesideXml = bank;
+            Assert.True(SpinWait.SpinUntil(() => adb.Stopped, 5000), "a bank's site beside the app in focus was recorded");
             Assert.Contains("discarded", Assert.Throws<InvalidOperationException>(() => engine.Execute("capture", new() { ["action"] = "stop" })).Message);
         }
         finally { NativeSafety.Session.Value = previous; }

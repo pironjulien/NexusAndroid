@@ -161,6 +161,62 @@ public sealed partial class NativeEngine
     /// <summary>What a recording must not show, and a saved screenshot only with confirm: protected apps, and browsers on a
     /// protected site.</summary>
     private List<string> ProtectedShown(NativeScreen screen, string phone) => ShownMediaPackages(screen).Order(StringComparer.Ordinal).Select(p => AndroidPolicy.IsProtectedPackage(p) ? p : OnProtectedSite(p, phone) ? p + " on a protected site" : "").Where(p => p.Length > 0).ToList();
+    /// <summary>The first of these apps that must not be filmed: a protected one, or a browser on a protected site. Only the
+    /// screen says which site a browser is on, and the user may open their bank by hand meanwhile.</summary>
+    private string? ProtectedAmong(HashSet<string> apps, string phone)
+    {
+        if (apps.FirstOrDefault(AndroidPolicy.IsProtectedPackage) is { } app)
+            return app;
+        if (!apps.Any(BrowserSites.Known))
+            return null;
+        var view = query.AllWindows();
+        NoteSites(view, phone, Packages(view));
+        return ProtectedShown(view, phone).FirstOrDefault() ?? (apps.FirstOrDefault(p => OnProtectedSite(p, phone)) is { } browser ? browser + " on a protected site" : null);
+    }
+    /// <summary>The apps a video shows, in "dumpsys window": those that the focus lines name (a menu, the notification shade
+    /// or a transition has no "package/" in mCurrentFocus, and mFocusedApp still names the app behind it), and every app with a
+    /// window on the screen, since the other half of a split screen, a floating window or picture-in-picture has no focus.
+    /// Null when either cannot be read.</summary>
+    internal static HashSet<string>? FilmedApps(string dump)
+    {
+        var apps = Regex.Matches(dump, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+        if (apps.Count == 0)
+            return null;
+        // A Fold has two displays, of two sizes.
+        var displays = Regex.Matches(dump, @"^  Display: mDisplayId=(\d+)[^\n]*\n[^\n]*?\scur=(\d+)x(\d+)", RegexOptions.Multiline).GroupBy(m => m.Groups[1].Value, m => Side(m.Groups[2]) * Side(m.Groups[3])).ToDictionary(g => g.Key, g => g.Max());
+        var windows = Regex.Split(dump, @"^  Window #\d+ (?=Window\{)", RegexOptions.Multiline);
+        // What follows the list says that it was read to its end.
+        if (windows.Length < 2 || !windows[^1].Contains("mGlobalConfiguration=", StringComparison.Ordinal))
+            return null;
+        foreach (var block in windows.Skip(1))
+        {
+            // An empty line ends the list: what follows the last window is about others.
+            var window = Regex.Split(block, @"\n\r?\n")[0];
+            var package = Regex.Match(window, @"\spackage=([\w.]+)");
+            var shown = Regex.Matches(window, @"\b(?:isOnScreen|isVisible)=(true|false)");
+            // Android 8.0 writes neither.
+            if (shown.Count == 0)
+                shown = Regex.Matches(window, @"\bisReadyForDisplay\(\)=(true|false)");
+            if (!package.Success || shown.Count == 0)
+                return null;
+            // On the screen but no longer visible: a window still drawn while it closes.
+            if (shown.Any(m => m.Groups[1].Value == "true") && (OfAnActivity(window) || Large(window)))
+                apps.Add(package.Groups[1].Value);
+        }
+        return apps;
+
+        static double Side(Group digits) => double.Parse(digits.Value, CultureInfo.InvariantCulture);
+        // Named by recent Android versions, numbered by older ones: the windows of activities (1 to 99), and those attached to
+        // them, such as a menu (1000 to 1999). An overlay is APPLICATION_OVERLAY.
+        static bool OfAnActivity(string window) => Regex.Match(window, @"\sty=(\w+)").Groups[1].Value is var type
+            && (int.TryParse(type, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number is > 0 and < 100 or >= 1000 and < 2000
+                : type.Length == 0 || type.Contains("APPLICATION", StringComparison.Ordinal) && type != "APPLICATION_OVERLAY");
+        // Anything else an app lays over the screen, by the same size as ShownMediaPackages: the Wallet handle does not count.
+        // A size that cannot be read does.
+        bool Large(string window) => Regex.Match(window, @"Requested w=(\d+) h=(\d+)") is not { Success: true } size
+            || !displays.TryGetValue(Regex.Match(window, @"\smDisplayId=(\d+)").Groups[1].Value, out var screen)
+            || Side(size.Groups[1]) * Side(size.Groups[2]) >= 0.25 * screen;
+    }
     private void ObserveRecording(NativeScreen screen)
     {
         if (video is null || videoHold is not { Refused: false } hold || !Filming(video, hold) || ProtectedShown(screen, stateDevice).Count == 0)
@@ -220,6 +276,20 @@ public sealed partial class NativeEngine
         if (action == "screenshot")
         {
             var protectedShown = ProtectedShown(screen, stateDevice);
+            // The tree is the one of the window in focus: a bank beside it shows on the image too.
+            if (protectedShown.Count == 0)
+            {
+                HashSet<string>? apps = null;
+                try
+                {
+                    apps = FilmedApps(adb.Shell("dumpsys window", 5000));
+                }
+                catch (TimeoutException) {/* asked below, like a list that cannot be read */}
+                if (apps is null)
+                    protectedShown.Add("apps that could not be read, maybe a protected one");
+                else if (ProtectedAmong(apps, stateDevice) is { } beside)
+                    protectedShown.Add(beside);
+            }
             if (protectedShown.Count > 0)
                 NativeSafety.Require(args, "screenshot showing " + string.Join(", ", protectedShown));
             var elements = ScreenParser.ParseXml(screen.Xml);
@@ -268,6 +338,10 @@ public sealed partial class NativeEngine
         screen = Read();
         if (Locked(screen) || !LockKnown(screen) || ProtectedShown(screen, stateDevice).Count > 0)
             throw new InvalidOperationException("Foreground changed to a locked or protected screen; no video started");
+        // The watch would refuse at its first read what these windows show: said here instead of recorded, then erased.
+        var filmed = FilmedApps(adb.Shell("dumpsys window", 5000)) ?? throw new InvalidOperationException("The apps shown on the phone cannot be read, so a protected one would not be seen: no video started");
+        if (ProtectedAmong(filmed, stateDevice) is { } unsafeApp)
+            throw new InvalidOperationException($"Video of protected apps and sites refused: {unsafeApp} is on the screen, or just leaving it. No video started");
         video = recorder(videoRemote, seconds, screen);
         var started = Clock.GetTimestamp();
         // The recorder's own start and end take a few seconds more.
@@ -297,19 +371,9 @@ public sealed partial class NativeEngine
                     var state = adb.Shell("dumpsys window", (int)Math.Clamp(VideoBlindMs - Blind(), 500, 3000));
                     if (!Filming(running, hold))
                         break;
-                    // Every app named by the focus lines, as Foreground reads them: a menu, the notification shade or a
-                    // transition has no "package/" in mCurrentFocus, and mFocusedApp still names the app behind it.
-                    var apps = Regex.Matches(state, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Select(m => m.Groups[1].Value).ToList();
-                    if (apps.Count == 0 || apps.Any(AndroidPolicy.IsProtectedPackage))
+                    var apps = FilmedApps(state);
+                    if (apps is null || ProtectedAmong(apps, recordingPhone) is not null)
                         throw new InvalidOperationException("Recording foreground unsafe");
-                    // Only the screen says which site a browser is on; the user may open their bank by hand meanwhile.
-                    if (apps.Any(BrowserSites.Known))
-                    {
-                        var view = query.Screen(false);
-                        NoteSites(view, recordingPhone, Packages(view));
-                        if (ProtectedShown(view, recordingPhone).Count > 0)
-                            throw new InvalidOperationException("Recording foreground unsafe");
-                    }
                     // What showed before this read is still unknown: a read that took too long, or during which the PC slept,
                     // does not make up for it.
                     if (Blind() > VideoBlindMs)
