@@ -375,6 +375,8 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   keyboard stays up or the target is gone, nothing is pressed. A point given as `x,y` on the
   keyboard is refused: the keys are not in the element tree, so an Enter or Send key could not be judged. `type` writes
   the text and `key` presses a key, with their own safeguards.
+- **Emergency stop**: Ctrl+Alt+Shift+Esc, taken by NexusWindows, stops every gesture on the phone for 120 seconds. The
+  stop is held in memory: deleting its file (`~\.nexus\stop`) or changing the PC's clock does not lift it.
 - **One phone only**: the owner's phone is identified by its hardware serial number, recorded at the first USB
   connection; emulators, TV boxes and other devices are ignored. One agent at a time drives it (lock shared by all
   servers on the PC, and by the sessions of the shared daemon); another one waits 30 seconds at most, then is told

@@ -54,6 +54,7 @@ public static class Program
             if (idx + 1 < args.Length && int.TryParse(args[idx + 1], out int p))
                 port = p;
             NativeJournal.Engine("server started (http " + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
+            NativeSafety.WatchStop();
             PrepareTools();
             OldVersions.StartInBackground();
             var server = new McpServer();
@@ -70,6 +71,7 @@ public static class Program
         if (args.Contains("--mcp"))
         {
             NativeJournal.Engine("server started (stdio)");
+            NativeSafety.WatchStop();
             PrepareTools();
             OldVersions.StartInBackground();
             var server = new McpServer();

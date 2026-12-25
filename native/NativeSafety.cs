@@ -241,12 +241,15 @@ public static partial class NativeSafety
             return JsonValue.Create(Mask(text));
         return node?.DeepClone();
     }
+    private static readonly EmergencyLatch Stop = new();
+    /// <summary>Another stop file for the calls of one test.</summary>
+    internal static readonly AsyncLocal<EmergencyLatch?> StopForTest = new();
+    /// <summary>Called once by a server at its start: a press is then seen even between two gestures.</summary>
+    public static void WatchStop() => Stop.Watch();
     public static void StopGuard()
     {
         Cancellation.Value.ThrowIfCancellationRequested();
-        var stop = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "stop");
-        if (File.Exists(stop) && DateTime.UtcNow - File.GetLastWriteTimeUtc(stop) < TimeSpan.FromSeconds(120))
-            throw new EmergencyStop("Emergency stop requested by the user: no action for 120 seconds; do not bypass.");
+        (StopForTest.Value ?? Stop).ThrowIfStopped();
     }
     private static readonly Regex CodeWords = new(@"code|\b(?:codigo|codice|clave\b|contrasena|kennwort|passwort|bestatig|token\b|otp\b|pin\b|passcode|mot de passe|password|2fa\b|log[- ]?in\b|login|sign[- ]?in\b|connexion|securit|verif|valid|confirm|authentif|authentic|identifiant|usage unique|one[- ]?time)", RegexOptions.IgnoreCase);
     /// <summary>Each character without its accents (one plain character, else unchanged); typographic apostrophes as '.</summary>

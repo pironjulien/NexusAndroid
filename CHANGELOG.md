@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-25
+
+### Security
+- The emergency stop (Ctrl+Alt+Shift+Esc) could be lifted on the phone by deleting its file, while the desktop and the browser
+  stayed stopped. It is now held in memory for its 120 seconds, as in NexusWindows and NexusBrowser: neither deleting the
+  file nor changing the PC's clock lifts it, and a new press starts it again. The file is read every 0.2 s, even between two
+  gestures, and the refusal says how many seconds are left.
+
 ## [1.2.2] - 2026-12-24
 
 ### Added
@@ -2244,7 +2252,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.3...HEAD
+[1.2.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.1.3...v1.2.0
