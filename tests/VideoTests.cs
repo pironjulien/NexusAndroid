@@ -16,6 +16,7 @@ public sealed class VideoTests
     private sealed class Phone(Adb adb) : IAndroidQuery
     {
         public NativeScreen Screen(bool image) => new($"mCurrentFocus=Window{{1 u0 {adb.Shown}/.Main}}\nmWakefulness=Awake\nisKeyguardShowing=false", $"<hierarchy><node text='Open' package='{adb.Shown}' class='android.widget.Button' bounds='[0,0][1080,1920]' enabled='true' clickable='true'/></hierarchy>", 1080, 1920, null);
+        public NativeScreen AllWindows() => adb.HelperFails is { } failure ? throw failure() : Screen(false);
         public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "") => [];
     }
     private sealed class Adb(Dictionary<string, TimeSpan>? files = null) : AdbClient("fixture-adb.exe", ConnectionFixtureState.New())
@@ -29,6 +30,8 @@ public sealed class VideoTests
         public string Shown = "com.example.app";
         /// <summary>What the foreground watch reads, or throws.</summary>
         public Func<string> Front = () => "mCurrentFocus=Window{1 u0 com.example.app/.Main}";
+        /// <summary>The helper that reads every window fails, while adb goes on answering.</summary>
+        public volatile Func<Exception>? HelperFails;
         /// <summary>The same read, given as it is instead.</summary>
         public volatile string? Raw;
         /// <summary>Stands for a pull that goes on: until its cancellation, writing or not.</summary>
@@ -103,7 +106,9 @@ public sealed class VideoTests
         public bool HasExited { get; set; }
         public int? ExitCode { get; set; }
         public bool WaitForExit(int milliseconds) => HasExited || milliseconds >= 5000 && (HasExited = true);
-        public Task WaitForExitAsync(CancellationToken cancellation) => Task.CompletedTask;
+        /// <summary>What action=record waits for.</summary>
+        public Task Ending = Task.CompletedTask;
+        public Task WaitForExitAsync(CancellationToken cancellation) => Ending;
         public void Kill(bool children) => HasExited = true;
         public void Dispose() { }
     }
@@ -704,6 +709,202 @@ public sealed class VideoTests
         Assert.True(clock.Elapsed.TotalSeconds < 3, "the clean-up held another call");
         Assert.True(SpinWait.SpinUntil(() => !adb.OnPhone && adb.Files.Count == 0, 6000), "the phone goes on recording a discarded video");
         AssertDiscarded(engine, adb);
+    }
+
+    [Theory]
+    [InlineData("bank", "a protected app or site appeared: com.revolut.revolut", "protected app or site")]
+    [InlineData("bank seen by a look", "a protected app or site appeared: com.revolut.revolut", "protected app or site")]
+    [InlineData("no list of windows", "the apps on the screen could not be read", "apps unreadable")]
+    [InlineData("helper down", "the apps on the screen could not be read", "apps unreadable")]
+    [InlineData("helper down, stopped at once", "the apps on the screen could not be read", "apps unreadable")]
+    [InlineData("helper reports the link", "the link to the phone was lost for more than 5 s", "link lost")]
+    [InlineData("PC asleep", "nobody checked the screen for more than 5 s", "unwatched")]
+    [InlineData("watch stuck", "nobody checked the screen for more than 5 s", "unwatched")]
+    [InlineData("link lost", "the link to the phone was lost for more than 5 s", "link lost")]
+    [InlineData("link still lost", "the link to the phone was lost for more than 5 s", "link lost")]
+    [InlineData("late stop", "the stop reached the phone too late", "stopped too late")]
+    [InlineData("late end", "the stop reached the phone too late", "stopped too late")]
+    public void ADiscardedVideoSaysWhy(string what, string told, string logged)
+    {
+        var home = Journal.JournalTests.WithJournal(_ =>
+        {
+            var (recorder, clock) = (new Recorder(), new PcClock());
+            var (engine, adb, _) = Start(recorder: recorder);
+            engine.Clock = clock;
+            adb.OnPhone = true;
+            Capture(engine, "start", 30);
+            Watched(adb);
+            using var answered = new ManualResetEventSlim();
+            var slept = 0;
+            switch (what)
+            {
+                case "bank":
+                    adb.Front = () => Bank;
+                    break;
+                case "bank seen by a look":
+                    adb.Shown = "com.revolut.revolut";
+                    engine.Execute("look", new JsonObject());
+                    break;
+                case "no list of windows":
+                    adb.Raw = "mCurrentFocus=null";
+                    break;
+                case "helper down" or "helper reports the link" or "helper down, stopped at once":
+                    adb.HelperFails = what == "helper reports the link" ? () => new InvalidOperationException("adb: device offline")
+                        : () => new IOException("Phone helper closed the link without answering");
+                    adb.Front = () => "mCurrentFocus=Window{1 u0 com.android.chrome/.Main}";
+                    Watched(adb, 3);
+                    // Forgiven at first, like any missed read.
+                    Assert.Single(adb.Files);
+                    clock.Sleep(6);
+                    break;
+                case "PC asleep":
+                    adb.Front = () =>
+                    {
+                        if (Interlocked.Exchange(ref slept, 1) == 0)
+                            clock.Sleep(3600);
+                        return App;
+                    };
+                    break;
+                case "watch stuck":
+                    adb.Front = () =>
+                    {
+                        answered.Wait(20_000, TestContext.Current.CancellationToken);
+                        return App;
+                    };
+                    Watched(adb, 1);
+                    break;
+                case "link lost" or "link still lost":
+                    adb.Down = true;
+                    Watched(adb);
+                    clock.Sleep(6);
+                    adb.Down = what == "link still lost";
+                    break;
+                case "late stop":
+                    adb.Sent = command =>
+                    {
+                        if (command == "kill -2 4242")
+                            clock.Sleep(300);
+                    };
+                    break;
+                default:
+                    // adb was cut off here: the watch itself stops the phone, once the time of the video is over.
+                    (recorder.ExitCode, recorder.HasExited) = (255, true);
+                    adb.Sent = command =>
+                    {
+                        if (command == "kill -2 4242")
+                            clock.Sleep(300);
+                    };
+                    for (var i = 0; i < 25 && adb.OnPhone; i++)
+                    {
+                        clock.Sleep(3);
+                        SpinWait.SpinUntil(() => !adb.OnPhone, 900);
+                    }
+                    break;
+            }
+            if (what is not ("watch stuck" or "helper down, stopped at once" or "link still lost" or "late stop"))
+                Assert.True(SpinWait.SpinUntil(() => adb.Files.Count == 0, 6000), "not discarded");
+            if (what == "link still lost")
+                Thread.Sleep(1000);
+            // Only the first reason counts: by now the stop comes too late as well.
+            if (what != "late stop")
+                clock.Sleep(300);
+            var error = Assert.ThrowsAny<Exception>(() => Capture(engine, "stop"));
+            answered.Set();
+            Assert.StartsWith("Video discarded because " + told, error.Message, StringComparison.Ordinal);
+            if (what == "link still lost")
+                Assert.Contains("ADB transport lost", error.Message, StringComparison.Ordinal);
+        });
+        AssertLogged(home, logged);
+    }
+    [Theory]
+    [InlineData("stop", 0)]
+    [InlineData("discard", 0)]
+    // The phone's recorder ends by itself before the link is back: nobody watched its end.
+    [InlineData("stop", 1)]
+    public void AStopThatThePhoneDoesNotAnswerIsToldAndTriedAgain(string action, int ended)
+    {
+        AssertLogged(Journal.JournalTests.WithJournal(_ =>
+        {
+            var recorder = new Recorder();
+            var (engine, adb, _) = Start(recorder: recorder);
+            adb.OnPhone = true;
+            Capture(engine, "start", 600);
+            Watched(adb);
+            // The link drops as the stop leaves, long before the watch would give up.
+            adb.Sent = command =>
+            {
+                if (command == "ps -A -o PID,ARGS")
+                {
+                    adb.Down = true;
+                    throw new IOException("ADB transport lost");
+                }
+            };
+            var error = Assert.Throws<IOException>(() => Capture(engine, action)).Message;
+            Assert.Contains("ADB transport lost", error, StringComparison.Ordinal);
+            if (action == "stop")
+            {
+                Assert.StartsWith("Video discarded because the phone did not answer the stop (link lost)", error, StringComparison.Ordinal);
+                Assert.Contains("capture(action=stop) again", error, StringComparison.Ordinal);
+                Assert.DoesNotContain("5 s", error, StringComparison.Ordinal);
+            }
+            else
+                Assert.Contains("capture(action=discard) again", error, StringComparison.Ordinal);
+            Assert.True(adb.OnPhone);
+            Assert.Contains("stop it first", Assert.Throws<InvalidOperationException>(() =>
+            {
+                (adb.Down, adb.Sent) = (false, null);
+                Capture(engine, "start", 30);
+            }).Message, StringComparison.Ordinal);
+            if (ended == 1)
+                (recorder.ExitCode, recorder.HasExited, adb.OnPhone) = (0, true, false);
+            if (action == "discard")
+                Assert.Contains("erased from the phone", Capture(engine, "discard"), StringComparison.Ordinal);
+            else
+                AssertDiscarded(engine, adb);
+            Assert.False(adb.OnPhone, "the phone goes on recording");
+            Assert.Empty(adb.Files);
+            Assert.Contains("No video recording", Assert.Throws<InvalidOperationException>(() => Capture(engine, "stop")).Message, StringComparison.Ordinal);
+        }), "link lost");
+    }
+
+    [Fact]
+    public void AStopWithTheLinkAlreadyDownIsToldToo()
+    {
+        AssertLogged(Journal.JournalTests.WithJournal(_ =>
+        {
+            var (engine, adb, _) = Start();
+            adb.OnPhone = true;
+            Capture(engine, "start", 600);
+            Watched(adb);
+            adb.Down = true;
+            Assert.StartsWith("Video discarded because the phone did not answer the stop (link lost)", Assert.Throws<IOException>(() => Capture(engine, "stop")).Message, StringComparison.Ordinal);
+            adb.Down = false;
+            AssertDiscarded(engine, adb);
+            Assert.False(adb.OnPhone);
+        }), "link lost");
+    }
+    /// <summary>One line for the video, and never the app.</summary>
+    private static void AssertLogged(string home, string reason)
+    {
+        var log = File.ReadAllLines(Path.Join(home, "profile", ".nexus", "nexus-android", "engine.log"));
+        Assert.EndsWith("video discarded: " + reason, Assert.Single(log, l => l.Contains("video discarded: ", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.DoesNotContain("revolut", string.Join('\n', log), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AVideoThatNoStopEndsLogsItsReasonToo()
+    {
+        AssertLogged(Journal.JournalTests.WithJournal(_ =>
+        {
+            var (engine, _, _) = Start(recorder: new Recorder { HasExited = true, ExitCode = 1 });
+            Assert.Contains("screenrecord failed", Assert.Throws<IOException>(() => Capture(engine, "start", 30)).Message);
+        }), "recorder failed");
+        AssertLogged(Journal.JournalTests.WithJournal(_ =>
+        {
+            var (engine, adb, _) = Start(recorder: new Recorder { Ending = Task.FromCanceled(new CancellationToken(true)) });
+            Assert.ThrowsAny<OperationCanceledException>(() => Capture(engine, "record", 30));
+            Assert.Empty(adb.Files);
+        }), "abandoned by its client");
     }
 }
 

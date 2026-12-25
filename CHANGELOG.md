@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-25
+
+### Changed
+- `capture`: a discarded video says why at `stop`: the protected app or site that appeared (named), apps that could not be
+  read, more than 5 s unwatched, a lost link, or a stop that came too late. The engine log keeps the reason, without the app.
+  What is discarded is unchanged.
+- `capture`: when the phone does not answer `stop` or `discard`, its video is no longer forgotten while it may still be
+  recording: the next `stop` or `discard` ends and erases it.
+
+### Fixed
+- Local journal: a call, a failed step and `open_url` were filed under the app of the last `look`, often the previous one. They
+  now name the app of the last screen read during the call, or none if it read no screen.
+
 ## [1.2.3] - 2026-12-25
 
 ### Security
@@ -2252,7 +2265,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.4...HEAD
+[1.2.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.0...v1.2.1

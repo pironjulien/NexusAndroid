@@ -285,7 +285,7 @@ public sealed class BrowserSiteTests
             phone.Xml = bank;
             Assert.True(SpinWait.SpinUntil(() => adb.Stopped, 5000), "recording kept in front of a bank's site");
             phone.Xml = ordinary;
-            Assert.Contains("discarded", Assert.Throws<InvalidOperationException>(() => engine.Execute("capture", new() { ["action"] = "stop" })).Message);
+            Assert.Contains("a protected app or site appeared: " + Chrome + " on a protected site", Assert.Throws<InvalidOperationException>(() => engine.Execute("capture", new() { ["action"] = "stop" })).Message);
         }
         finally { NativeSafety.Session.Value = previous; }
     }

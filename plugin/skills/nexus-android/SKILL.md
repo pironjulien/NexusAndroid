@@ -58,7 +58,8 @@ Do not create a question card just to report progress.
   fails keeps the video on the phone: `stop` again (`dest` for another folder), or `discard`. A protected app visibly
   sharing the screen requires explicit screenshot confirmation even if another app has focus. Video is refused
   with a protected app shown; if a protected app is observed during recording, even by another tool or session,
-  the recording is discarded and its private temporary file is erased instead of being delivered.
+  the recording is discarded and its private temporary file is erased instead of being delivered. `stop` says why a
+  video was discarded: the protected app, apps that could not be read, more than 5 s unwatched, link lost, stop too late.
   Sleeping screen turned on first; a lock screen without code is lifted; a phone that requires its code is refused.
 - `logs`: why an app crashed or misbehaves: `kind="crash"` (default), `"anr"` or `"recent"`, `app=` like `launch`,
   `since="15m"`, `query=`; codes, tokens, e-mails and phone numbers masked; no `recent` for banking apps.

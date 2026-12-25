@@ -596,7 +596,7 @@ the PC, and the pinned scrcpy server from GitHub when it is missing (both off wi
   server's environment turns it off (nothing written, no folder created), engine log included.
 - **Engine log**, `~/.nexus/nexus-android/engine.log` (one megabyte, then `engine.log.1`): start-ups, tool
   downloads, restarts, clean-ups and the errors the server goes on after, with exception types and masked message
-  starts only.
+  starts only, and the reason of a discarded video, from a fixed list, without the app.
 - **On the phone**, in `/data/local/tmp`: the two helpers (`nexus-scrcpy.jar`, `nexus-query-*.dex`) stay there; a
   screen video (`nexus-record-*.mp4`) is deleted once pulled to the PC or discarded (one whose
   copy failed waits for another `stop` or a `discard`; one that a cut-off recording left goes at the first recording started

@@ -35,7 +35,7 @@ public sealed class JournalTests
     /// <summary>Runs <paramref name="body"/> with the journal on, under a folder of this run: the common journal
     /// (NEXUS_JOURNAL_HOME) and the profile engine.log lives in (USERPROFILE). The folder is set before the switch is
     /// turned on and the switch turned off before the folder is put back, so no line can reach the real profile.</summary>
-    private static string WithJournal(Action<string> body)
+    internal static string WithJournal(Action<string> body)
     {
         var home = Path.Join(TestPaths.Root, "journal-" + Guid.NewGuid().ToString("N"));
         var saved = (Switch: Environment.GetEnvironmentVariable("NEXUS_JOURNAL"), Home: Environment.GetEnvironmentVariable("NEXUS_JOURNAL_HOME"), Profile: Environment.GetEnvironmentVariable("USERPROFILE"), Agent: NativeJournal.Agent.Value);
@@ -259,6 +259,73 @@ public sealed class JournalTests
         var id = tap["appel"]!.GetValue<string>();
         Assert.Equal(id, act["appel"]!.GetValue<string>());
         Assert.NotEqual(id, Line(rows, "look")["appel"]!.GetValue<string>());
+    }
+
+    /// <summary>The app of a call's line and of its steps' lines, after a look at <see cref="App"/>. The first input brings
+    /// com.example.next to the front.</summary>
+    private static List<(string Action, string? App)> AppsAfterALook(params JsonObject[] calls)
+    {
+        const string Next = "com.example.next";
+        var home = WithJournal(home =>
+        {
+            var phone = new ConfiguredPhone(new JsonObject
+            {
+                ["xml"] = OkButton,
+                ["state_after_input"] = $"mCurrentFocus=Window{{fixture u0 {Next}/.Main}}\nmWakefulness=Awake\nisKeyguardShowing=false",
+                ["xml_after_input"] = OkButton.Replace(App, Next, StringComparison.Ordinal),
+                ["shell"] = new JsonObject { ["cmd package"] = Next + "/.Main" },
+            });
+            NativeJournal.Agent.Value = "claude";
+            var engine = new NativeEngine(new ConfiguredAdb(phone), phone, Path.Join(home, "engine"), () => new ConfiguredControl(phone));
+            engine.Execute("look", new JsonObject());
+            foreach (var call in calls)
+                Record.Exception(() => engine.Execute(call["name"]!.ToString(), call["arguments"]!.AsObject()));
+        });
+        return Rows(home, "claude").Skip(1).Select(r => (r["action"]!.GetValue<string>(), r["app"]?.GetValue<string>())).ToList();
+    }
+    private static JsonObject Steps(params JsonObject[] steps) => Tool("act", new JsonObject { ["then"] = "none", ["steps"] = new JsonArray(steps) });
+
+    [Fact]
+    public void ABatchThatShowsNothingIsFiledUnderTheAppItReached()
+    {
+        // The app came from the last look: a key home with then=none was filed under the app it had left.
+        Assert.Equal([("key", "com.example.next"), ("act", "com.example.next")], AppsAfterALook(Steps(new JsonObject { ["do"] = "key", ["keys"] = "home" })));
+    }
+
+    [Fact]
+    public void AFailedStepIsFiledUnderTheAppItFailedIn()
+    {
+        var rows = AppsAfterALook(Steps(new JsonObject { ["do"] = "key", ["keys"] = "home" }, new JsonObject { ["do"] = "tap", ["target"] = "Missing" }));
+        Assert.Contains(("tap", "com.example.next"), rows);
+    }
+
+    [Fact]
+    public void AnOpenedLinkIsFiledUnderTheAppItOpened()
+    {
+        var rows = AppsAfterALook(Steps(new JsonObject { ["do"] = "key", ["keys"] = "home" }, new JsonObject { ["do"] = "open_url", ["text"] = "https://example.org/x" }));
+        Assert.Contains(("open_url", "com.example.next"), rows);
+    }
+
+    [Fact]
+    public void AStepWhoseLinkDroppedIsFiledUnderTheAppItWasSentTo()
+    {
+        // No look before: only the read of the step itself says the app.
+        var home = WithJournal(home =>
+        {
+            var phone = new ConfiguredPhone(new JsonObject { ["xml"] = OkButton, ["link_lost_on_input"] = true });
+            NativeJournal.Agent.Value = "claude";
+            new NativeEngine(new ConfiguredAdb(phone), phone, Path.Join(home, "engine"), () => new ConfiguredControl(phone))
+                .Execute("act", new JsonObject { ["steps"] = new JsonArray(new JsonObject { ["do"] = "tap", ["target"] = "id:ok" }) });
+        });
+        var tap = Line(Rows(home, "claude"), "tap");
+        Assert.Equal(("~", App), (tap["issue"]!.GetValue<string>(), tap["app"]?.GetValue<string>()));
+    }
+
+    [Fact]
+    public void ACallThatReadsNoScreenNamesNoApp()
+    {
+        // The app of the call before is not the one of this call.
+        Assert.Equal([("draft", null)], AppsAfterALook(Tool("draft", new JsonObject { ["to"] = "", ["text"] = Typed })));
     }
 
     [Fact]

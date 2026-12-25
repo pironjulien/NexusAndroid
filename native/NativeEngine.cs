@@ -34,9 +34,9 @@ public sealed partial class NativeEngine
     // (set under the gate): keys the screen state and the last input of each phone.
     private string stateDevice = "";
     private static string PhoneKey(AdbClient.PhoneEntry? target) => target is null ? "" : target.Identity.Length > 0 ? target.Identity : target.Serial;
-    // Foreground of the call's phone when the call ended, for the journal line Execute writes outside the gate.
+    // For the journal alone: the app of the last screen this call read, null until it reads one. The look the [N] refer to
+    // may be of an earlier call. Its own in each call, so sessions never mix.
     private static readonly AsyncLocal<string?> CallForeground = new();
-    private bool resolvedThisCall;
     private SessionState Current
     {
         get
@@ -187,7 +187,6 @@ public sealed partial class NativeEngine
             // its USB or Wi-Fi address may have changed since the start.
             var target = stopping ? VideoPhoneNow() : adb.ResolveDevice(args["device"]?.GetValue<string>());
             var key = PhoneKey(target);
-            resolvedThisCall = true;
             // The video's foreground watch reads the selected phone: switching phones mid-recording would watch the
             // wrong one. A recording whose phone left is abandoned, so that phone's absence never blocks the others.
             if (video is not null && key != videoKey)
@@ -244,9 +243,6 @@ public sealed partial class NativeEngine
                 }
             }
             verifiedHardwareForOperation = "";
-            // A call refused before its phone was known (unknown device) names no foreground, not the previous phone's.
-            CallForeground.Value = resolvedThisCall && lastScreen is not null ? Foreground(lastScreen) : null;
-            resolvedThisCall = false;
             wordless = spoken = false;
             adb.RequestedSerial = null;
             NativeSafety.Device.Value = null;
@@ -268,6 +264,7 @@ public sealed partial class NativeEngine
             moved = e;
             screen = query.Screen(false);
         }
+        CallForeground.Value = Foreground(screen);
         var packages = Packages(screen);
         if (AndroidPolicy.IsProtectedPackage(Foreground(screen)) || packages.Any(AndroidPolicy.IsProtectedPackage))
             protectedScreenRead = true;
@@ -1128,13 +1125,13 @@ public sealed partial class NativeEngine
                 if (ex is NativeSafety.LinkLost || after)
                 {
                     run.Reports.Add("? " + action + (after ? ": sent, but the screen could not be read afterwards, effect unknown" : ": link lost during the gesture, effect unknown") + "; look before redoing it, never repeat blindly (" + ex.Message + ")");
-                    NativeJournal.Write(action, lastScreen is null ? null : Foreground(lastScreen), "~", began.Elapsed.TotalMilliseconds, ex);
+                    NativeJournal.Write(action, CallForeground.Value, "~", began.Elapsed.TotalMilliseconds, ex);
                 }
                 else
                 {
                     var crashed = run.Sending ? CrashDuring(run.Package, began) : null;
                     run.Reports.Add("✗ " + action + ": " + ex.Message + (crashed is null ? "" : " · " + crashed + "; full trace: logs"));
-                    NativeJournal.Write(action, lastScreen is null ? null : Foreground(lastScreen), "✗", began.Elapsed.TotalMilliseconds, ex);
+                    NativeJournal.Write(action, CallForeground.Value, "✗", began.Elapsed.TotalMilliseconds, ex);
                     if (NativeJournal.Current.Value is { } call)
                         call.StepError = ex;
                 }
@@ -1256,7 +1253,7 @@ public sealed partial class NativeEngine
             run.SavedSteps.Add((JsonNode?)saved);
             var arrived = current?.Unverified != true;
             run.Reports.Add((arrived ? "✓ " : "~ ") + "open_url: " + (opened["content"]?[0]?["text"]?.ToString() ?? "").Split('\n')[0]);
-            NativeJournal.Write(action, lastScreen is null ? null : Foreground(lastScreen), arrived ? "✓" : "~", began.Elapsed.TotalMilliseconds);
+            NativeJournal.Write(action, CallForeground.Value, arrived ? "✓" : "~", began.Elapsed.TotalMilliseconds);
             run.AllVerified &= arrived;
             return arrived;
         }

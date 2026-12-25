@@ -63,6 +63,19 @@ public sealed partial class NativeEngine
     /// <summary>Times the videos, replaced in tests. Only its timestamps, which ignore a change of the PC's time and go on
     /// while the PC sleeps (QueryPerformanceCounter; Environment.TickCount64 no longer does).</summary>
     internal TimeProvider Clock { get; set; } = TimeProvider.System;
+    /// <summary>Why a video is never delivered. <paramref name="Reason"/>, from the closed list below, goes to engine.log;
+    /// <paramref name="Told"/>, which may name the app, to the agent.</summary>
+    private sealed record VideoRefusal(string Reason, string Told)
+    {
+        public static VideoRefusal Protected(string shown) => new("protected app or site", "a protected app or site appeared: " + shown);
+        public static readonly VideoRefusal Unreadable = new("apps unreadable", "the apps on the screen could not be read");
+        public static readonly VideoRefusal Unwatched = new("unwatched", "nobody checked the screen for more than 5 s (PC asleep, or a read that took too long)");
+        public static readonly VideoRefusal LinkLost = new("link lost", "the link to the phone was lost for more than 5 s, and what it showed meanwhile is unknown");
+        public static readonly VideoRefusal StopUnanswered = new("link lost", "the phone did not answer the stop (link lost), so what it showed until its end is unknown");
+        public static readonly VideoRefusal StoppedLate = new("stopped too late", "the stop reached the phone too late, more than 5 s after the last check of the screen");
+        public static readonly VideoRefusal RecorderFailed = new("recorder failed", "screenrecord failed at its start");
+        public static readonly VideoRefusal Abandoned = new("abandoned by its client", "its client left or cancelled");
+    }
     /// <summary>Whose video it is, when it ends by itself at the latest, and when it started (<see cref="Clock"/>).</summary>
     private sealed class VideoHold(string owner, DateTimeOffset ends, long started)
     {
@@ -73,7 +86,15 @@ public sealed partial class NativeEngine
         public string Owner => owner;
         public DateTimeOffset Ends => ends;
         /// <summary>Never delivered: something protected showed, or may have shown unseen.</summary>
-        public volatile bool Refused;
+        public bool Refused => Refusal is not null;
+        private VideoRefusal? refusal;
+        public VideoRefusal? Refusal => Volatile.Read(ref refusal);
+        /// <summary>The first reason is the one kept.</summary>
+        public void Refuse(VideoRefusal why)
+        {
+            if (Interlocked.CompareExchange(ref refusal, why, null) is null)
+                NativeJournal.Engine("video discarded: " + why.Reason);
+        }
         /// <summary>A refused video is stopped on the phone and erased from it. One attempt at a time: under this object's lock.</summary>
         public volatile bool Erased;
         /// <summary>The phone itself said that its recorder runs no more.</summary>
@@ -98,6 +119,10 @@ public sealed partial class NativeEngine
     private static bool Filming(IVideoRecorder recorder, VideoHold? hold) => hold?.Ended != true && (!recorder.HasExited || recorder.ExitCode is not (0 or null));
     /// <summary>The phone or the link did not answer; nothing was learnt about the phone.</summary>
     private static bool Unanswered(Exception e) => e is TimeoutException or IOException or System.Net.Sockets.SocketException || e is InvalidOperationException && AdbClient.LinkLost(e.Message);
+    /// <summary>Why a read of the foreground failed. Once the phone has given its list of windows, a helper that fails says
+    /// nothing about the link, unless adb itself reports it gone.</summary>
+    private VideoRefusal Missed(Exception e, bool listed) =>
+        Unanswered(e) && (!listed || adb.SelectedSerial is null || AdbClient.LinkLost(e.Message)) ? VideoRefusal.LinkLost : VideoRefusal.Unreadable;
     /// <summary>Why no other video or phone goes before this one, and what to do about it.</summary>
     private string VideoInTheWay() => Filming(video!, videoHold) ? $"A video is recording on {videoName}; stop it first (capture action=stop)"
         : $"A finished video waits on {videoName}: capture(action=stop) copies it to the PC (dest= for another folder), action=discard erases it";
@@ -219,14 +244,14 @@ public sealed partial class NativeEngine
     }
     private void ObserveRecording(NativeScreen screen)
     {
-        if (video is null || videoHold is not { Refused: false } hold || !Filming(video, hold) || ProtectedShown(screen, stateDevice).Count == 0)
+        if (video is null || videoHold is not { Refused: false } hold || !Filming(video, hold) || ProtectedShown(screen, stateDevice) is not { Count: > 0 } shown)
             return;
         // Held: the watch has just refused it and is erasing it. This call does not wait for that.
         if (!Monitor.TryEnter(hold))
             return;
         try
         {
-            hold.Refused = true;
+            hold.Refuse(VideoRefusal.Protected(string.Join(", ", shown)));
             EraseRefused(hold, videoRemote);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException) { presenceWarning += " Protected recording was discarded; producer cleanup is unconfirmed: " + NativeSafety.Mask(e.Message); }
@@ -359,9 +384,13 @@ public sealed partial class NativeEngine
             // A read that fails here is tried again: it must not close the link under the video.
             AdbClient.KeepLink.Value = true;
             double Blind() => Clock.GetElapsedTime(hold.Seen).TotalMilliseconds;
+            // Why the last read failed, null when it did not: the reason of a gap that follows.
+            VideoRefusal? missing = null;
             bool TimeOver() => Clock.GetElapsedTime(started) > length;
             while (!stop.Task.IsCompleted && !hold.Refused && Filming(running, hold))
             {
+                // The phone gave its list of windows, and its helper is being asked which site a browser shows.
+                var listed = false;
                 try
                 {
                     if (Blind() > VideoBlindMs)
@@ -374,26 +403,38 @@ public sealed partial class NativeEngine
                     if (!Filming(running, hold))
                         break;
                     var apps = FilmedApps(state);
-                    if (apps is null || ProtectedAmong(apps, recordingPhone) is not null)
-                        throw new InvalidOperationException("Recording foreground unsafe");
+                    if (apps is null)
+                    {
+                        hold.Refuse(VideoRefusal.Unreadable);
+                        break;
+                    }
+                    listed = true;
+                    var shown = ProtectedAmong(apps, recordingPhone);
+                    listed = false;
+                    if (shown is not null)
+                    {
+                        hold.Refuse(VideoRefusal.Protected(shown));
+                        break;
+                    }
                     // What showed before this read is still unknown: a read that took too long, or during which the PC slept,
                     // does not make up for it.
                     if (Blind() > VideoBlindMs)
                         break;
                     hold.Seen = asked;
+                    missing = null;
                     // adb was cut off here and nothing will tell the end: the phone is asked, and ends what still runs.
                     if (running.HasExited && TimeOver())
                     {
                         if (StoppedBlind(hold, StopRemoteVideo(recordingRemote)))
-                            hold.Refused = true;
+                            hold.Refuse(VideoRefusal.StoppedLate);
                         hold.Ended = true;
                     }
                 }
-                catch (Exception missed) when (Unanswered(missed) && Blind() <= VideoBlindMs) { /* a dropout: read again, for VideoBlindMs at most */ }
+                catch (Exception missed) when (Unanswered(missed) && Blind() <= VideoBlindMs) { missing = Missed(missed, listed); /* a dropout: read again, for VideoBlindMs at most */ }
                 catch (Exception failure) when (NativeSafety.Recoverable(failure))
                 {
-                    /* Fail closed: an unsafe or unreadable foreground refuses the recording. */
-                    hold.Refused = true;
+                    /* Fail closed: an unreadable foreground refuses the recording. */
+                    hold.Refuse(Missed(failure, listed));
                     break;
                 }
                 await stop.Task.WaitAsync(TimeSpan.FromMilliseconds(400)).ContinueWith(static _ => { }, TaskScheduler.Default);
@@ -401,7 +442,7 @@ public sealed partial class NativeEngine
             // Whatever ended the watch (the end of the video, the stop, too long a gap): the PC may have slept, or the link
             // been lost, while the video went on. Stopped by the watch itself: already judged, at the moment it stopped.
             if (!hold.Ended && Blind() > VideoBlindMs)
-                hold.Refused = true;
+                hold.Refuse(missing ?? VideoRefusal.Unwatched);
             // The link that failed may be the reason of the refusal: tried again until the phone answers or the video has ended
             // by itself, without the engine's lock. A stop ends it and does it itself.
             for (var failed = 0; hold.Refused && !hold.Erased && !stop.Task.IsCompleted && (failed < VideoEraseAttempts || !TimeOver()); failed++)
@@ -422,7 +463,7 @@ public sealed partial class NativeEngine
         });
         if (video.WaitForExit(1000) && video.ExitCode is not (0 or null))
         {
-            hold.Refused = true;
+            hold.Refuse(VideoRefusal.RecorderFailed);
             var error = NativeSafety.Mask(video.Error);
             try
             {
@@ -467,15 +508,17 @@ public sealed partial class NativeEngine
         if (videoHold is not { } hold || hold.Owner != (NativeSafety.Session.Value ?? "stdio"))
             throw new InvalidOperationException("This recording belongs to another MCP session");
         var discard = args is not null && Str(args, "action") == "discard";
+        // The two internal callers (a failed start, a client gone) get the failure as it is.
+        var told = args is not null && !discard;
         // Judged before anything stops: a folder refused here leaves the video as it is.
-        if (args is not null && !discard)
-            MoveVideoTarget(args);
+        if (told)
+            MoveVideoTarget(args!);
         // Its recorder ended by itself: whatever happens from here, nothing more is recorded.
         var over = !Filming(video, hold);
         videoStop?.TrySetResult();
         // Still in a read after all this time: what showed meanwhile is unknown.
         if (videoMonitoring?.Wait(VideoBlindMs) == false)
-            hold.Refused = true;
+            hold.Refuse(VideoRefusal.Unwatched);
         var client = NativeSafety.Cancellation.Value;
         var kept = false;
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -485,19 +528,32 @@ public sealed partial class NativeEngine
             try
             {
                 // The phone records until this stop reaches it, and nobody watches any more. One that had ended is already judged.
-                if (StoppedBlind(hold, StopRemoteVideo(videoRemote)) && !over && !hold.Ended)
-                    hold.Refused = true;
+                long stopped;
+                try
+                {
+                    stopped = StopRemoteVideo(videoRemote);
+                }
+                // The phone may go on recording, unwatched: never delivered, and kept for a stop that reaches it.
+                catch (Exception e) when (args is not null && e is not RecorderStuck && Unanswered(e))
+                {
+                    if (!over)
+                        hold.Refuse(VideoRefusal.StopUnanswered);
+                    kept = !hold.Erased;
+                    throw;
+                }
+                if (StoppedBlind(hold, stopped) && !over && !hold.Ended)
+                    hold.Refuse(VideoRefusal.StoppedLate);
                 if (!video.WaitForExit(5000))
                 {
                     video.Kill(true);
-                    throw new IOException("Recording stop unconfirmed; not saved");
+                    throw new RecorderStuck("Recording stop unconfirmed; not saved");
                 }
                 // Finished on the phone, even if adb was cut off here: from now on it only waits for its copy.
                 hold.Ended = true;
                 if (discard)
                     return Text("Video erased from the phone, nothing saved");
-                if (hold.Refused)
-                    throw new InvalidOperationException("Video discarded because a protected app or site appeared or its foreground became unreadable");
+                if (hold.Refusal is { } why)
+                    throw new InvalidOperationException("Video discarded because " + why.Told);
                 over = true;
                 var target = CopyVideo(client);
                 return Text("Video saved: " + target, new JsonObject { ["path"] = target });
@@ -508,14 +564,30 @@ public sealed partial class NativeEngine
                 kept = true;
                 throw new IOException("Video not copied to the PC, still on the phone: capture(action=stop) tries again (dest= for another folder), action=discard erases it. " + e.Message, e);
             }
+            // Refused already, and the phone does not answer the stop: the reason comes first.
+            catch (Exception e) when (told && hold.Refused && Unanswered(e))
+            {
+                throw new IOException($"Video discarded because {hold.Refusal!.Told}. {(kept ? "It may still be recording: capture(action=stop) again ends and erases it once the phone answers. " : "")}{e.Message}", e);
+            }
+            catch (Exception e) when (discard && kept)
+            {
+                throw new IOException("Video not erased, the phone did not answer, and it may still be recording: capture(action=discard) again ends and erases it. " + e.Message, e);
+            }
         }
         finally
         {
             NativeSafety.Cancellation.Value = client;
-            if (!kept)
-                ForgetVideo();
+            try
+            {
+                if (!kept)
+                    ForgetVideo();
+            }
+            // Must not take the place of the reason.
+            catch (Exception e) when (told && hold.Refused && Unanswered(e)) { NativeJournal.Engine("discarded video not erased from the phone", e); }
         }
     }
+    /// <summary>The phone answered, but its recorder did not end as it should.</summary>
+    private sealed class RecorderStuck(string message) : IOException(message);
     private sealed class VideoGone() : IOException("The video is no longer on the phone: nothing saved");
     /// <summary>Another folder or name given at the stop, for a video the first ones cannot take.</summary>
     private void MoveVideoTarget(JsonObject args)
@@ -656,8 +728,8 @@ public sealed partial class NativeEngine
                     }
 
                     if (Owned().Count > 0)
-                        throw new IOException("Owned screenrecord process did not stop; capture is not delivered");
-                    throw new IOException("Recording required forced termination and is discarded");
+                        throw new RecorderStuck("Owned screenrecord process did not stop; capture is not delivered");
+                    throw new RecorderStuck("Recording required forced termination and is discarded");
                 }
                 Thread.Sleep(80);
             }
@@ -679,7 +751,7 @@ public sealed partial class NativeEngine
                 using var lease = new PhoneLease(phoneLockPath);
                 if (video is not null && videoHold is { } hold && hold.Owner == session)
                 {
-                    hold.Refused = true;
+                    hold.Refuse(VideoRefusal.Abandoned);
                     try
                     {
                         StopVideo();
