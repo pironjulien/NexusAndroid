@@ -30,6 +30,8 @@ Do not create a question card just to report progress.
      that shows: one step instead of several calls, and the next step can press it by its full name), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`: words, `id:`, `desc:` or `/pattern/`, so `/Sent|Failed/` waits for either; `gone=true` until it leaves), `open_url`.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says
      so; nothing to do yourself. A point given as `x,y` on the keyboard is refused: use `type`, or `key`.
+   - `(over the app: <package>)`: a notification or another app's window on top. What it covers is refused, and
+     so is what has no name in it; a notification goes by itself after a few seconds.
    - Web pages in Chrome: listed and pressed like an app; `OCR` rows are words read on the image (press by name), a
      `frame of another site` cannot be read. A page that keeps moving may stay unread: pressing at a point of it is refused
      (scrolling is free); look again, `confirm=true` only on the user's explicit order.

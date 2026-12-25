@@ -465,7 +465,7 @@ public sealed partial class NativeEngine
         while (true)
         {
             var screen = Read(ocr: false);
-            var drawn = HasTree(screen) && Elements(screen).Count > 0;
+            var drawn = HasTree(screen) && Elements(screen).Any(e => e.Window == 0);
             if (Foreground(screen) != front || drawn && screen.Xml == seen || clock.ElapsedMilliseconds >= (drawn ? Tuning.LaunchStillMs : Tuning.LaunchEmptyMs))
                 return;
             seen = drawn ? screen.Xml : null;

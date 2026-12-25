@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
+### Added
+- `look` and `act` read what stands over the page: the app's own suggestions and menus, notification banners, windows of other
+  apps (`over the app: <package>`). They can be pressed, are judged on their own window alone (a browser there follows the
+  rules of its site, an address it does not show counts as protected), and cover what lies under them.
+  Numbers that may be codes are always hidden there. In a call shown so, every button but the one that only
+  declines needs the agreement of a call; a suggested reply, the one of a message sent. What has no name there is refused.
+
+### Changed
+- Codes: a value that its own form explains is no longer hidden on a screen that speaks of a code: an amount with its
+  currency, "card ending in 4532", a phone number with its area code, an hour (`14h30`), a quantity glued to its unit
+  (`256GB`). Not in a text that names a code. Where a code is asked for, nothing but amounts; a search box or the field of a message
+  asks for none.
+
+### Fixed
+- A target made only of symbols ("×") matched almost anything: it now names that very symbol.
+- "Covered by another element" on a button under its own overlay ("COPY" in Android's file picker).
+- "Ambiguous target" for two identical elements at the same place: the one in front is taken.
+- The first read after connecting could find no window ("null root node"): it waits for one, and says so in plain words.
+
 ## [1.2.4] - 2026-12-25
 
 ### Changed
@@ -2265,7 +2286,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.4...v1.3.0
 [1.2.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.1...v1.2.2

@@ -284,12 +284,36 @@ public static partial class NativeSafety
             return false;
         return year ? AfterMonth.IsMatch(before) : TownAfter.IsMatch(after);
     }
+    // What a value is by its own form, whatever stands around it. Anything less certain stays masked: names, senders, invoice
+    // numbers, US postcodes, a lone year.
+    private static readonly Regex Amount = new(
+        @"(?<!\w)(?<!\d\s?)[$€£¥]\d{1,4}[kKmM](?!\w)|(?<![\w,./-])\d{1,4}[kKmM]\s?[$€£¥](?!\s?\d)"
+        + @"|(?<![\w,./+-])(?<!\d[ -])(?:[1-9]\d{3,6}|[1-9]\d{0,2}(?: \d{3}){1,2})[ \u00A0\u202F]?(?i:euros?|dollars?|usd|eur|gbp)\b(?!\s*\d)", RegexOptions.CultureInvariant);
+    private static readonly Regex OwnForm = new(string.Join('|',
+        // "card ending in 4532", "carte se terminant par 7781"
+        @"(?<=\b(?i:cards?|cartes?|visa|mastercard|amex)\b[^.!?:;\r\n\d]{0,20}\b(?i:ending (?:in|with)|ends (?:in|with)|terminant par|termin[ée]e? par|finissant par|finit par) )\d{4}(?![\w-]|[ .,]\d)",
+        // A phone number with its area code or its country
+        @"(?<![\w)])(?:\+1 ?)?\(\d{3}\) ?\d{3}-\d{4}(?![\w-]| \d)", @"(?<!\w)\+\d{2,3} ?\(0\) ?\d(?: ?\d{2}){4}(?![\w-]| \d)",
+        // An hour: 14h30, 2:30pm, 10am
+        @"(?<![\w:])(?:[01]?\d|2[0-3])h[0-5]\d(?!\w)", @"(?<![\w:])(?:0?[1-9]|1[0-2])(?::[0-5]\d)?[ap]m(?!\w)",
+        // A quantity glued to its unit; "482 913Go" may be a code cut in two
+        @"(?<![\w,.-])(?<!(?<!\w)\d{3,}[ -])[1-9]\d{0,4}(?:[KMGT][Bo]|m[lgm]|c[lm]|k[gm]|mAh|k?Wh|[kMG]?Hz|min)(?![\w-])"), RegexOptions.CultureInvariant);
+    private static readonly Regex OwnCodeWord = new(@"verif|\b(?:mdp|pass|pwd|pw)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private const string MaskedCode = "[masked code]";
+    /// <summary>These words name a code, a password or a verification.</summary>
+    internal static bool NamesCode(string text)
+    {
+        var plain = CodePlain(text.Replace(MaskedCode, " ", StringComparison.Ordinal));
+        return StrongCodeWords.IsMatch(plain) || OwnCodeWord.IsMatch(plain);
+    }
     public static bool HasCodeKeyword(params string[] values) => values.Any(t => CodeWords.IsMatch(CodePlain(t)));
     private static bool OwnAccord(string token) => Accords.TryGetValue(token, out var accord) && accord.Session == (Session.Value ?? "stdio") && accord.Until >= DateTimeOffset.UtcNow;
     // Agreement tokens have a fixed format: never infer their sensitivity from entropy or nearby code words.
     // In particular, the generic scan sees `accord=<token>` as one word, which is not itself hexadecimal.
     private static string MaskForeignAccords(string text) => Regex.Replace(text, @"\b[a-fA-F0-9]{48}\b", m => OwnAccord(m.Value) ? m.Value : "[masked]");
-    public static string MaskCodes(string text, bool context = false)
+    /// <param name="context">The screen around speaks of a code or of signing in.</param>
+    /// <param name="asked">The screen asks for a code: only an amount is told apart from it.</param>
+    public static string MaskCodes(string text, bool context = false, bool asked = false)
     {
         text = MaskForeignAccords(text);
         var protectedTokens = new Dictionary<string, string>();
@@ -297,9 +321,7 @@ public static partial class NativeSafety
         {
             if (!OwnAccord(m.Value))
                 return m.Value;
-            var placeholder = char.ConvertFromUtf32(0xF0000 + protectedTokens.Count);
-            protectedTokens[placeholder] = m.Value;
-            return placeholder;
+            return Aside(m);
         });
         var words = CodeWords.Matches(CodePlain(text));
         if (!context && words.Count == 0)
@@ -311,6 +333,13 @@ public static partial class NativeSafety
 
             return text;
         }
+        if (!NamesCode(text))
+        {
+            text = Amount.Replace(text, Aside);
+            if (!asked)
+                text = OwnForm.Replace(text, Aside);
+        }
+        words = CodeWords.Matches(CodePlain(text));
         text = Regex.Replace(text, @"(?<![\w-])(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,10}(?![\w-])", m => context || words.Any(k => m.Index - 60 <= k.Index + k.Length && k.Index <= m.Index + m.Length + 60) ? "[masked code]" : m.Value);
         text = Regex.Replace(text, @"(?<![\d,./$€£+-])(?<!\d[ -])(?!\d{1,2}-\d{1,2}-\d{2,4}(?!\d)|\d{4}-\d{1,2}-\d{1,2}(?!\d))(?:[A-Z]-)?\d(?:[ -]?\d){3,8}(?![ -]?\d|[.,/]\d|\s?(?:€|\$|£|eur\b|EUR\b|%))", m => DateOrPostcode(text, m) ? m.Value : "[masked code]");
         foreach (var token in protectedTokens)
@@ -318,6 +347,13 @@ public static partial class NativeSafety
             text = text.Replace(token.Key, token.Value, StringComparison.Ordinal);
         }
         return text;
+
+        string Aside(Match m)
+        {
+            var placeholder = char.ConvertFromUtf32(0xF0000 + protectedTokens.Count);
+            protectedTokens[placeholder] = m.Value;
+            return placeholder;
+        }
     }
     // Bank cards (Luhn key) and IBANs (country length, mod 97 key): masked everywhere, with no keyword. Candidate scan:
     // every start is tried and the union of the valid windows is masked. Card: its real groupings only (4-4-4-4 followed

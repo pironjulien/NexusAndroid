@@ -41,6 +41,9 @@ public sealed record NativeScreen(string State, string Xml, int Width, int Heigh
 {
     public double? Idle { get; init; }
     public DateTimeOffset ReadAt { get; init; }
+    /// <summary>The trees of what stands over the active window without the focus, lowest first: the app's own menus and
+    /// suggestions, notification banners, windows of other apps. Xml holds the active window alone.</summary>
+    public string Over { get; init; } = "";
 }
 /// <summary>The screen kept changing while it was captured: no image, since the zones to black out could be stale. The
 /// text of the screen can still be read.</summary>
@@ -230,6 +233,37 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
     private static readonly Regex UserActivity = new(@"(?m)^.*lastUserActivityTime=\d+ \((\d+) ms ago\).*\n?", RegexOptions.Compiled);
     public NativeScreen Screen(bool image) => Read(image, ["screen", "--image", image ? "full" : "none"]);
     public NativeScreen AllWindows() => Read(false, ["screen", "--windows"]);
+    private static void Nodes(NetworkReader s, XElement root)
+    {
+        var count = s.Number();
+        if (count < 0 || count > 20000)
+            throw new IOException("Invalid node count");
+        string[] flags = ["checkable", "checked", "clickable", "enabled", "focusable", "focused", "scrollable", "long-clickable", "password", "selected", "editable", "showing-hint"];
+        var ancestry = new Stack<(XElement Element, int Depth)>();
+        ancestry.Push((root, -1));
+        for (var i = 0; i < count; i++)
+        {
+            var node = new XElement("node", new XAttribute("text", s.Text()), new XAttribute("resource-id", s.Text()), new XAttribute("class", s.Text()), new XAttribute("package", s.Text()), new XAttribute("content-desc", s.Text()), new XAttribute("state", s.Text()));
+            var bits = s.Number();
+            var x1 = s.Number();
+            var y1 = s.Number();
+            var x2 = s.Number();
+            var y2 = s.Number();
+            var depth = s.Number();
+            var order = s.Number();
+            node.SetAttributeValue("bounds", $"[{x1},{y1}][{x2},{y2}]");
+            node.SetAttributeValue("drawing-order", order);
+            for (var f = 0; f < flags.Length; f++)
+            {
+                node.SetAttributeValue(flags[f], (bits & (1 << f)) != 0 ? "true" : "false");
+            } while (ancestry.Peek().Depth >= depth)
+            {
+                ancestry.Pop();
+            }
+            ancestry.Peek().Element.Add(node);
+            ancestry.Push((node, depth));
+        }
+    }
     private NativeScreen Read(bool image, string[] command)
     {
         var asked = DateTimeOffset.UtcNow;
@@ -249,34 +283,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         var root = new XElement("hierarchy");
         if (kind == 0)
         {
-            var count = s.Number();
-            if (count < 0 || count > 20000)
-                throw new IOException("Invalid node count");
-            string[] flags = ["checkable", "checked", "clickable", "enabled", "focusable", "focused", "scrollable", "long-clickable", "password", "selected", "editable", "showing-hint"];
-            var ancestry = new Stack<(XElement Element, int Depth)>();
-            ancestry.Push((root, -1));
-            for (var i = 0; i < count; i++)
-            {
-                var node = new XElement("node", new XAttribute("text", s.Text()), new XAttribute("resource-id", s.Text()), new XAttribute("class", s.Text()), new XAttribute("package", s.Text()), new XAttribute("content-desc", s.Text()), new XAttribute("state", s.Text()));
-                var bits = s.Number();
-                var x1 = s.Number();
-                var y1 = s.Number();
-                var x2 = s.Number();
-                var y2 = s.Number();
-                var depth = s.Number();
-                var order = s.Number();
-                node.SetAttributeValue("bounds", $"[{x1},{y1}][{x2},{y2}]");
-                node.SetAttributeValue("drawing-order", order);
-                for (var f = 0; f < flags.Length; f++)
-                {
-                    node.SetAttributeValue(flags[f], (bits & (1 << f)) != 0 ? "true" : "false");
-                } while (ancestry.Peek().Depth >= depth)
-                {
-                    ancestry.Pop();
-                }
-                ancestry.Peek().Element.Add(node);
-                ancestry.Push((node, depth));
-            }
+            Nodes(s, root);
         }
         else
             error = s.Text();
@@ -295,6 +302,8 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         for (var left = s.Number(); left > 0; left--)
             toasts.Add(new() { ["seq"] = s.Text(), ["package"] = s.Text(), ["text"] = s.Text(), ["age_ms"] = s.Text() });
         ToastsRead = toasts;
+        var over = new XElement("hierarchy");
+        Nodes(s, over);
         if (kind == 3)
             throw new ScreenMovingException();
         if (image)
@@ -312,10 +321,10 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
                 throw new IOException("Captured display geometry does not match the observed UI; no image returned");
             // The helper itself reads the tree again right after its capture and answers 3 when it moved; the adb capture
             // comes after its answer, so it is checked here.
-            if (fallback && Screen(false) is var after && (after.Xml != root.ToString() || after.Width != width || after.Height != height || after.State != state))
+            if (fallback && Screen(false) is var after && (after.Xml != root.ToString() || after.Width != width || after.Height != height || after.State != state || after.Over != (over.HasElements ? over.ToString() : "")))
                 throw new ScreenMovingException();
         }
-        return new(state, root.ToString(), width, height, picture, error) { Idle = idle, ReadAt = asked };
+        return new(state, root.ToString(), width, height, picture, error) { Idle = idle, ReadAt = asked, Over = over.HasElements ? over.ToString() : "" };
     }
     public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "")
     {

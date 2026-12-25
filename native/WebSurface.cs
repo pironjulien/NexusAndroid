@@ -111,7 +111,7 @@ public sealed partial class NativeEngine
     /// gesture, since boxes alone do not tell which of two overlapping elements is in front. Null: no page is laid there.</summary>
     private UiElement? PressedInPage(int x, int y, List<UiElement> elements, UiElement? aimed, bool moving, bool confirmed)
     {
-        if (laidPage is not { } page || aimed is not null && aimed.Web < 0 && !(aimed.ClassName is "android.widget.FrameLayout" or "android.webkit.WebView" && BrowserSites.Known(aimed.PackageName)) || PageReader is not null && PageHit is null)
+        if (laidPage is not { } page || aimed is { Window: > 0 } || aimed is not null && aimed.Web < 0 && !(aimed.ClassName is "android.widget.FrameLayout" or "android.webkit.WebView" && BrowserSites.Known(aimed.PackageName)) || PageReader is not null && PageHit is null)
             return null;
         var (cssX, cssY) = ((x - page.Left) / page.View.Ratio + page.View.ViewX, (y - page.Start) / page.View.Ratio + page.View.ViewY);
         if (cssY < page.View.ViewY || cssY >= page.View.ViewY + page.View.ViewHeight)

@@ -41,7 +41,15 @@ public sealed record UiElement(
     bool ShowingHint = false,
     bool Checkable = false,
     string State = "",
-    int Web = -1
+    int Web = -1,
+    // 0: the active window; above: the windows over it, from the lowest.
+    int Window = 0,
+    // The app of a window that is not the active one's.
+    string Other = "",
+    // The frame of the parent that holds this element and one other, when this one holds nothing.
+    string Pair = "",
+    // One of the replies Android suggests on a notification: pressed, it is sent.
+    bool SuggestedReply = false
 );
 
 public static class ScreenParser
@@ -49,16 +57,47 @@ public static class ScreenParser
     private static readonly Regex BoundsRegex = new(@"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", RegexOptions.Compiled);
     private static readonly Regex SensitiveKeywordRegex = new(@"\b(password|mot de passe|secret|pin|cvv|otp|code de validation)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    public static List<UiElement> ParseXml(string xmlContent)
+    /// <param name="over">What stands over the active window (NativeScreen.Over): menus of the app, notifications, other apps.</param>
+    public static List<UiElement> ParseXml(string xmlContent, string over = "")
     {
         var elements = new List<UiElement>();
+        Read(xmlContent, elements, "");
+        // Without the active window, nothing says what stands over what.
+        if (over.Length > 0 && Regex.Match(xmlContent, @"<node\b[^>]*?\spackage=[""']([^""']+)") is { Success: true } active)
+            Read(over, elements, active.Groups[1].Value);
+        // All that is displayed, hints and states included.
+        var page = NativeSafety.HasCodeKeyword(string.Join(' ', elements.Select(e => $"{e.RawText} {e.RawDescription} {e.Text} {e.ContentDesc} {e.State}")));
+        var asked = AsksCode(elements);
+        for (var i = 0; i < elements.Count; i++)
+        {
+            // Codes arrive in what stands over the app, and the page that waits for one may only draw its words.
+            var context = page || elements[i].Window > 0;
+            elements[i] = elements[i] with { Text = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].Text), context, asked), ContentDesc = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].ContentDesc), context, asked), State = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].State), context, asked) };
+        }
+        return elements;
+    }
+    /// <summary>A window that asks for a code or a password: words that name one, and a field to type in. A search box or the field of a
+    /// message asks for none, unless it says so itself: every list of messages has one, and messages speak of codes.</summary>
+    internal static bool AsksCode(IEnumerable<UiElement> elements) => elements.GroupBy(e => e.Window).Any(window =>
+        window.Any(e => e.IsPassword) || window.Any(e => e.Editable && !Free(e)) && NativeSafety.NamesCode(string.Join(' ', window.Select(e => e.Text + " " + e.RawText + " " + e.ContentDesc + " " + e.State))));
+    private static readonly Regex SearchOrCompose = new(@"search|recherch|compose ?(?:r\b|message|mail|area|body)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // The whole hint, not a word of it: "Message", "Text message", "SMS message", "Écrire un message".
+    private static readonly Regex MessageField = new(@"^(?:(?:text|sms|rcs|mms|new|your|a|type|write|nouveau|votre|un|écrire) )*message(?: texte| sms| rcs)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // smsOtp, searchOTPBox: a word of an id may start with a capital only.
+    private static readonly Regex WordsOfId = new(@"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", RegexOptions.CultureInvariant);
+    private static bool Free(UiElement field)
+    {
+        var (id, hint, desc) = (WordsOfId.Replace(field.ResourceId[(field.ResourceId.LastIndexOf('/') + 1)..].Replace('_', ' '), " "), field.ShowingHint ? field.Text.Trim() : "", field.ContentDesc.Trim());
+        return !NativeSafety.NamesCode($"{id} {hint} {desc}") && (SearchOrCompose.IsMatch($"{id} {hint} {desc}") || MessageField.IsMatch(hint) || MessageField.IsMatch(desc));
+    }
+    private static void Read(string xmlContent, List<UiElement> elements, string under)
+    {
         if (string.IsNullOrWhiteSpace(xmlContent))
-            return elements;
+            return;
 
         try
         {
             var doc = XDocument.Parse(xmlContent);
-            int index = 0;
             foreach (var node in doc.Descendants("node"))
             {
                 string text = node.Attribute("text")?.Value ?? "";
@@ -86,21 +125,24 @@ public static class ScreenParser
                         desc = "[MASKED]";
                 }
 
-                var (left, top, right, bottom) = ParseBounds(bounds);
+                var (left, upper, right, bottom) = ParseBounds(bounds);
                 int cx = (left + right) / 2;
-                int cy = (top + bottom) / 2;
+                int cy = (upper + bottom) / 2;
 
+                // A window over the app is kept whole: where it says nothing, it still takes the finger.
+                var top = under.Length > 0 ? node.AncestorsAndSelf("node").Last() : null;
                 // Keep actionable or informative elements
-                if (clickable || scrollable || editable || !string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(desc))
+                if (ReferenceEquals(top, node) || clickable || scrollable || editable || !string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(desc))
                 {
+                    var parent = node.Parent is { } holder && holder.Name == "node" ? holder : null;
                     elements.Add(new UiElement(
-                        $"e{++index}",
+                        $"e{elements.Count + 1}",
                         text,
                         desc,
                         cls,
                         pkg,
                         left,
-                        top,
+                        upper,
                         right,
                         bottom,
                         cx,
@@ -117,25 +159,24 @@ public static class ScreenParser
                         resId,
                         rawDescription,
                         false,
-                        string.Join('/', node.AncestorsAndSelf().Reverse().Where(e => e.Name == "node").Select(e => Math.Max(0, int.TryParse(e.Attribute("drawing-order")?.Value, out var order) ? order : 0).ToString("D8", CultureInfo.InvariantCulture) + ":" + e.ElementsBeforeSelf("node").Count().ToString("D8", CultureInfo.InvariantCulture))),
+                        (top is null ? "" : $"{90000000 + top.ElementsBeforeSelf("node").Count()}/") + string.Join('/', node.AncestorsAndSelf().Reverse().Where(e => e.Name == "node").Select(e => Math.Max(0, int.TryParse(e.Attribute("drawing-order")?.Value, out var order) ? order : 0).ToString("D8", CultureInfo.InvariantCulture) + ":" + e.ElementsBeforeSelf("node").Count().ToString("D8", CultureInfo.InvariantCulture))),
                         node.Attribute("selected")?.Value == "true",
                         showingHint,
                         node.Attribute("checkable")?.Value == "true",
                         hidden ? "" : node.Attribute("state")?.Value ?? "",
-                        int.TryParse(node.Attribute("web")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var web) ? web : -1
+                        int.TryParse(node.Attribute("web")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var web) ? web : -1,
+                        top is null ? 0 : top.ElementsBeforeSelf("node").Count() + 1,
+                        top?.Attribute("package")?.Value is { } owner && owner != under ? owner : "",
+                        parent is null || node.Elements("node").Any() || parent.Elements("node").Count() != 2 ? "" : parent.Attribute("bounds")?.Value ?? "",
+                        node.Ancestors("node").Any(a => a.Attribute("resource-id")?.Value.Contains("smart_reply", StringComparison.Ordinal) == true)
                     ));
                 }
             }
         }
         catch (Exception e) when (e is System.Xml.XmlException or FormatException or OverflowException)
         {
-            // Fallback: return empty on unparseable xml or bounds
+            // Fallback: nothing more on unparseable xml or bounds
         }
-
-        var context = NativeSafety.HasCodeKeyword(string.Join(' ', elements.Select(e => e.RawText + " " + e.RawDescription)));
-        for (var i = 0; i < elements.Count; i++)
-            elements[i] = elements[i] with { Text = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].Text), context), ContentDesc = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].ContentDesc), context), State = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].State), context) };
-        return elements;
     }
 
     public static (int Left, int Top, int Right, int Bottom) ParseBounds(string boundsStr)
@@ -183,7 +224,7 @@ public static class ScreenParser
             if (el.State.Length > 0 && !el.Checkable)
                 label += $" = {el.State}";
             label = NativeSafety.Mask(label);
-            sb.AppendLine($"[{el.Id.TrimStart('e')}] {el.ClassName.Split('.').Last()} {label}{flagStr} @{(int)Math.Round(el.CenterX * scaleX)},{(int)Math.Round(el.CenterY * scaleY)}" + (el.ResourceId.Length > 0 ? $" #{el.ResourceId}" : ""));
+            sb.AppendLine($"[{el.Id.TrimStart('e')}] {el.ClassName.Split('.').Last()} {label}{flagStr} @{(int)Math.Round(el.CenterX * scaleX)},{(int)Math.Round(el.CenterY * scaleY)}" + (el.ResourceId.Length > 0 ? $" #{el.ResourceId}" : "") + (el.Other.Length > 0 ? $" (over the app: {el.Other})" : ""));
         }
         return sb.ToString();
     }

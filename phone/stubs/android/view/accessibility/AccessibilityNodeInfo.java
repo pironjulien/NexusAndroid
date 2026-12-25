@@ -32,6 +32,7 @@ public class AccessibilityNodeInfo {
     public int getTextSelectionEnd() { throw new RuntimeException("stub"); }
     public boolean performAction(int action, android.os.Bundle arguments) { throw new RuntimeException("stub"); }
     public int getDrawingOrder() { throw new RuntimeException("stub"); }
+    public java.util.List<AccessibilityNodeInfo> findAccessibilityNodeInfosByViewId(String viewId) { throw new RuntimeException("stub"); }
     public int getWindowId() { throw new RuntimeException("stub"); }
     public void getBoundsInScreen(android.graphics.Rect outBounds) { throw new RuntimeException("stub"); }
 }

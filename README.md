@@ -244,7 +244,10 @@ lock, one screen-awake session and the same safeguards.
 
 `look` and `act` also read the text the UI tree does not give (games, Flutter apps, video or map surfaces) on the
 image, with the OCR engine built into Windows, on the PC: lines listed with their `@x,y`, aimed at by their text,
-judged by the same safeguards, codes masked in the text and blacked out on the image. Web pages: since version 158, Chrome no longer gives its
+judged by the same safeguards, codes masked in the text and blacked out on the image. What stands over the app without
+the focus is read too: its own suggestions and menus, notification banners, windows of other apps (marked `over the app`). What has no name
+there is never pressed.
+Web pages: since version 158, Chrome no longer gives its
 pages to Android's accessibility tree unless an accessibility service runs, and this tool installs none. `look` and
 `act` then read the page on screen through the browser's own DevTools socket (Chrome, Edge, Brave, Samsung Internet...),
 in a JavaScript world of its own that the page can neither see nor change, without altering anything: its buttons,
@@ -408,6 +411,11 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   lone code, or a single word that looks like a password or a token, is not shown at all. When the UI tree cannot be
   read, codes cannot be located, so the image is not sent unless `look` gets `confirm=true` (with the user's
   agreement).
+- **Which numbers are codes**: a word that names a code or a sign-in hides the numbers of the whole screen. What its own
+  form explains stays readable, unless its text names a code: an amount with its currency, "card ending in 4532", a
+  full phone number, an hour, a quantity with its unit, a date with its month, a postcode with its town. A screen that
+  asks for a code shows amounts only. A notification or any window over the app hides its numbers without any such word.
+  In doubt, masked.
 - **Passwords**: no typing into a password field, and no key there but navigation (back, tab, arrows). No typing
   either when the active field cannot be read, even with `confirm=true`.
 - **Locked phone**: no code is ever entered. When Android itself keeps the phone unlocked (Extend Unlock, Smart

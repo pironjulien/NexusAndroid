@@ -47,6 +47,8 @@
 //     image : 0, largeur et hauteur de la capture, taille, octets (PNG) ; 1, message ; 2 (non demandée) ; 3 (l'écran a
 //             changé pendant chaque essai : aucune image, les zones à masquer pourraient être périmées)
 //     toasts : leur nombre, puis pour chacun seq, package, text, age_ms (comme `toasts`)
+//     dessus : nombre de nœuds, puis les nœuds (même écriture) de ce qui est posé sur la fenêtre active sans l'être :
+//             fenêtres surgissantes de l'application, bannières de notification, fenêtres d'autres applications
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
@@ -107,6 +109,7 @@ public final class NexusQuery {
     private static final long UI_IDLE_MS = 45_000;  // sans lecture d'écran : UiAutomation rendue aux autres outils
     private static final int IMAGE_TRIES = 3;  // écran qui bouge pendant la capture : nouvel essai, puis pas d'image
     private static final long STATUS_WAIT_MS = 3_000;
+    private static final long WINDOWS_WAIT_MS = 1_000;
     private static final int MAX_NODES = 20_000;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;  // UiAutomation
     private static final int FLAG_RETRIEVE_INTERACTIVE_WINDOWS = 0x40;  // AccessibilityServiceInfo : getWindows()
@@ -589,6 +592,13 @@ public final class NexusQuery {
             info.flags |= FLAG_INCLUDE_NOT_IMPORTANT_VIEWS | FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             ua.setServiceInfo(info);
         }
+        // Android ne donne les fenêtres qu'un instant après la connexion : lu tout de suite, l'écran paraît vide.
+        for (long end = System.currentTimeMillis() + WINDOWS_WAIT_MS; System.currentTimeMillis() < end; Thread.sleep(20)) {
+            if (ua.getRootInActiveWindow() != null
+                    && !((List<?>) UiAutomation.class.getMethod("getWindows").invoke(ua)).isEmpty()) {
+                break;
+            }
+        }
         return ua;
     }
 
@@ -906,14 +916,14 @@ public final class NexusQuery {
     /** Une lecture de l'écran : état, taille de l'affichage 0 et arbre. */
     private static final class View {
         String state;
-        int rotation, width, height, count;
-        byte[] nodes;
+        int rotation, width, height, count, overCount;
+        byte[] nodes, over = new byte[0];
         String error;
 
         /** Même écran, à l'heure du dernier toucher près (elle avance toute seule). */
         boolean same(View other) {
             return error == null && other.error == null && rotation == other.rotation && width == other.width
-                    && height == other.height && Arrays.equals(nodes, other.nodes)
+                    && height == other.height && Arrays.equals(nodes, other.nodes) && Arrays.equals(over, other.over)
                     && steady(state).equals(steady(other.state));
         }
 
@@ -961,6 +971,9 @@ public final class NexusQuery {
                 for (AccessibilityNodeInfo window : roots) {
                     walk(window, out, count, view.width, view.height, 0);
                 }
+                if (!all) {
+                    over(root, view);
+                }
             }
         } catch (Throwable e) {
             view.error = "UI tree unavailable (" + e + ")";
@@ -974,6 +987,81 @@ public final class NexusQuery {
             status.cancel(true);  // état absent : le PC refuse tout geste sur un écran dont il ignore le verrou
         }
         return view;
+    }
+
+    private static final int TYPE_APPLICATION = 1, TYPE_INPUT_METHOD = 2, TYPE_SYSTEM = 3, TYPE_SPLIT_SCREEN_DIVIDER = 5;
+    private static final String SYSTEM_UI = "com.android.systemui";
+
+    /**
+     * Ce qui est posé sur la fenêtre active sans avoir le focus, de bas en haut : un menu ou des suggestions de
+     * l'application, une bannière de notification, une bulle ou une vidéo flottante d'une autre application. Le clavier
+     * n'y est pas (l'état dit sa zone), ni les barres du système, ni l'autre moitié d'un écran partagé. Sans ces fenêtres
+     * plutôt que sans l'écran quand Android ne les donne pas.
+     */
+    private static void over(AccessibilityNodeInfo active, View view) {
+        ByteArrayOutputStream tree = new ByteArrayOutputStream();
+        int[] count = {0};
+        try {
+            DataOutputStream out = new DataOutputStream(tree);
+            List<Object> windows = new ArrayList<>((List<?>) UiAutomation.class.getMethod("getWindows").invoke(connect()));
+            windows.sort((a, b) -> Integer.compare(number(a, "getLayer"), number(b, "getLayer")));
+            Object below = null;
+            for (Object window : windows) {
+                if (number(window, "getId") == active.getWindowId()) {
+                    below = window;
+                    continue;
+                }
+                int type = number(window, "getType");
+                if (below == null || type == TYPE_INPUT_METHOD || type == TYPE_SPLIT_SCREEN_DIVIDER) {
+                    continue;
+                }
+                Rect frame = frame(window);
+                AccessibilityNodeInfo root = (AccessibilityNodeInfo) window.getClass().getMethod("getRoot").invoke(window);
+                if (root == null) {
+                    continue;
+                }
+                String owner = String.valueOf(root.getPackageName());
+                boolean own = type == TYPE_APPLICATION && owner.equals(String.valueOf(active.getPackageName()));
+                boolean wide = frame.left <= 0 && frame.right >= view.width;
+                boolean bar = type == TYPE_SYSTEM && wide && (frame.top <= 0 || frame.bottom >= view.height)
+                        && (frame.bottom - frame.top) * 8 <= view.height;
+                // Du volet, les bannières seules : le reste n'est pas posé sur l'application.
+                boolean banner = false;
+                if (SYSTEM_UI.equals(owner) && !SYSTEM_UI.equals(String.valueOf(active.getPackageName()))) {
+                    for (AccessibilityNodeInfo row : root.findAccessibilityNodeInfosByViewId(
+                            SYSTEM_UI + ":id/expandableNotificationRow")) {
+                        if (row != null && row.isVisibleToUser()) {
+                            banner = true;
+                            walk(row, out, count, view.width, view.height, 0);
+                        }
+                    }
+                    bar |= wide;
+                }
+                if (!banner && !bar && (own || frame.intersect(frame(below)))) {
+                    walk(root, out, count, view.width, view.height, 0);
+                }
+            }
+            out.flush();
+            view.over = tree.toByteArray();
+            view.overCount = count[0];
+        } catch (Throwable e) {
+            view.over = new byte[0];
+            view.overCount = 0;
+        }
+    }
+
+    private static int number(Object window, String getter) {
+        try {
+            return (Integer) window.getClass().getMethod(getter).invoke(window);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Rect frame(Object window) throws ReflectiveOperationException {
+        Rect frame = new Rect();
+        window.getClass().getMethod("getBoundsInScreen", Rect.class).invoke(window, frame);
+        return frame;
     }
 
     /** Racines des fenêtres affichées ; vide si Android ne les donne pas. */
@@ -1057,6 +1145,8 @@ public final class NexusQuery {
                 text(body, value);
             }
         }
+        body.writeInt(view.overCount);
+        body.write(view.over);
         body.flush();
         ByteArrayOutputStream answer = new ByteArrayOutputStream(buffer.size() + 8);
         DataOutputStream out = new DataOutputStream(answer);

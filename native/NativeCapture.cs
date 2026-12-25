@@ -176,7 +176,7 @@ public sealed partial class NativeEngine
     }
     private static HashSet<string> ShownMediaPackages(NativeScreen screen)
     {
-        var elements = ScreenParser.ParseXml(screen.Xml);
+        var elements = ScreenParser.ParseXml(screen.Xml, screen.Over);
         var width = Math.Max(1, elements.Select(e => e.Right).DefaultIfEmpty().Max());
         var height = Math.Max(1, elements.Select(e => e.Bottom).DefaultIfEmpty().Max());
         // Same visible-area rule as the reference: the small Wallet handle does
@@ -185,7 +185,9 @@ public sealed partial class NativeEngine
     }
     /// <summary>What a recording must not show, and a saved screenshot only with confirm: protected apps, and browsers on a
     /// protected site.</summary>
-    private List<string> ProtectedShown(NativeScreen screen, string phone) => ShownMediaPackages(screen).Order(StringComparer.Ordinal).Select(p => AndroidPolicy.IsProtectedPackage(p) ? p : OnProtectedSite(p, phone) ? p + " on a protected site" : "").Where(p => p.Length > 0).ToList();
+    private List<string> ProtectedShown(NativeScreen screen, string phone) => ShownMediaPackages(screen).Order(StringComparer.Ordinal).Select(p => AndroidPolicy.IsProtectedPackage(p) ? p : OnProtectedSite(p, phone) ? p + " on a protected site" : "").Where(p => p.Length > 0)
+        .Concat(OverWindows(screen).Where(w => ScreenParser.ParseBounds(w.Element("node")!.Attribute("bounds")?.Value ?? "") is var b && (long)(b.Right - b.Left) * (b.Bottom - b.Top) * 4 >= (long)screen.Width * screen.Height)
+            .SelectMany(w => w.Descendants("node").Select(n => n.Attribute("package")?.Value ?? "").Distinct().Where(p => BrowserSites.Known(p) && ProtectedOver(screen, w, p, phone)).Select(p => p + " on a protected site"))).Distinct().ToList();
     /// <summary>The first of these apps that must not be filmed: a protected one, or a browser on a protected site. Only the
     /// screen says which site a browser is on, and the user may open their bank by hand meanwhile.</summary>
     private string? ProtectedAmong(HashSet<string> apps, string phone)
@@ -273,11 +275,19 @@ public sealed partial class NativeEngine
     internal Func<byte[], List<OcrLine>> OcrReader { get; set; } = NativeOcr.Read;
     /// <summary>The one rule for every image that leaves the engine (screens, saved captures, message photos): the lines
     /// read on it, and the box of each one that shows a card, an IBAN, a token or a security code.</summary>
-    private (List<OcrLine> Lines, List<(int, int, int, int)> Boxes) DrawnSecrets(byte[] image)
+    /// <param name="shown">The elements of the same screen. A line alone has lost the rest of its sentence and does not know
+    /// what the page asks: where the image speaks of a code, only what the list shows in clear at that place is left.</param>
+    private (List<OcrLine> Lines, List<(int, int, int, int)> Boxes) DrawnSecrets(byte[] image, List<UiElement>? shown = null)
     {
         var lines = OcrReader(image);
-        var context = NativeSafety.HasCodeKeyword(string.Join(' ', lines.Select(l => l.Text)));
-        return (lines, lines.Where(l => NativeSafety.MaskCodes(NativeSafety.Mask(l.Text), context) != l.Text).Select(l => (l.Left, l.Top, l.Right, l.Bottom)).ToList());
+        var all = string.Join(' ', lines.Select(l => l.Text));
+        var (context, named, asked) = (NativeSafety.HasCodeKeyword(all), NativeSafety.NamesCode(all), ScreenParser.AsksCode(shown ?? []));
+        bool Listed(OcrLine line)
+        {
+            var (x, y, words) = ((line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, NativeSafety.Comparable(line.Text));
+            return shown?.Any(e => !e.IsOcr && x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom && (NativeSafety.Comparable(e.Text) + "\n" + NativeSafety.Comparable(e.ContentDesc)).Contains(words, StringComparison.Ordinal)) == true;
+        }
+        return (lines, lines.Where(l => NativeSafety.MaskCodes(NativeSafety.Mask(l.Text), context, asked || named && !Listed(l)) != l.Text).Select(l => (l.Left, l.Top, l.Right, l.Bottom)).ToList());
     }
     private JsonObject Capture(JsonObject args)
     {
@@ -319,8 +329,8 @@ public sealed partial class NativeEngine
             }
             if (protectedShown.Count > 0)
                 NativeSafety.Require(args, "screenshot showing " + string.Join(", ", protectedShown));
-            var elements = ScreenParser.ParseXml(screen.Xml);
-            if (elements.Count == 0 && !Bool(args, "unmasked"))
+            var elements = ScreenParser.ParseXml(screen.Xml, screen.Over);
+            if (elements.All(e => e.Window > 0) && !Bool(args, "unmasked"))
                 throw new InvalidOperationException("UI unreadable: code masking unavailable; unmasked=true only on user's explicit agreement");
             if (screen.Image is null)
                 throw new IOException("Screenshot unavailable: " + screen.Error);
@@ -330,7 +340,7 @@ public sealed partial class NativeEngine
             var boxes = elements.Where(Sensitive).Select(e => (e.Left, e.Top, e.Right, e.Bottom)).ToList();
             try
             {
-                boxes.AddRange(DrawnSecrets(screen.Image).Boxes);
+                boxes.AddRange(DrawnSecrets(screen.Image, elements).Boxes);
             }
             catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { if (!Bool(args, "unmasked")) throw new IOException("OCR unavailable: unmasked=true only on explicit agreement to save a capture without drawn-code masking", e); }
             var image = ImageChain.ProcessEncodedImage(screen.Image, maxEdge: 16384, maxBytes: 64 * 1024 * 1024, preferredLosslessFormat: "png", maxRawPixels: 64 * 1024 * 1024, blackouts: boxes);
