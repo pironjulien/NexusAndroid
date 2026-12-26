@@ -50,11 +50,17 @@ public sealed partial class ActReportTests
             return Bytes?.Invoke(command) ?? throw new IOException("nothing to read");
         }
         public string Idle = "";
-        public override List<DeviceInfo> GetDevices() => [new("fixture-device", "device", "Fixture Phone", true)];
+        public string Serial = "fixture-device";
+        public override List<DeviceInfo> GetDevices() => [new(Serial, "device", "Fixture Phone", true)];
+        public override (string Stdout, string Stderr) RunHost(string arguments, int timeoutMs = 15000)
+        {
+            Commands.Add("host " + arguments);
+            return ("", "");
+        }
         public override bool EnsureDevice() => PickDevice()?.State == "device";
         public override DeviceInfo? PickDevice()
         {
-            SelectedSerial = "fixture-device";
+            SelectedSerial = Serial;
             return GetDevices()[0];
         }
         public override string Shell(string command, int timeoutMs = 15000)
@@ -402,6 +408,20 @@ public sealed partial class ActReportTests
         Assert.Contains("wait needs the text", Act(engine, """[{"do": "wait", "gone": true}]"""));
     }
 
+    [Theory]
+    [InlineData("""{"do": "wait", "target": "Results", "timeout": 0.1}""")]
+    [InlineData("""{"do": "wait", "until": "Results", "timeout": 0.1}""")]
+    [InlineData("""{"do": "wait", "to": "Results", "timeout": 0.1}""")]
+    [InlineData("""{"do": "wait", "text": "", "target": "id:results", "timeout": 0.1}""")]
+    [InlineData("""{"do": "wait", "text": " ", "timeout": 0.1}""")]
+    public void AWaitThatNamesItsTextInAnotherFieldIsNoPause(string wait)
+    {
+        var (engine, _, adb, _) = Start((_, _) => Screen(Open));
+        var report = Act(engine, "[" + wait + """, {"do": "tap", "target": "Open"}]""");
+        Assert.StartsWith("✗ wait: wait needs the text to wait for, in text", report);
+        Assert.Empty(adb.Sent);
+    }
+
     [Fact]
     public void AWaitWithoutTextIsAPauseAndTheBatchGoesOn()
     {
@@ -474,33 +494,184 @@ public sealed partial class ActReportTests
         Assert.Single(adb.Sent);
     }
 
-    [Fact]
-    public void AFieldTheKeyboardShrinksKeepsItsNumber()
+    private static readonly string Typing = Screen().State + "\n  InsetsSource id=3 type=ime frame=[0,1210][1080,1920] visible=true flags=";
+    /// <summary>A mail being written: recipient, subject and a body that the keyboard shortens from 1800 to 1200.</summary>
+    private static (NativeEngine Engine, ScriptedPhone Phone, ScriptedAdb Adb) Mail(Func<ScriptedPhone, (string Title, string State, int Bottom)> page)
     {
         ScriptedPhone? phone = null;
-        string Field(int number, int top, int bottom, bool focused) => Node(phone is null ? "" : phone.Texts.GetValueOrDefault(number, ""), 0, top, 1080, bottom, "android.widget.EditText", extra: "clickable='true'" + (focused ? " focused='true'" : ""));
-        (var engine, phone, var adb, _) = Start((_, _) => Screen(Page, Field(1, 200, 300, phone!.Focus == 1), Field(2, 400, phone.Focus == 0 ? 1800 : 1200, phone.Focus == 2)));
+        string Field(int number, int top, int bottom) => Node(phone!.Texts.GetValueOrDefault(number, ""), 0, top, number < 3 ? 500 + 10 * phone.Texts.GetValueOrDefault(number, "").Length : 1080, bottom, "android.widget.EditText", extra: "clickable='true'" + (phone.Focus == number ? " focused='true'" : ""));
+        (var engine, phone, var adb, _) = Start((_, _) =>
+        {
+            var (title, state, bottom) = phone!.Focus == 0 ? ("New", Screen().State, 1800) : page(phone);
+            return Screen(Page, Node(title, 0, 20, 1080, 90, "android.widget.TextView", extra: ""), Field(1, 100, 200), Field(2, 200, 300), Field(3, 400, bottom)) with { State = state };
+        });
         adb.Answer = command =>
         {
             if (command.StartsWith("input tap ", StringComparison.Ordinal))
-                phone.Focus = int.Parse(command.Split(' ')[3], System.Globalization.CultureInfo.InvariantCulture) < 350 ? 1 : 2;
+                phone.Focus = int.Parse(command.Split(' ')[3], System.Globalization.CultureInfo.InvariantCulture) is var y && y < 200 ? 1 : y < 350 ? 2 : 3;
             return null;
         };
-        Assert.Contains("[2] EditText", Look(engine));
-        var report = Act(engine, """[{"do": "type", "target": "[1]", "text": "Subject"}, {"do": "type", "target": "[2]", "text": "Body"}]""");
+        Assert.Contains("[4] EditText", Look(engine));
+        return (engine, phone, adb);
+    }
+
+    [Fact]
+    public void AFieldTheKeyboardShrinksKeepsItsNumber()
+    {
+        var (engine, phone, _) = Mail(_ => ("New", Typing, 1200));
+        var report = Act(engine, """[{"do": "type", "target": "[2]", "text": "Marie"}, {"do": "type", "target": "[3]", "text": "Subject"}, {"do": "type", "target": "[4]", "text": "Body"}]""");
         Assert.DoesNotContain("Target changed", report);
-        Assert.Equal("Subject", phone.Texts[1]);
-        Assert.Equal("Body", phone.Texts[2]);
+        Assert.Equal(("Marie", "Subject", "Body"), (phone.Texts[1], phone.Texts[2], phone.Texts[3]));
+    }
+
+    [Theory]
+    [InlineData("another title", false)]
+    [InlineData("no keyboard", false)]
+    [InlineData("under the keyboard", false)]
+    [InlineData("tapped", true)]
+    public void AFieldThatShrankForAnotherReasonIsNotTheOneNamed(string why, bool tap)
+    {
+        // Once the first field is written, what comes is not, or not surely, the page that was looked at.
+        var (engine, phone, _) = Mail(p => (why == "another title" && p.Texts.Count > 0 ? "To Paul" : "New", why == "no keyboard" ? Screen().State : Typing, why == "under the keyboard" ? 1500 : 1200));
+        var report = Act(engine, (tap ? """[{"do": "tap", "target": "[2]"}""" : """[{"do": "type", "target": "[2]", "text": "Marie"}""") + """, {"do": "type", "target": "[4]", "text": "Body"}]""");
+        Assert.Contains("✗ type: Target changed since look: nothing sent", report);
+        Assert.False(phone.Texts.ContainsKey(3));
+    }
+
+    [Fact]
+    public void AnEmptyFieldOfAnotherConversationIsNotTheOneNamed()
+    {
+        NativeScreen Chat(bool other) => Screen(Node(other ? "To Marie" : "To Paul", 0, 100, 1080, 190, "android.widget.TextView", extra: ""), Node("Marie", 0, 1000, 1080, 1100, id: "next"),
+            Node("", 0, 200, 1080, other ? 600 : 900, "android.widget.EditText", "body", "clickable='true'" + (other ? " focused='true'" : "")));
+        var (engine, phone, _, _) = Start((inputs, _) => inputs == 0 ? Chat(false) : Chat(true) with { State = Typing });
+        Assert.Contains("[3] EditText", Look(engine));
+        Assert.Contains("✗ type: Target changed since look: nothing sent", Act(engine, """[{"do": "tap", "target": "Marie"}, {"do": "type", "target": "[3]", "text": "secret for Paul"}]"""));
+        Assert.Equal("", phone.Typed);
+    }
+
+    private const string Icon = "\uE163";
+    private static void Fonts(ScriptedAdb adb, Func<byte[]> font, int size = 0)
+    {
+        adb.Answer = command => command == "pm path " + App ? "package:/data/app/x==/base.apk\n" : command.StartsWith("unzip -l ", StringComparison.Ordinal) ? $"     {(size > 0 ? size : AppIconsTests.Named((0xE163, "send")).Length)}  1981-01-01 01:01   assets/fonts/icons.ttf\n" : null;
+        adb.Bytes = _ => font();
+    }
+
+    [Theory]
+    [InlineData(3)]     // what the archive says, and no font
+    [InlineData(100)]   // cut short on the way
+    public void AnUnreadableFontNeitherFailsALookNorLosesTheReportOfATap(int size)
+    {
+        var (engine, _, adb, _) = Start((_, _) => Screen(Page, Node(Icon, 900, 60, 1080, 160)));
+        Fonts(adb, () => [1, 2, 3], size);
+        Assert.Contains("Button \"" + Icon + "\" [click]", Look(engine));
+        var (other, _, tapped, _) = Start((inputs, _) => inputs == 0 ? Screen(Open) : Screen(Page, Node(Icon, 900, 60, 1080, 160)));
+        Fonts(tapped, () => [1, 2, 3], size);
+        Assert.StartsWith("✓ tap", Act(other, """[{"do": "tap", "target": "Open"}]"""));
+        Assert.Single(tapped.Sent);
+        // Not tried again at each look.
+        Look(other);
+        Assert.Single(tapped.Commands, c => c.StartsWith("unzip -p", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("zz broken")]
+    [InlineData("E163 a\nE163 b")]
+    [InlineData("FFFFFFFFFF send")]
+    public void ADamagedFileOfIconNamesIsReadAgainFromTheApp(string damaged)
+    {
+        var (engine, phone, adb, state) = Start((_, _) => Screen(Page, Node(Icon, 900, 60, 1080, 160)));
+        Fonts(adb, () => AppIconsTests.Named((0xE163, "send")));
+        Assert.Contains("(icon: send)", Look(engine));
+        var file = Directory.GetFiles(Path.Join(state, "icons")).Single();
+        File.WriteAllText(file, damaged);
+        Assert.Contains("(icon: send)", Look(new NativeEngine(adb, phone, state, () => new HeldControl(phone))));
+        Assert.Equal("E163 send", File.ReadAllText(file).Trim());
+    }
+
+    [Fact]
+    public void AFontThatDoesNotArriveLeavesThePhoneConnected()
+    {
+        var (engine, _, adb, _) = Start((_, _) => Screen(Page, Node(Icon, 900, 60, 1080, 160)));
+        adb.Serial = "192.0.2.67:33915";
+        // What a read that times out does in the real client: the link passes for lost, and a wireless one is closed.
+        Fonts(adb, () => { adb.ConnectionLost(adb.SelectedSerial); throw new TimeoutException("fonts"); });
+        Assert.Contains("[1] Button", Look(engine));
+        Assert.Contains(adb.Commands, c => c.StartsWith("unzip -p", StringComparison.Ordinal));
+        Assert.Equal("192.0.2.67:33915", adb.SelectedSerial);
+        Assert.DoesNotContain(adb.Commands, c => c.StartsWith("host disconnect", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ALookDoesNotWaitForASlowFontWhoseNamesComeLater()
+    {
+        using var arrived = new ManualResetEventSlim();
+        var (engine, _, adb, _) = Start((_, _) => Screen(Page, Node(Icon, 900, 60, 1080, 160)));
+        Fonts(adb, () => { arrived.Wait(3000); return AppIconsTests.Named((0xE163, "send")); });
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.DoesNotContain("icon:", Look(engine));
+        Assert.True(clock.ElapsedMilliseconds < 2000, clock.ElapsedMilliseconds + " ms");
+        arrived.Set();
+        Assert.True(SpinWait.SpinUntil(() => Look(engine).Contains("(icon: send)", StringComparison.Ordinal), 5000));
+    }
+
+    [Fact]
+    public void AScreenThatFailsInAnyWayAfterATapKeepsItsReport()
+    {
+        var (engine, _, adb, _) = Start((inputs, _) => inputs == 0 ? Screen(Open) : throw new FormatException("unexpected"));
+        var report = Act(engine, """[{"do": "tap", "target": "Open"}]""");
+        Assert.StartsWith("? tap: sent", report);
+        Assert.Contains("Screen not read after the gestures", report);
+        Assert.Single(adb.Sent);
+    }
+
+    [Fact]
+    public void ChangesTellALabelThatItsButtonNoLongerSays()
+    {
+        static string Label(string text, int left) => Node(text, left, 120, left + 80, 180, "android.widget.TextView", extra: "");
+        var rows = string.Concat(Enumerable.Range(0, 12).Select(i => Node("Row " + i, 0, 300 + 100 * i, 1080, 390 + 100 * i, id: "r" + i)));
+        var (engine, _, _, _) = Start((inputs, _) => Screen(Node("", 0, 100, 1080, 200, "android.view.ViewGroup", "row", desc: inputs == 0 ? "Paul, Friday" : "Conversation row", inside: Label("Paul", 10) + Label("Friday", 200)), rows));
+        Assert.DoesNotContain("TextView", Look(engine));
+        var changes = Act(engine, """[{"do": "tap", "target": "Row 1"}]""", "changes");
+        Assert.Contains("+ [2] TextView \"Paul\"", changes);
+        Assert.Contains("+ [3] TextView \"Friday\"", changes);
+        Assert.Contains("12 unchanged", changes);
+        // That list was only told by its changes: the next one is not said to have been sent.
+        Assert.Contains("\"Row 11\"", Act(engine, """[{"do": "wait", "timeout": 0.1}]"""));
+    }
+
+    [Fact]
+    public void AListWhoseCallWasCancelledIsNotSaidToBeHeld()
+    {
+        using var cancelled = new CancellationTokenSource();
+        var drop = false;
+        var rows = Enumerable.Range(0, 9).Select(i => Node("Row " + i, 0, 100 * i, 1080, 100 * i + 90, id: "r" + i)).ToArray();
+        var (engine, _, _, _) = Start((_, _) =>
+        {
+            if (drop)
+                cancelled.Cancel();
+            return Screen(rows);
+        });
+        var prior = NativeSafety.Cancellation.Value;
+        try
+        {
+            NativeSafety.Cancellation.Value = cancelled.Token;
+            drop = true;
+            Assert.Contains("\"Row 8\"", Look(engine));
+        }
+        finally { NativeSafety.Cancellation.Value = prior; }
+        drop = false;
+        Assert.Contains("\"Row 8\"", Act(engine, """[{"do": "wait", "timeout": 0.1}]"""));
     }
 
     [Fact]
     public void AnIconIsNamedByTheFontsOfItsAppAndStaysAButtonWithoutAName()
     {
         const string Glyph = "\uE163";
+        var (send, display) = (AppIconsTests.Named((0xE163, "send")), AppIconsTests.Named((0xE163, "display"), (0xE164, "other")));
         var (engine, _, adb, state) = Start((_, _) => Screen(Page, Node(Glyph, 900, 60, 1080, 160, "android.view.ViewGroup"), Node("Hello", 0, 1700, 900, 1800, "android.widget.EditText", "body", "clickable='true' focused='true'"), Node("Close", 0, 60, 100, 160)));
-        adb.Answer = command => command == "pm path " + App ? "package:/data/app/x==/base.apk\n" : command.StartsWith("unzip -l ", StringComparison.Ordinal) ? "     100  1981-01-01 01:01   assets/fonts/icons.ttf\n" : null;
-        adb.Bytes = _ => AppIconsTests.Named((0xE163, "send"));
-        Assert.Contains("ViewGroup \"" + Glyph + "\" (icon: send) [click]", Look(engine));
+        adb.Answer = command => command == "pm path " + App ? "package:/data/app/x==/base.apk\n" : command.StartsWith("unzip -l ", StringComparison.Ordinal) ? $"     {send.Length}  1981-01-01 01:01   assets/fonts/icons.ttf\n     {display.Length}  1981-01-01 01:01   res/a.ttf\n" : null;
+        adb.Bytes = _ => [.. send, .. display];
+        Assert.Contains("ViewGroup \"" + Glyph + "\" (icon: display or send) [click]", Look(engine));
         Look(engine);
         Assert.Single(adb.Commands, c => c.StartsWith("unzip -p", StringComparison.Ordinal));
         // Read again by another server: from the PC.

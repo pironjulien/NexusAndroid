@@ -11,9 +11,9 @@ internal static class Tuning
     /// <summary>The same, when the next step waits for what the gesture brings (26/12/2026: a shop page that took over 600 ms to
     /// open cost its wait and a turn, in the three paid rehearsals).</summary>
     internal static int SettleAwaitedMs = 5000;
-    /// <summary>The names of an app's icons, read once from its fonts (5 MB, 0.3 s on the emulator): the longest the first list waits
-    /// for them.</summary>
-    internal static int IconsMs = 4000;
+    /// <summary>The names of an app's icons, read once from its fonts beside the look: the longest the first list waits for them, and
+    /// the longest the read goes on before it is given up.</summary>
+    internal static int IconsWaitMs = 500, IconsMs = 4000;
     /// <summary>Pause between two reads while waiting for the screen to settle.</summary>
     internal static int SettlePollMs = 30;
     /// <summary>The effect is returned as soon as it is read (false) or once two reads agree (true). Bench 2026-11-06:

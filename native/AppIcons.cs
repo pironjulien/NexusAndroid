@@ -13,6 +13,7 @@ internal static class AppIcons
 {
     /// <summary>All the fonts of one app together: a dozen icon libraries weigh 5 MB.</summary>
     internal const int MaxBytes = 16_000_000;
+    private const int MaxSteps = 2_000_000;
     internal static bool IsPrivate(int rune) => rune is >= 0xE000 and <= 0xF8FF or >= 0xF0000 and <= 0x10FFFD;
 
     /// <summary>The fonts of an APK, from `unzip -l`.</summary>
@@ -43,6 +44,13 @@ internal static class AppIcons
     private static Dictionary<int, string> Read(byte[] font)
     {
         int U16(int at) => BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(at, 2));
+        // What is counted in the file is not trusted: the largest fonts (65,000 glyphs, mapped twice) stay far below.
+        var steps = 0;
+        void Work(int more)
+        {
+            if (more < 0 || (steps += Math.Min(more, MaxSteps)) >= MaxSteps)
+                throw new InvalidDataException("Unreadable font: too much to read");
+        }
         int I32(int at) => checked((int)BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(at, 4)));
         var tables = new Dictionary<string, (int At, int Length)>();
         for (var i = 0; i < U16(4); i++)
@@ -62,6 +70,7 @@ internal static class AppIcons
                 for (var g = 0; g < I32(at + 12); g++)
                 {
                     var (first, last, glyph) = (I32(at + 16 + 12 * g), I32(at + 20 + 12 * g), I32(at + 24 + 12 * g));
+                    Work(1 + Math.Clamp(last - first, 0, 0xFFFF));
                     for (var rune = Math.Max(first, 0x20); rune <= Math.Min(last, Math.Min(first + 0xFFFF, 0x10FFFD)); rune++)
                         Map(rune, glyph + rune - first);
                 }
@@ -71,6 +80,7 @@ internal static class AppIcons
                 for (var s = 0; s < twice; s += 2)
                 {
                     var (last, first, delta, offset) = (U16(at + 14 + s), U16(at + 16 + twice + s), U16(at + 16 + 2 * twice + s), U16(at + 16 + 3 * twice + s));
+                    Work(1 + Math.Max(0, last - first));
                     for (var rune = first; rune <= last && rune < 0xFFFF; rune++)
                     {
                         var glyph = offset == 0 ? rune : U16(at + 16 + 3 * twice + s + offset + 2 * (rune - first));
@@ -104,6 +114,7 @@ internal static class AppIcons
                 var lookup = lookups + U16(lookups + 2 + 2 * l);
                 for (var s = 0; s < U16(lookup + 4); s++)
                 {
+                    Work(1);
                     var (kind, table) = (U16(lookup), lookup + U16(lookup + 6 + 2 * s));
                     if (kind == 7)
                         (kind, table) = (U16(table + 2), table + I32(table + 4));
@@ -113,9 +124,11 @@ internal static class AppIcons
                     for (var f = 0; f < Math.Min(U16(table + 4), firsts.Count); f++)
                     {
                         var set = table + U16(table + 6 + 2 * f);
+                        Work(1);
                         for (var g = 0; g < U16(set); g++)
                         {
                             var ligature = set + U16(set + 2 + 2 * g);
+                            Work(1 + U16(ligature + 2));
                             var parts = Enumerable.Range(0, Math.Max(0, U16(ligature + 2) - 1)).Select(c => U16(ligature + 4 + 2 * c)).Prepend(firsts[f]).ToList();
                             if (parts.All(letters.ContainsKey))
                                 names.TryAdd(U16(ligature), string.Concat(parts.Select(c => letters[c])));
@@ -125,8 +138,18 @@ internal static class AppIcons
             }
             return names;
         }
-        List<int> Covered(int at) => U16(at) == 1 ? Enumerable.Range(0, U16(at + 2)).Select(i => U16(at + 4 + 2 * i)).ToList()
-            : Enumerable.Range(0, U16(at + 2)).SelectMany(i => Enumerable.Range(U16(at + 4 + 6 * i), Math.Max(0, U16(at + 6 + 6 * i) - U16(at + 4 + 6 * i) + 1))).ToList();
+        List<int> Covered(int at)
+        {
+            var glyphs = new List<int>();
+            for (var i = 0; i < U16(at + 2); i++)
+            {
+                var (first, last) = U16(at) == 1 ? (U16(at + 4 + 2 * i), U16(at + 4 + 2 * i)) : (U16(at + 4 + 6 * i), U16(at + 6 + 6 * i));
+                Work(1 + Math.Max(0, last - first));
+                for (var glyph = first; glyph <= last; glyph++)
+                    glyphs.Add(glyph);
+            }
+            return glyphs;
+        }
     }
 
     /// <summary>Words, or "": "uniE601" and "glyph12" say nothing. An app's file is data: letters, digits and hyphens only.</summary>

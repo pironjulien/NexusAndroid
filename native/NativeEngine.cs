@@ -28,7 +28,7 @@ public sealed partial class NativeEngine
         public int ImageWidth, ImageHeight, NextId = 1;
         public bool CoordinatesValid = true;
         public (string Key, byte[] Thumbnail)? Sent;
-        // The last whole list the agent was given, or can rebuild from the changes it was told.
+        // The last whole list the agent was given, null when it was only told changes since.
         public string? Listed;
     }
 
@@ -245,6 +245,9 @@ public sealed partial class NativeEngine
                     NativeJournal.Write("release", null, "✗", 0, e);
                 }
             }
+            // The client dropped this call: the list it gave was never received.
+            if (NativeSafety.Cancellation.Value.IsCancellationRequested)
+                Current.Listed = null;
             verifiedHardwareForOperation = "";
             wordless = spoken = false;
             adb.RequestedSerial = null;
@@ -597,22 +600,23 @@ public sealed partial class NativeEngine
         if (show == "changes" && previous.Count > 0 && before == Foreground(screen))
         {
             var differences = new List<string>();
+            // Labels their button said, never listed: new to the reader once it no longer says them.
+            var heldBefore = ScreenParser.Repeated(previous);
             foreach (var element in filtered)
             {
                 var old = previous.FirstOrDefault(e => e.Id == element.Id);
-                if (old is null)
+                if (old is null || heldBefore.Contains(old.Id))
                     differences.Add("+ " + ScreenParser.FormatCompactTree([element], imageScale, Current.ScaleY, Icon).TrimEnd());
                 else if (Changed(old, element))
                     differences.Add("~ " + ScreenParser.FormatCompactTree([element], imageScale, Current.ScaleY, Icon).TrimEnd());
             }
 
-            var heldBefore = ScreenParser.Repeated(previous);
             foreach (var old in previous.Where(p => !heldBefore.Contains(p.Id) && elements.All(e => e.Id != p.Id)))
             {
                 differences.Add("- [" + old.Id[1..] + "] removed");
             }
 
-            var kept = filtered.Count(e => previous.FirstOrDefault(p => p.Id == e.Id) is { } old && !Changed(old, e));
+            var kept = filtered.Count(e => !heldBefore.Contains(e.Id) && previous.FirstOrDefault(p => p.Id == e.Id) is { } old && !Changed(old, e));
             if (differences.Count * 10 <= Math.Max(filtered.Count, previous.Count) * 6)
                 tree = (differences.Count > 0 ? string.Join('\n', differences) : "No visible element changed") + $"\n{kept} unchanged";
         }
@@ -622,7 +626,8 @@ public sealed partial class NativeEngine
                 return show == "image" ? "" : list;
             var whole = Listed();
             var held = answer && alone && Current.Listed == whole && whole.Length > ShortList && list == whole;
-            Current.Listed = whole;
+            // Changes leave out small moves: after them, only a list already held is still known.
+            Current.Listed = list == whole || Current.Listed == whole ? whole : null;
             return held ? "List unchanged since the last one sent, [N] included (not sent again; look gives it)\n" : list;
         }
         var hints = LookHints(screen, elements);
@@ -676,7 +681,7 @@ public sealed partial class NativeEngine
         return output;
     }
     // The names of the icons of each app, as its fonts give them; empty while they are not read or when it has none.
-    private readonly Dictionary<string, (Dictionary<int, string> Names, DateTime Until)> icons = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (Dictionary<int, string> Names, DateTime Until)> icons = [];
     // An id already says what the button is ("navigation.header.back").
     private static string IconsOf(UiElement e) => e.ResourceId.Length > 0 || HasName(e.Text + " " + e.ContentDesc) || e.Editable || e.IsOcr ? "" : e.Text + e.ContentDesc;
     /// <summary>What the icons of an element without a name nor an id are called, "" when one of them is not known.</summary>
@@ -687,7 +692,8 @@ public sealed partial class NativeEngine
     }
     private string IconNote(UiElement? target) => target is not null && Icon(target) is { Length: > 0 } name ? $"; its icon, by its name in the app's fonts: {name}" : "";
     /// <summary>Reads the names of the icons of the app in front, the first time it draws a button with one: once per version of the
-    /// app, then from the PC. Never a failed look: without them the list is what it was.</summary>
+    /// app, then from the PC. Beside the look, which waits for them a moment at most: later ones name the icons of the next list. A
+    /// read that fails or takes too long leaves the list, the answer and the link with the phone as they are.</summary>
     private void LoadIcons(List<UiElement> elements)
     {
         var package = elements.Where(e => e.Window == 0 && IconsOf(e).EnumerateRunes().Any(r => AppIcons.IsPrivate(r.Value))).Select(e => e.PackageName).FirstOrDefault("");
@@ -695,44 +701,69 @@ public sealed partial class NativeEngine
         if (!Regex.IsMatch(package, @"\A[\w.]+\z") || AndroidPolicy.IsProtectedPackage(package) || icons.TryGetValue(key, out var known) && known.Until > DateTime.UtcNow)
             return;
         icons[key] = ([], DateTime.UtcNow.AddMinutes(10));
-        try
+        var phone = adb.SelectedSerial;
+        Task.Run(() =>
         {
-            // The path of an app changes with each of its versions.
-            var apk = Shell("pm", "path", package).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("package:", StringComparison.Ordinal) && l.EndsWith("/base.apk", StringComparison.Ordinal))?[8..] ?? "";
-            if (!Regex.IsMatch(apk, @"\A/[\w./~=+-]+\z"))
-                return;
-            var root = Path.Join(stateRoot, "icons");
-            var saved = Path.Join(root, $"{package}-{Hash("icons-3|" + apk)[..12]}.txt");
-            if (File.Exists(saved))
-                icons[key] = (File.ReadLines(saved).Select(l => l.Split(' ', 2)).Where(p => p.Length == 2).ToDictionary(p => int.Parse(p[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture), p => p[1]), DateTime.UtcNow.AddMinutes(10));
-            else
+            // The call that started this read may end before it, and a slow font says nothing of the link: it stays open.
+            NativeSafety.Cancellation.Value = default;
+            AdbClient.KeepLink.Value = true;
+            try
             {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                var fonts = AppIcons.Listed(Shell("unzip", "-l", apk));
-                if (fonts.Sum(f => (long)f.Size) > AppIcons.MaxBytes)
-                    return;
-                var read = new List<Dictionary<int, string>>();
-                foreach (var (path, _) in fonts)
-                {
-                    NativeSafety.StopGuard();
-                    // A slow link gives up: a font left out could hide that a name is not the only one.
-                    var left = Tuning.IconsMs - (int)clock.ElapsedMilliseconds;
-                    if (left <= 0)
-                        throw new TimeoutException("the fonts of the app take too long to read");
-                    read.Add(AppIcons.Names(adb.ExecOut($"unzip -p '{apk}' '{path}'", left)));
-                }
-                var names = AppIcons.Merge(read);
-                icons[key] = (names, DateTime.UtcNow.AddMinutes(10));
-                Directory.CreateDirectory(root);
-                File.WriteAllLines(saved, names.OrderBy(p => p.Key).Select(p => p.Key.ToString("X", CultureInfo.InvariantCulture) + " " + p.Value));
-                Tools.DeleteUnused(root, package + "-????????????.txt", keep: saved);
+                icons[key] = (ReadIcons(package, phone), DateTime.UtcNow.AddMinutes(10));
             }
-        }
-        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or FormatException or InvalidOperationException and not NativeSafety.EmergencyStop)
+            catch (Exception e) when (NativeSafety.Recoverable(e))
+            {
+                icons[key] = ([], DateTime.UtcNow.AddHours(1));
+                NativeJournal.Engine("icon names not read (list without them)", e);
+            }
+        }).Wait(Tuning.IconsWaitMs);
+    }
+    private Dictionary<int, string> ReadIcons(string package, string? phone)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // What is left for the next command. Given up when late (a font left out could hide that a name is not the only one),
+        // or when another phone was selected meanwhile.
+        int Left()
         {
-            NativeJournal.Engine("icon names not read (list without them)", e);
-            icons[key] = ([], DateTime.UtcNow.AddHours(1));
+            NativeSafety.StopGuard();
+            var left = Tuning.IconsMs - (int)clock.ElapsedMilliseconds;
+            return left <= 0 ? throw new TimeoutException("the fonts of the app take too long to read")
+                : adb.SelectedSerial != phone ? throw new IOException("another phone was selected") : left;
         }
+        // The path of an app changes with each of its versions.
+        var apk = adb.Shell("pm path " + NativeSafety.Quote(package), Left()).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("package:", StringComparison.Ordinal) && l.EndsWith("/base.apk", StringComparison.Ordinal))?[8..] ?? "";
+        if (!Regex.IsMatch(apk, @"\A/[\w./~=+-]+\z"))
+            return [];
+        var root = Path.Join(stateRoot, "icons");
+        var saved = Path.Join(root, $"{package}-{Hash("icons-3|" + apk)[..12]}.txt");
+        if (File.Exists(saved))
+            try
+            {
+                return File.ReadLines(saved).Select(l => l.Split(' ', 2)).Where(p => p.Length == 2).ToDictionary(p => int.Parse(p[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture), p => p[1]);
+            }
+            catch (Exception e) when (e is FormatException or OverflowException or ArgumentException) { NativeJournal.Engine("damaged file of icon names, read again from the app", e); }
+        var fonts = AppIcons.Listed(adb.Shell("unzip -l " + NativeSafety.Quote(apk), Left()));
+        var size = fonts.Sum(f => (long)f.Size);
+        if (size > AppIcons.MaxBytes)
+            return [];
+        // All in one command (0.2 s for the 36 fonts of Mattermost on the emulator, 2 s one by one): they come one after the
+        // other in the order of the archive, which is the order of the list.
+        var data = fonts.Count == 0 ? [] : adb.ExecOut($"unzip -p '{apk}' " + string.Join(' ', fonts.Select(f => $"'{f.Path}'")), Left());
+        if (data.Length != size)
+            throw new InvalidDataException("the fonts of the app did not come whole");
+        var (read, at) = (new List<Dictionary<int, string>>(), 0);
+        foreach (var font in fonts)
+        {
+            read.Add(AppIcons.Names(data[at..(at + font.Size)]));
+            at += font.Size;
+        }
+        var names = AppIcons.Merge(read);
+        Left();
+        Directory.CreateDirectory(root);
+        File.WriteAllLines(saved + ".new", names.OrderBy(p => p.Key).Select(p => p.Key.ToString("X", CultureInfo.InvariantCulture) + " " + p.Value));
+        File.Move(saved + ".new", saved, overwrite: true);
+        Tools.DeleteUnused(root, package + "-????????????.txt", keep: saved);
+        return names;
     }
     private const int ListedElements = 300;
     // A list this short costs no more than saying that it did not change.
@@ -857,14 +888,28 @@ public sealed partial class NativeEngine
         NativeJournal.Engine("[N] target moved since look, followed");
         return now[0];
     }
-    /// <summary>The field a [N] named, that only grew or shrank: the keyboard that comes up takes its lower part (the body of a
-    /// mail, under a subject just typed). Same place in the tree, same corner, same words, and the only one so.</summary>
-    private static UiElement? Resized(UiElement element, List<UiElement> fresh) => !element.Editable || element.IsOcr || element.Web >= 0 || element.ZPath.Length == 0 ? null
-        : fresh.Where(e => e.Editable && !e.IsOcr && SameNode(e, element) && e.Left == element.Left && e.Top == element.Top && e.RawText == element.RawText && e.RawDescription == element.RawDescription && e.Text == element.Text
-            && e.ShowingHint == element.ShowingHint && e.IsPassword == element.IsPassword && e.Enabled == element.Enabled).ToList() is [var now] ? now : null;
+    /// <summary>The field a [N] named, whose lower part the keyboard took (the body of a mail, under a subject just typed): same
+    /// place in the tree, same corner, same words, the only one so, and now above the keyboard. An empty field there is also what
+    /// another chat shows: the step just before must have typed in this page, still there with its text, and everything that
+    /// stands above the field must be what the look or the steps since left.</summary>
+    private UiElement? Resized(UiElement element, List<UiElement> fresh, NativeScreen? screen)
+    {
+        if (edited is not var (_, left) || screen is null || Keyboard(screen) is not { } keys || !element.Editable || element.IsOcr || element.Web >= 0 || element.ZPath.Length == 0)
+            return null;
+        static bool Same(UiElement a, UiElement b) => SameNode(a, b) && SamePlace(a, b) && a.RawText == b.RawText && a.RawDescription == b.RawDescription && a.ShowingHint == b.ShowingHint;
+        List<UiElement> Above(IEnumerable<UiElement> page) => page.Where(e => e.Window == element.Window && !e.IsOcr && e.Bottom <= element.Top && (e.Editable || (e.RawText + e.RawDescription).Trim().Length > 0)).ToList();
+        // A field may widen with the text typed in it: only its corner tells it from the look.
+        var above = Above(fresh);
+        if (!fresh.Any(e => Same(e, left)) || !above.All(e => last.Any(was => Same(e, was)) || written.Any(was => Same(e, was))) || !Above(last).All(was => above.Any(e => SameNode(e, was) && e.Left == was.Left && e.Top == was.Top)))
+            return null;
+        return fresh.Where(e => e.Editable && !e.IsOcr && SameNode(e, element) && e.Left == element.Left && e.Top == element.Top && e.Right == element.Right && e.Bottom < element.Bottom && e.Bottom <= keys.Top
+            && e.RawText == element.RawText && e.RawDescription == element.RawDescription && e.ShowingHint == element.ShowingHint && e.IsPassword == element.IsPassword && e.Enabled == element.Enabled).ToList() is [var now] ? now : null;
+    }
     // The field the step just before cleared or typed in, by the [N] of the look, as that step left it. Any other step in
     // between forgets it: an empty field at the same place is also what another chat, or a list that shifted, shows.
     private (string Id, UiElement Left)? edited;
+    // The fields that the steps in a row up to that one typed in, as each left them.
+    private readonly List<UiElement> written = [];
     private static bool SameNode(UiElement a, UiElement b) => a.ResourceId == b.ResourceId && a.ClassName == b.ClassName && a.PackageName == b.PackageName && a.ZPath == b.ZPath;
     private static bool SamePlace(UiElement a, UiElement b) => a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
     /// <summary>The field a [N] named, whose text the step just before changed: it must hold what that step left, where
@@ -884,10 +929,11 @@ public sealed partial class NativeEngine
             : before is var (seenId, was) && SameNode(was, named) && SamePlace(was, named) && was.RawText == named.RawText ? seenId : null;
         if (id is not null)
             edited = (id, left);
+        written.Add(left);
     }
     /// <summary>"send" names "com.example.app:id/send" too.</summary>
     private static bool SameId(string id, string asked) => id == asked || asked.Length > 0 && !asked.Contains('/') && id.EndsWith(":id/" + asked, StringComparison.Ordinal);
-    private (int X, int Y, UiElement? Element) Resolve(JsonNode? target, List<UiElement> fresh, string gesture = "tap", bool end = false)
+    private (int X, int Y, UiElement? Element) Resolve(JsonNode? target, List<UiElement> fresh, string gesture = "tap", bool end = false, NativeScreen? screen = null)
     {
         if (target is null)
             throw new ArgumentException("Missing target: use [N], visible text, id:resource-id or x,y");
@@ -900,7 +946,7 @@ public sealed partial class NativeEngine
                 throw new InvalidOperationException("Stale [N] reference: look again");
             element = last.SingleOrDefault(e => e.Id == "e" + text.Trim('[', ']')) ?? throw new ArgumentException("Unknown [N] reference");
             var matches = fresh.Where(e => e.ResourceId == element.ResourceId && e.RawText == element.RawText && e.ClassName == element.ClassName && e.PackageName == element.PackageName && e.Left == element.Left && e.Top == element.Top && e.Right == element.Right && e.Bottom == element.Bottom && e.ZPath == element.ZPath).ToList();
-            element = (matches.Count == 1 ? matches[0] : Edited(element, fresh) ?? Resized(element, fresh) ?? Slid(element, fresh)) ?? throw new InvalidOperationException("Target changed since look: nothing sent; look again");
+            element = (matches.Count == 1 ? matches[0] : Edited(element, fresh) ?? Resized(element, fresh, screen) ?? Slid(element, fresh)) ?? throw new InvalidOperationException("Target changed since look: nothing sent; look again");
         }
         else if (Regex.Match(text, @"^\s*@?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$") is { Success: true } point)
         {
@@ -1360,6 +1406,7 @@ public sealed partial class NativeEngine
         var (steps, templates) = ActSteps(args);
         var run = new ActRun();
         edited = null;
+        written.Clear();
         var routinePackage = remember.Length > 0 ? Foreground(Read()) : "";
         var index = 0;
         for (; index < steps.Count; index++)
@@ -1415,7 +1462,7 @@ public sealed partial class NativeEngine
         }
         // The reports of gestures already sent must reach the agent even when the screen cannot be read afterwards
         // (link lost): without them it would only see an error and could send them again.
-        catch (Exception e) when (run.Reports.Count > 0 && e is IOException or TimeoutException or (InvalidOperationException and not NativeSafety.EmergencyStop))
+        catch (Exception e) when (ScreenUnread(e))
         {
             run.AllVerified = false;
             view = Text("Screen not read after the gestures: " + e.Message + ". Check the link with phone, then look.");
@@ -1482,7 +1529,10 @@ public sealed partial class NativeEngine
         run.Sending = false;
         run.Sent = false;
         if (action is not ("type" or "clear"))
+        {
             edited = null;
+            written.Clear();
+        }
         // Each step's line names the way that step used; a step stopped before sending names none.
         if (NativeJournal.Current.Value is { } call)
             call.Step = null;
@@ -1604,7 +1654,9 @@ public sealed partial class NativeEngine
     }
     /// <summary>A wait that names nothing: a pause of its timeout. Agents that had no way to say so waited for a text that could
     /// not come ("zzz"), and got a failure, an image and the rest of their batch dropped (26 waits out of 153, 26/12/2026).</summary>
-    private static bool OnlyPauses(JsonObject step) => Str(step, "do") == "wait" && Str(step, "text").Trim().Length == 0 && !Bool(step, "gone");
+    private static bool OnlyPauses(JsonObject step) => Str(step, "do") == "wait" && !Bool(step, "gone") && WaitNames.All(name => step[name] is null);
+    // Where a wait may name what it waits for: text, or by mistake where other gestures do, which is refused and never a pause.
+    private static readonly string[] WaitNames = ["text", "target", "until", "to", "keys"];
     private static double Seconds(JsonObject step) => Math.Clamp(step["timeout"]?.GetValue<double>() ?? (OnlyPauses(step) ? 2 : 5), 0, 30);
     private NativeScreen Pause(JsonObject step)
     {
@@ -1626,7 +1678,7 @@ public sealed partial class NativeEngine
         var words = NativeSafety.Comparable(wanted);
         var named = Named(wanted);
         if (named is null && words.Length == 0)
-            throw new ArgumentException("wait needs the text to wait for: words, id:, desc: or /regular expression/");
+            throw new ArgumentException("wait needs the text to wait for, in text: words, id:, desc: or /regular expression/");
         var id = wanted.StartsWith("id:", StringComparison.Ordinal) ? wanted[3..] : null;
         // Only the app's tree holds these: it says them gone by itself, without a word on the screen.
         var inTree = id is not null || wanted.StartsWith("desc:", StringComparison.Ordinal);
@@ -1683,7 +1735,7 @@ public sealed partial class NativeEngine
         {
             try
             {
-                return Resolve(target, elements, action);
+                return Resolve(target, elements, action, screen: screen);
             }
             catch (Exception error) when (error is ArgumentException or InvalidOperationException && target is not null && !IsPoint(target) && !Regex.IsMatch(target.ToString(), @"^\[\d+\]$")
                 && !error.Message.StartsWith("Ambiguous", StringComparison.Ordinal) && clock.ElapsedMilliseconds < Tuning.LateTargetMs)
@@ -1720,7 +1772,7 @@ public sealed partial class NativeEngine
         }
         else
         {
-            (aim.X, aim.Y, aim.Element) = follows ? ResolveLate(step["target"], ref screen, ref elements, action) : Resolve(step["target"], elements, action);
+            (aim.X, aim.Y, aim.Element) = follows ? ResolveLate(step["target"], ref screen, ref elements, action) : Resolve(step["target"], elements, action, screen: screen);
         }
         if (action is "type" or "clear" && aim.Element?.Editable != true)
             throw new InvalidOperationException("Target is not an editable field");

@@ -31,7 +31,7 @@ Do not create a question card just to report progress.
    - Steps: `tap`, `long_press`, `double_tap`, `type` (accents and emoji work; `target` = field to tap first),
      `clear`, `key` (`back`, `home`, `recent`, arrows; `enter` needs `confirm=true` and an accord, except in a browser's address bar, Firefox apart), `scroll` (`direction` = reading
      direction; about a third of the screen per notch, stopping where the finger stops, no fling; `until="Battery"` goes on until
-     that shows: one step instead of several calls, and the next step can press it by its full name), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`: words, `id:`, `desc:` or `/pattern/`, so `/Sent|Failed/` waits for either; `gone=true` until it leaves; no `text` = a pause of `timeout` seconds, never a text that cannot come), `open_url`.
+     that shows: one step instead of several calls, and the next step can press it by its full name), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`: words, `id:`, `desc:` or `/pattern/`, so `/Sent|Failed/` waits for either; `gone=true` until it leaves; nothing named = a pause of `timeout` seconds, never a text that cannot come), `open_url`.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says
      so; nothing to do yourself. A point given as `x,y` on the keyboard is refused: use `type`, or `key`.
    - `(over the app: <package>)`: a notification or another app's window on top. What it covers is refused, and

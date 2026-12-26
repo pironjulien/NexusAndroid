@@ -79,6 +79,18 @@ public sealed class AppIconsTests
     }
 
     [Fact]
+    public void AFontThatClaimsTooMuchIsGivenUpAtOnce()
+    {
+        // 40,000 groups that each cover 65,536 characters: minutes of work in half a megabyte.
+        const int Groups = 40_000;
+        var group = U32(0xF0000, 0xFFFFF, 1);
+        byte[] cmap = [.. U16(0, 1, 3, 10), .. U32(12), .. U16(12, 0), .. U32(16 + 12 * Groups, 0, Groups), .. Enumerable.Repeat(group, Groups).SelectMany(g => g)];
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Throws<InvalidDataException>(() => AppIcons.Names(Font(("cmap", cmap))));
+        Assert.True(clock.ElapsedMilliseconds < 2000, clock.ElapsedMilliseconds + " ms");
+    }
+
+    [Fact]
     public void OnlyFontsOfTheAppAreListed() => Assert.Equal([("assets/fonts/Material Icons.ttf", 356840), ("res/font/a_b.otf", 12)], AppIcons.Listed(
         "Archive:  base.apk\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n   356840  1981-01-01 01:01   assets/fonts/Material Icons.ttf\n       12  1981-01-01 01:01   res/font/a_b.otf\n        9  1981-01-01 01:01   assets/x'; rm -rf y.ttf\n        9  1981-01-01 01:01   lib/x.so\n"));
 }

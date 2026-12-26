@@ -310,7 +310,7 @@ public sealed partial class NativeEngine
     }
     /// <summary>A screen that cannot be read once an intent or a gesture has left: the result of what was sent must still
     /// reach the agent. An emergency stop and a cancelled call still end it.</summary>
-    private static bool ScreenUnread(Exception e) => e is IOException or TimeoutException or (InvalidOperationException and not NativeSafety.EmergencyStop);
+    private static bool ScreenUnread(Exception e) => NativeSafety.Recoverable(e) && e is not (NativeSafety.EmergencyStop or OperationCanceledException);
     /// <summary>The screen after something already sent. An image refused (the screen moved during the capture) falls back
     /// to the element list alone; Read is false when nothing could be read, so the last elements are not this screen.</summary>
     private (JsonObject View, bool Read) LookAfter(string show)
