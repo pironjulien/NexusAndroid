@@ -760,8 +760,10 @@ public sealed partial class NativeEngine
         var names = AppIcons.Merge(read);
         Left();
         Directory.CreateDirectory(root);
-        File.WriteAllLines(saved + ".new", names.OrderBy(p => p.Key).Select(p => p.Key.ToString("X", CultureInfo.InvariantCulture) + " " + p.Value));
-        File.Move(saved + ".new", saved, overwrite: true);
+        // Its own name: another server of this PC may read the same app at the same moment.
+        var written = $"{saved}.{Environment.ProcessId}.new";
+        File.WriteAllLines(written, names.OrderBy(p => p.Key).Select(p => p.Key.ToString("X", CultureInfo.InvariantCulture) + " " + p.Value));
+        File.Move(written, saved, overwrite: true);
         Tools.DeleteUnused(root, package + "-????????????.txt", keep: saved);
         return names;
     }

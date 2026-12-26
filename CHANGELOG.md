@@ -10,7 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A button without an id that only an icon font draws, as in many React Native apps, is listed with the name that the app's own
   font gives its icon: `(icon: attachment)`. The fonts are read on the phone once per version of the app and the names
   kept on the PC. The first list waits half a second for them at most (0.2 to 0.35 s on the emulator), then goes without: they come
-  with a later one. A font that is damaged or slow to arrive changes nothing else, neither the answer nor the link with the phone.
+  with a later one. A font that is damaged or slow to arrive changes neither the answer nor the link with the phone; on a very slow link, the calls
+  made while it is read (4 s at most) take longer.
   An icon that two or three fonts of the app name differently keeps their names (`display or
   send`). No safeguard relies on that name: such a button asks for the same agreement as before, whose summary now tells the
   icon too.
