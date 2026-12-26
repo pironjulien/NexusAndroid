@@ -170,7 +170,7 @@ public sealed partial class ActReportTests
         {
             var (engine, _, adb, _) = Start((_, _) => Over(page, window) with { Image = Picture() });
             engine.OcrReader = _ => [];
-            var number = Regex.Match(Look(engine), @"\[(\d+)\] (?:SurfaceView|FrameLayout)[^\n]*#" + Regex.Escape(App) + ":id/surface").Groups[1].Value;
+            var number = Regex.Match(Look(engine), @"\[(\d+)\] (?:SurfaceView|FrameLayout)[^\n]*#surface").Groups[1].Value;
             Assert.Equal(window.Contains(":id/surface", StringComparison.Ordinal), number.Length > 0);
             foreach (var target in new[] { "540,1000", "540,1060" }.Concat(number.Length > 0 ? ["id:surface", $"[{number}]"] : Array.Empty<string>()))
                 foreach (var gesture in new[] { "tap", "long_press", "double_tap", "swipe", "drag" })

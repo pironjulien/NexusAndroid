@@ -317,7 +317,7 @@ public sealed partial class NativeEngine
     {
         try
         {
-            return (Look(new JsonObject { ["show"] = show }), true);
+            return (Look(new JsonObject { ["show"] = show }, answer: true), true);
         }
         catch (Exception e) when (ScreenUnread(e))
         {
@@ -454,10 +454,15 @@ public sealed partial class NativeEngine
         if (verified && Str(args, "then", "auto") != "none")
             StandStill(front);
         var view = LookAfter(Str(args, "then", "auto")).View;
-        view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(note + "\n" + output) });
+        view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(verified ? note + Reached(output, precise: action.Length > 0 || data.Length > 0) : note + "\n" + output) });
         return view;
     }
-    /// <summary>An app just opened slides in, then draws its first page: told once two reads agree, for a moment at most.</summary>
+    /// <summary>Of what `am start` prints, once the app is read back in front: the screen reached, when one was asked for. Its
+    /// timings and the intent sent say nothing more.</summary>
+    private static string Reached(string output, bool precise) =>
+        precise && Regex.Match(output, @"(?m)^Activity: \S+") is { Success: true } activity ? "\n" + activity.Value : "";
+    /// <summary>An app just opened slides in, then draws its first page: told once two reads agree, for a moment at most. A
+    /// screen with nothing to press, write in or scroll (a logo) is not that page yet.</summary>
     private void StandStill(string front)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -465,7 +470,7 @@ public sealed partial class NativeEngine
         while (true)
         {
             var screen = Read(ocr: false);
-            var drawn = HasTree(screen) && Elements(screen).Any(e => e.Window == 0);
+            var drawn = HasTree(screen) && Elements(screen).Any(e => e.Window == 0 && (e.Clickable || e.Scrollable || e.Editable));
             if (Foreground(screen) != front || drawn && screen.Xml == seen || clock.ElapsedMilliseconds >= (drawn ? Tuning.LaunchStillMs : Tuning.LaunchEmptyMs))
                 return;
             seen = drawn ? screen.Xml : null;

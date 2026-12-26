@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- A button without an id that only an icon font draws, as in many React Native apps, is listed with the name that the app's own
+  font gives its icon: `(icon: attachment)`. The fonts are read on the phone once per version of the app (1.4 s on the emulator)
+  and the names kept on the PC. An icon that two or three fonts of the app name differently keeps their names (`display or
+  send`). No safeguard relies on that name: such a button asks for the same agreement as before, whose summary now tells the
+  icon too.
+- `act`: `wait` without `text` is a pause of `timeout` seconds (2 by default). It was refused, and agents waited for a text that
+  could not come: a failure, an image, and the rest of the batch dropped.
+
+### Changed
+- Shorter lists, by 29 to 57 % on the first screen of ten apps: the labels that make up the name of
+  the button holding them are no longer listed again (they stay targets), the class of an element without words is told once,
+  and an id of the app is shown without its package (`#send`; `id:` still takes both forms).
+- `act` and `launch` no longer send again a list identical to the last one the session received, for example when an
+  agreement is asked: the answer says so. `look` always gives it, and stateless HTTP clients always get it.
+- `launch` tells the app opened, without the output of Android's `am start`, and no longer stops at the logo that an app shows
+  first: it waits up to 2.5 s for something to press, to scroll or to write in.
+- A gesture followed by a `wait` is given the time of that wait, 5 s at most, to show its effect. A page that took more than 0.6 s
+  to open was reported `~`, and the wait itself was dropped.
+
+### Fixed
+- A `/pattern/`, a `desc:` or a `query` written with a plain space did not find a text drawn with a non-breaking one ("Town Square",
+  "4:46 PM"), which looks the same in the list: the wait ran out with the text on the screen.
+- Several fields typed by their `[N]` in one `act`: "Target changed since look" on the field that the keyboard had made shorter
+  (the body of a mail).
+
 ## [1.4.1] - 2026-12-26
 
 ### Changed

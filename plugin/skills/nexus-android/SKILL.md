@@ -17,17 +17,21 @@ Do not create a question card just to report progress.
 2. `look` → numbered elements `[N] role "text" (description) = value [on|off|selected|disabled…] @x,y`, text first: the image (same `[N]` drawn on it,
    `marks`: `auto`, `all`, `none`) is joined only when nothing is readable, or on request (`show="both"` or
    `"image"`, `region` to zoom).
+   An image costs some 2,500 tokens: ask for it when the list does not say what you need. A button drawn with an icon font is named
+   by the app's own font: `(icon: attachment)`; "display or send" when two of its fonts disagree. That name is not a target, use `[N]`.
+   An id of the app shows short (`#send`), and `id:send` targets it.
    The header also says when a dialog is in front (what lies behind is not reachable), which routines exist for the app
    (`act(routine="name")`), and when the app offers
    AppFunctions, a structured path through `functions` that needs no screen.
-3. `act(steps=[...])` → several gestures in one call, stops at the first error, returns the updated screen (no `look` needed after it);
+3. `act(steps=[...])` → several gestures in one call, stops at the first error, returns the updated screen (no `look` needed after it;
+   "List unchanged" = the last list you were given still holds, its `[N]` too);
    `then="changes"` returns only what changed since the last list (added, changed, removed), numbers kept.
    - Target: `"[N]"` (brackets) from the last `look`, visible text (`"Settings"`), or `"x,y"` in pixels of the last
      full image.
    - Steps: `tap`, `long_press`, `double_tap`, `type` (accents and emoji work; `target` = field to tap first),
      `clear`, `key` (`back`, `home`, `recent`, arrows; `enter` needs `confirm=true` and an accord, except in a browser's address bar, Firefox apart), `scroll` (`direction` = reading
      direction; about a third of the screen per notch, stopping where the finger stops, no fling; `until="Battery"` goes on until
-     that shows: one step instead of several calls, and the next step can press it by its full name), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`: words, `id:`, `desc:` or `/pattern/`, so `/Sent|Failed/` waits for either; `gone=true` until it leaves), `open_url`.
+     that shows: one step instead of several calls, and the next step can press it by its full name), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`: words, `id:`, `desc:` or `/pattern/`, so `/Sent|Failed/` waits for either; `gone=true` until it leaves; no `text` = a pause of `timeout` seconds, never a text that cannot come), `open_url`.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says
      so; nothing to do yourself. A point given as `x,y` on the keyboard is refused: use `type`, or `key`.
    - `(over the app: <package>)`: a notification or another app's window on top. What it covers is refused, and

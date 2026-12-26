@@ -215,7 +215,62 @@ public static class ScreenParser
         return (0, 0, 0, 0);
     }
 
-    public static string FormatCompactTree(IEnumerable<UiElement> elements, double scaleX = 1, double scaleY = 1)
+    /// <summary>What the list says an element shows, "" when it says nothing of itself.</summary>
+    private static string Label(UiElement el)
+    {
+        var label = !string.IsNullOrEmpty(el.Text) ? $"\"{el.Text}\"" : !string.IsNullOrEmpty(el.ContentDesc) ? $"desc:\"{el.ContentDesc}\"" : "";
+        // The description names what the text does not say ("Mute" on a button showing "12:04"), once.
+        if (el.Text.Length > 0 && el.ContentDesc.Length > 0 && !NativeSafety.Comparable(el.Text).Contains(NativeSafety.Comparable(el.ContentDesc), StringComparison.Ordinal))
+            label += $" ({el.ContentDesc})";
+        // On and off already say what a switch's own state text repeats.
+        if (el.State.Length > 0 && !el.Checkable)
+            label += (label.Length > 0 ? " " : "") + $"= {el.State}";
+        return label;
+    }
+    /// <summary>An id of the app itself without its package, which the first line of the list gives: "id:" takes both forms.</summary>
+    private static string ShortId(UiElement el) =>
+        el.PackageName.Length > 0 && el.ResourceId.StartsWith(el.PackageName + ":id/", StringComparison.Ordinal) ? el.ResourceId[(el.PackageName.Length + 4)..] : el.ResourceId;
+    /// <summary>The labels of a button that is named by nothing else than the texts it holds (React Native joins them in the name of
+    /// the button, then lists each one again): left out of the list only, they stay targets. What a label alone tells stays:
+    /// something to press, a state of its own, a glyph with an id ("offline"). A button that says more, or less, than what it
+    /// holds keeps all of it.</summary>
+    internal static HashSet<string> Repeated(IReadOnlyList<UiElement> elements)
+    {
+        var repeated = new HashSet<string>();
+        var buttons = elements.Where(e => e.Clickable && !e.Scrollable && !e.Editable && !e.IsOcr && e.ZPath.Length > 0 && (e.Text.Length > 0 || e.ContentDesc.Length > 0)).ToList();
+        if (buttons.Count == 0)
+            return repeated;
+        foreach (var held in elements.Where(e => !e.IsOcr && Said(e).Length > 0).Select(e => (Inner: e, Button: buttons.Where(b => b.Window == e.Window && e.ZPath.StartsWith(b.ZPath + "/", StringComparison.Ordinal)).MaxBy(b => b.ZPath.Length)))
+                     .Where(p => p.Button is not null).GroupBy(p => p.Button!.Id, p => p))
+        {
+            var button = held.First().Button!;
+            var name = Label(button);
+            var left = $" {(name.StartsWith("desc:", StringComparison.Ordinal) ? name[5..] : name)} ";
+            var said = new List<UiElement>();
+            foreach (var (inner, _) in held.OrderByDescending(p => Said(p.Inner).Length))
+            {
+                var words = Said(inner);
+                for (var at = left.IndexOf(words, StringComparison.Ordinal); at >= 0; at = left.IndexOf(words, at + 1, StringComparison.Ordinal))
+                {
+                    var end = at + words.Length;
+                    if (char.IsLetterOrDigit(words[0]) && char.IsLetterOrDigit(left[at - 1]) || char.IsLetterOrDigit(words[^1]) && char.IsLetterOrDigit(left[end]))
+                        continue;
+                    left = left[..at] + "\0" + left[end..];
+                    said.Add(inner);
+                    break;
+                }
+            }
+            if (!left.Any(char.IsLetterOrDigit))
+                repeated.UnionWith(said.Where(e => !e.Clickable && !e.LongClickable && !e.Scrollable && !e.Editable && !e.Checkable && !e.Focused && !e.IsPassword && e.State.Length == 0
+                    && (e.Text.Length == 0 || e.ContentDesc.Length == 0 || e.Text == e.ContentDesc) && (e.ResourceId.Length == 0 || Said(e).Any(char.IsLetterOrDigit))
+                    && e.Enabled == button.Enabled && (button.Selected || !e.Selected)).Select(e => e.Id));
+        }
+        return repeated;
+        static string Said(UiElement e) => (e.Text.Length > 0 ? e.Text : e.ContentDesc).Trim();
+    }
+
+    /// <param name="icon">What the icon of an element without a name is called, "" when unknown.</param>
+    public static string FormatCompactTree(IEnumerable<UiElement> elements, double scaleX = 1, double scaleY = 1, Func<UiElement, string>? icon = null)
     {
         var sb = new StringBuilder();
         foreach (var el in elements)
@@ -237,16 +292,10 @@ public static class ScreenParser
                 flags.Add("disabled");
 
             string flagStr = flags.Count > 0 ? $" [{string.Join(",", flags)}]" : "";
-            string label = !string.IsNullOrEmpty(el.Text) ? $"\"{el.Text}\"" : (!string.IsNullOrEmpty(el.ContentDesc) ? $"desc:\"{el.ContentDesc}\"" : el.ClassName);
-
-            // The description names what the text does not say ("Mute" on a button showing "12:04"), once.
-            if (el.Text.Length > 0 && el.ContentDesc.Length > 0 && !NativeSafety.Comparable(el.Text).Contains(NativeSafety.Comparable(el.ContentDesc), StringComparison.Ordinal))
-                label += $" ({el.ContentDesc})";
-            // On and off already say what a switch's own state text repeats.
-            if (el.State.Length > 0 && !el.Checkable)
-                label += $" = {el.State}";
-            label = NativeSafety.Mask(label);
-            sb.AppendLine($"[{el.Id.TrimStart('e')}] {el.ClassName.Split('.').Last()} {label}{flagStr} @{(int)Math.Round(el.CenterX * scaleX)},{(int)Math.Round(el.CenterY * scaleY)}" + (el.ResourceId.Length > 0 ? $" #{el.ResourceId}" : "") + (el.Other.Length > 0 ? $" (over the app: {el.Other})" : ""));
+            var label = NativeSafety.Mask(Label(el));
+            if (icon?.Invoke(el) is { Length: > 0 } drawn)
+                label += $"{(label.Length > 0 ? " " : "")}(icon: {drawn})";
+            sb.AppendLine($"[{el.Id.TrimStart('e')}] {el.ClassName.Split('.').Last()}{(label.Length > 0 ? " " : "")}{label}{flagStr} @{(int)Math.Round(el.CenterX * scaleX)},{(int)Math.Round(el.CenterY * scaleY)}" + (el.ResourceId.Length > 0 ? $" #{ShortId(el)}" : "") + (el.Other.Length > 0 ? $" (over the app: {el.Other})" : ""));
         }
         return sb.ToString();
     }

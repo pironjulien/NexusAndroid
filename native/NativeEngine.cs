@@ -28,6 +28,8 @@ public sealed partial class NativeEngine
         public int ImageWidth, ImageHeight, NextId = 1;
         public bool CoordinatesValid = true;
         public (string Key, byte[] Thumbnail)? Sent;
+        // The last whole list the agent was given, or can rebuild from the changes it was told.
+        public string? Listed;
     }
 
     private readonly Dictionary<string, SessionState> sessions = [];
@@ -472,7 +474,9 @@ public sealed partial class NativeEngine
         || e.Text.Contains("[masked", StringComparison.OrdinalIgnoreCase)
         || e.ContentDesc.Contains("[masked", StringComparison.OrdinalIgnoreCase)
         || e.State.Contains("[masked", StringComparison.OrdinalIgnoreCase);
-    private JsonObject Look(JsonObject args)
+    /// <param name="answer">The screen that ends an act or a launch, not one asked for: a list the agent already holds is
+    /// not sent again.</param>
+    private JsonObject Look(JsonObject args, bool answer = false)
     {
         if (args["region"] is JsonArray region)
         {
@@ -579,10 +583,15 @@ public sealed partial class NativeEngine
         lastSeen = fresh;
         if (Current.Image is not null && (Current.ImageWidth != screen.Width || Current.ImageHeight != screen.Height))
             Current.CoordinatesValid = false;
-        var filtered = Str(args, "query") is { Length: > 0 } q ? elements.Where(e => (e.Text + " " + e.ContentDesc).Contains(q, StringComparison.OrdinalIgnoreCase)).ToList()
+        var repeated = ScreenParser.Repeated(elements);
+        var asked = Str(args, "query");
+        var filtered = asked is { Length: > 0 } q ? elements.Where(e => Plain(e.Text + " " + e.ContentDesc).Contains(Plain(q), StringComparison.OrdinalIgnoreCase)).ToList()
             // The frame of a window over the app is there for the finger, not for the list.
-            : elements.Where(e => e.Window == 0 || e.Clickable || e.Scrollable || e.Editable || e.Text.Length > 0 || e.ContentDesc.Length > 0).ToList();
-        string Listed() => ScreenParser.FormatCompactTree(filtered.Take(ListedElements), imageScale, Current.ScaleY) + (filtered.Count > ListedElements ? $"{filtered.Count - ListedElements} more elements not listed: narrow with query\n" : "");
+            : elements.Where(e => !repeated.Contains(e.Id) && (e.Window == 0 || e.Clickable || e.Scrollable || e.Editable || e.Text.Length > 0 || e.ContentDesc.Length > 0)).ToList();
+        // Stateless clients share one session per AI app: another conversation may hold the last list or image, not this one.
+        var alone = NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) != true;
+        LoadIcons(elements);
+        string Listed() => ScreenParser.FormatCompactTree(filtered.Take(ListedElements), imageScale, Current.ScaleY, Icon) + (filtered.Count > ListedElements ? $"{filtered.Count - ListedElements} more elements not listed: narrow with query\n" : "");
         var tree = Listed();
         // Changes are worth less than the list when there is nothing to compare with or most of it is new.
         if (show == "changes" && previous.Count > 0 && before == Foreground(screen))
@@ -592,12 +601,13 @@ public sealed partial class NativeEngine
             {
                 var old = previous.FirstOrDefault(e => e.Id == element.Id);
                 if (old is null)
-                    differences.Add("+ " + ScreenParser.FormatCompactTree([element], imageScale, Current.ScaleY).TrimEnd());
+                    differences.Add("+ " + ScreenParser.FormatCompactTree([element], imageScale, Current.ScaleY, Icon).TrimEnd());
                 else if (Changed(old, element))
-                    differences.Add("~ " + ScreenParser.FormatCompactTree([element], imageScale, Current.ScaleY).TrimEnd());
+                    differences.Add("~ " + ScreenParser.FormatCompactTree([element], imageScale, Current.ScaleY, Icon).TrimEnd());
             }
 
-            foreach (var old in previous.Where(p => elements.All(e => e.Id != p.Id)))
+            var heldBefore = ScreenParser.Repeated(previous);
+            foreach (var old in previous.Where(p => !heldBefore.Contains(p.Id) && elements.All(e => e.Id != p.Id)))
             {
                 differences.Add("- [" + old.Id[1..] + "] removed");
             }
@@ -606,8 +616,19 @@ public sealed partial class NativeEngine
             if (differences.Count * 10 <= Math.Max(filtered.Count, previous.Count) * 6)
                 tree = (differences.Count > 0 ? string.Join('\n', differences) : "No visible element changed") + $"\n{kept} unchanged";
         }
+        string Told(string list)
+        {
+            if (show == "image" || asked.Length > 0)
+                return show == "image" ? "" : list;
+            var whole = Listed();
+            var held = answer && alone && Current.Listed == whole && whole.Length > ShortList && list == whole;
+            Current.Listed = whole;
+            return held ? "List unchanged since the last one sent, [N] included (not sent again; look gives it)\n" : list;
+        }
         var hints = LookHints(screen, elements);
-        var output = Text($"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (Locked(screen) ? " · locked" : "") + hints + "\n" + Unreadable(screen) + "\n" + (show == "image" ? "" : tree), codes: false);
+        // Nothing of the app itself in the tree: its image cannot be masked, the list goes alone.
+        var blind = elements.All(e => e.Window > 0) && !Bool(args, "confirm");
+        var output = Text($"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (Locked(screen) ? " · locked" : "") + hints + "\n" + Unreadable(screen) + "\n" + (image && screen.Image is not null && !blind ? "" : Told(tree)), codes: false);
         if (NativeSafety.InjectionNote(string.Join('\n', filtered.Select(e => e.Text + "\n" + e.ContentDesc))) is { } aimed)
             output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "text", ["text"] = aimed });
         if (moving)
@@ -616,7 +637,7 @@ public sealed partial class NativeEngine
             output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "text", ["text"] = "Nothing readable: the UI tree is empty and the phone returned no image (an app still drawing, or the screen just waking). Look again." });
         if (image && screen.Image is not null)
         {
-            if (elements.All(e => e.Window > 0) && !Bool(args, "confirm"))
+            if (blind)
             {
                 output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "text", ["text"] = "Image not sent: UI tree unavailable, code masking cannot be guaranteed. confirm=true only if the user accepts this exact unmasked image." });
                 return output;
@@ -636,8 +657,7 @@ public sealed partial class NativeEngine
             // Same session, same marks, same geometry and same full screen content (system bar included, text read by OCR
             // included), and the same colour print: the image the agent already holds is not sent again.
             var key = string.IsNullOrEmpty(screen.Error) && elements.Count > 0 ? string.Join('#', ContentPrint(elements, seen, Foreground(screen)), screen.Width, screen.Height, result.Width, result.Height, string.Join(',', badges?.Select(b => b.Item1) ?? [])) : null;
-            // Stateless clients share one session per AI app: another conversation may hold the last image, not this one.
-            var unchanged = key is not null && NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) != true && Current.Image is not null && Current.Sent is { } sent && sent.Key == key && ImageChain.SameThumbnail(sent.Thumbnail, result.Thumbnail);
+            var unchanged = key is not null && alone && Current.Image is not null && Current.Sent is { } sent && sent.Key == key && ImageChain.SameThumbnail(sent.Thumbnail, result.Thumbnail);
             if (!unchanged)
             {
                 Current.Image = result;
@@ -649,13 +669,74 @@ public sealed partial class NativeEngine
             Current.ImageHeight = screen.Height;
             Current.CoordinatesValid = true;
             var header = $"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (Locked(screen) ? " · locked" : "") + hints + (unchanged ? " · image unchanged since the last one sent (not sent again)" : "");
-            output["content"]![0]!["text"] = NativeSafety.Mask(header + "\n" + Unreadable(screen) + "\n" + (show == "image" ? "" : Listed()), codes: false);
+            output["content"]![0]!["text"] = NativeSafety.Mask(header + "\n" + Unreadable(screen) + "\n" + Told(Listed()), codes: false);
             if (!unchanged)
                 output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "image", ["mimeType"] = result.MimeType, ["data"] = Convert.ToBase64String(result.Bytes) });
         }
         return output;
     }
+    // The names of the icons of each app, as its fonts give them; empty while they are not read or when it has none.
+    private readonly Dictionary<string, (Dictionary<int, string> Names, DateTime Until)> icons = [];
+    // An id already says what the button is ("navigation.header.back").
+    private static string IconsOf(UiElement e) => e.ResourceId.Length > 0 || HasName(e.Text + " " + e.ContentDesc) || e.Editable || e.IsOcr ? "" : e.Text + e.ContentDesc;
+    /// <summary>What the icons of an element without a name nor an id are called, "" when one of them is not known.</summary>
+    private string Icon(UiElement e)
+    {
+        var drawn = IconsOf(e).EnumerateRunes().Where(r => AppIcons.IsPrivate(r.Value)).Select(r => r.Value).Distinct().ToList();
+        return drawn.Count is 0 or > 4 || !icons.TryGetValue(stateDevice + "\0" + e.PackageName, out var known) || !drawn.All(known.Names.ContainsKey) ? "" : string.Join(", ", drawn.Select(r => known.Names[r]));
+    }
+    private string IconNote(UiElement? target) => target is not null && Icon(target) is { Length: > 0 } name ? $"; its icon, by its name in the app's fonts: {name}" : "";
+    /// <summary>Reads the names of the icons of the app in front, the first time it draws a button with one: once per version of the
+    /// app, then from the PC. Never a failed look: without them the list is what it was.</summary>
+    private void LoadIcons(List<UiElement> elements)
+    {
+        var package = elements.Where(e => e.Window == 0 && IconsOf(e).EnumerateRunes().Any(r => AppIcons.IsPrivate(r.Value))).Select(e => e.PackageName).FirstOrDefault("");
+        var key = stateDevice + "\0" + package;
+        if (!Regex.IsMatch(package, @"\A[\w.]+\z") || AndroidPolicy.IsProtectedPackage(package) || icons.TryGetValue(key, out var known) && known.Until > DateTime.UtcNow)
+            return;
+        icons[key] = ([], DateTime.UtcNow.AddMinutes(10));
+        try
+        {
+            // The path of an app changes with each of its versions.
+            var apk = Shell("pm", "path", package).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("package:", StringComparison.Ordinal) && l.EndsWith("/base.apk", StringComparison.Ordinal))?[8..] ?? "";
+            if (!Regex.IsMatch(apk, @"\A/[\w./~=+-]+\z"))
+                return;
+            var root = Path.Join(stateRoot, "icons");
+            var saved = Path.Join(root, $"{package}-{Hash("icons-3|" + apk)[..12]}.txt");
+            if (File.Exists(saved))
+                icons[key] = (File.ReadLines(saved).Select(l => l.Split(' ', 2)).Where(p => p.Length == 2).ToDictionary(p => int.Parse(p[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture), p => p[1]), DateTime.UtcNow.AddMinutes(10));
+            else
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var fonts = AppIcons.Listed(Shell("unzip", "-l", apk));
+                if (fonts.Sum(f => (long)f.Size) > AppIcons.MaxBytes)
+                    return;
+                var read = new List<Dictionary<int, string>>();
+                foreach (var (path, _) in fonts)
+                {
+                    NativeSafety.StopGuard();
+                    // A slow link gives up: a font left out could hide that a name is not the only one.
+                    var left = Tuning.IconsMs - (int)clock.ElapsedMilliseconds;
+                    if (left <= 0)
+                        throw new TimeoutException("the fonts of the app take too long to read");
+                    read.Add(AppIcons.Names(adb.ExecOut($"unzip -p '{apk}' '{path}'", left)));
+                }
+                var names = AppIcons.Merge(read);
+                icons[key] = (names, DateTime.UtcNow.AddMinutes(10));
+                Directory.CreateDirectory(root);
+                File.WriteAllLines(saved, names.OrderBy(p => p.Key).Select(p => p.Key.ToString("X", CultureInfo.InvariantCulture) + " " + p.Value));
+                Tools.DeleteUnused(root, package + "-????????????.txt", keep: saved);
+            }
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or FormatException or InvalidOperationException and not NativeSafety.EmergencyStop)
+        {
+            NativeJournal.Engine("icon names not read (list without them)", e);
+            icons[key] = ([], DateTime.UtcNow.AddHours(1));
+        }
+    }
     private const int ListedElements = 300;
+    // A list this short costs no more than saying that it did not change.
+    private const int ShortList = 200;
     /// <summary>A kept element worth telling again: text, state or a position beyond 10 px.</summary>
     private static bool Changed(UiElement old, UiElement now) =>
         old.RawText != now.RawText || old.RawDescription != now.RawDescription || old.State != now.State || old.Checked != now.Checked || old.Selected != now.Selected || old.Enabled != now.Enabled
@@ -776,6 +857,11 @@ public sealed partial class NativeEngine
         NativeJournal.Engine("[N] target moved since look, followed");
         return now[0];
     }
+    /// <summary>The field a [N] named, that only grew or shrank: the keyboard that comes up takes its lower part (the body of a
+    /// mail, under a subject just typed). Same place in the tree, same corner, same words, and the only one so.</summary>
+    private static UiElement? Resized(UiElement element, List<UiElement> fresh) => !element.Editable || element.IsOcr || element.Web >= 0 || element.ZPath.Length == 0 ? null
+        : fresh.Where(e => e.Editable && !e.IsOcr && SameNode(e, element) && e.Left == element.Left && e.Top == element.Top && e.RawText == element.RawText && e.RawDescription == element.RawDescription && e.Text == element.Text
+            && e.ShowingHint == element.ShowingHint && e.IsPassword == element.IsPassword && e.Enabled == element.Enabled).ToList() is [var now] ? now : null;
     // The field the step just before cleared or typed in, by the [N] of the look, as that step left it. Any other step in
     // between forgets it: an empty field at the same place is also what another chat, or a list that shifted, shows.
     private (string Id, UiElement Left)? edited;
@@ -814,7 +900,7 @@ public sealed partial class NativeEngine
                 throw new InvalidOperationException("Stale [N] reference: look again");
             element = last.SingleOrDefault(e => e.Id == "e" + text.Trim('[', ']')) ?? throw new ArgumentException("Unknown [N] reference");
             var matches = fresh.Where(e => e.ResourceId == element.ResourceId && e.RawText == element.RawText && e.ClassName == element.ClassName && e.PackageName == element.PackageName && e.Left == element.Left && e.Top == element.Top && e.Right == element.Right && e.Bottom == element.Bottom && e.ZPath == element.ZPath).ToList();
-            element = (matches.Count == 1 ? matches[0] : Edited(element, fresh) ?? Slid(element, fresh)) ?? throw new InvalidOperationException("Target changed since look: nothing sent; look again");
+            element = (matches.Count == 1 ? matches[0] : Edited(element, fresh) ?? Resized(element, fresh) ?? Slid(element, fresh)) ?? throw new InvalidOperationException("Target changed since look: nothing sent; look again");
         }
         else if (Regex.Match(text, @"^\s*@?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$") is { Success: true } point)
         {
@@ -840,7 +926,7 @@ public sealed partial class NativeEngine
             bool Says(string shown) => normalized.Length > 0 ? NativeSafety.Comparable(shown) == normalized : shown.Trim() == text.Trim();
             if (text.Trim().Length == 0)
                 throw new ArgumentException("Empty target: use [N], visible text, id:resource-id or x,y");
-            var matches = fresh.Where(e => text.StartsWith("id:", StringComparison.Ordinal) ? SameId(e.ResourceId, text[3..]) : text.StartsWith("desc:", StringComparison.Ordinal) ? e.ContentDesc == text[5..] || e.RawDescription == text[5..] : Says(e.Text) || Says(e.ContentDesc)).ToList();
+            var matches = fresh.Where(e => text.StartsWith("id:", StringComparison.Ordinal) ? SameId(e.ResourceId, text[3..]) : text.StartsWith("desc:", StringComparison.Ordinal) ? Plain(e.ContentDesc) == Plain(text[5..]) || Plain(e.RawDescription) == Plain(text[5..]) : Says(e.Text) || Says(e.ContentDesc)).ToList();
             if (matches.Count == 0)
                 throw new ArgumentException("Target not found" + (normalized.Length > 0 ? "" : ": no element shows exactly this symbol; use [N] or x,y"));
             // The app in front first: a notification that says the same word is not what was named.
@@ -1150,11 +1236,11 @@ public sealed partial class NativeEngine
                 if (!IsPoint(exact["step"]![end]))
                     exact["step"]!.AsObject().Remove(end);
             var sealedAction = exact.ToJsonString();
-            NativeSafety.Require(step, sealedAction, answers || question.Length > 0 || Any(NativeSafety.Outward, trigger) || unnamedSend || gesture == "enter" || gesture == "type" || Any(part => NativeSafety.ContextOutward(part, context), trigger), AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, bound) + (question.Length > 0 ? $"; it answers \"{question}\"" : ""), motif);
+            NativeSafety.Require(step, sealedAction, answers || question.Length > 0 || Any(NativeSafety.Outward, trigger) || unnamedSend || gesture == "enter" || gesture == "type" || Any(part => NativeSafety.ContextOutward(part, context), trigger), AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, bound) + IconNote(target) + (question.Length > 0 ? $"; it answers \"{question}\"" : ""), motif);
             return sealedAction;
         }
         if (authorize)
-            GuardDeletion(screen, elements, ownWindow, step, target, destination, gesture, slides, () => AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, bound));
+            GuardDeletion(screen, elements, ownWindow, step, target, destination, gesture, slides, () => AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, bound) + IconNote(target));
         return null;
     }
     /// <summary>Enter alone in the address bar of a known browser opens a page, like the suggestion below it. Not from a protected
@@ -1283,7 +1369,7 @@ public sealed partial class NativeEngine
             var began = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                if (!ActStep(step, action, templates[index]!.AsObject(), run, began, more: index < steps.Count - 1))
+                if (!ActStep(step, action, templates[index]!.AsObject(), run, began, more: index < steps.Count - 1, patience: Patience(index < steps.Count - 1 ? steps[index + 1]!.AsObject() : null)))
                     break;
             }
             catch (Exception ex) when (NativeSafety.Recoverable(ex))
@@ -1325,7 +1411,7 @@ public sealed partial class NativeEngine
         try
         {
             var then = Str(args, "then", "auto");
-            view = Look(new JsonObject { ["show"] = then == "auto" && run.ImageWanted ? "both" : then });
+            view = Look(new JsonObject { ["show"] = then == "auto" && run.ImageWanted ? "both" : then }, answer: true);
         }
         // The reports of gestures already sent must reach the agent even when the screen cannot be read afterwards
         // (link lost): without them it would only see an error and could send them again.
@@ -1391,7 +1477,7 @@ public sealed partial class NativeEngine
         return (steps, templates);
     }
     /// <summary>Runs one step; false stops the batch (effect not read back).</summary>
-    private bool ActStep(JsonObject step, string action, JsonObject template, ActRun run, System.Diagnostics.Stopwatch began, bool more)
+    private bool ActStep(JsonObject step, string action, JsonObject template, ActRun run, System.Diagnostics.Stopwatch began, bool more, int patience)
     {
         run.Sending = false;
         run.Sent = false;
@@ -1408,8 +1494,9 @@ public sealed partial class NativeEngine
             run.Reports.Add($"Waited {held / 1000:0} s for the user to leave the phone");
         if (action == "wait")
         {
-            screen = WaitFor(step, screen);
-            run.Reports.Add("✓ wait condition observed");
+            var pause = OnlyPauses(step);
+            screen = pause ? Pause(step) : WaitFor(step, screen);
+            run.Reports.Add(pause ? $"✓ waited {Seconds(step).ToString("0.#", CultureInfo.InvariantCulture)} s" : "✓ wait condition observed");
             NativeJournal.Write(action, Foreground(screen), "✓", began.Elapsed.TotalMilliseconds);
             run.SavedSteps.Add(template.DeepClone());
             return true;
@@ -1459,7 +1546,7 @@ public sealed partial class NativeEngine
         var (judged, listed) = (screen, elements);
         bool Done(NativeScreen now) => Verified(step, action, aim, judged, listed, now, Elements(now));
         // A list keeps sliding a little after the finger is lifted: its rows are told once they stand still.
-        var after = SettleAfter(screen, Done, more || action == "scroll");
+        var after = SettleAfter(screen, Done, more || action == "scroll", patience);
         var verified = Done(after);
         // Nothing read back, or the app is no longer in front: the crash buffer says whether it died on this gesture.
         // A crash is not the effect asked for, whatever the screen shows next: named, and the batch stops there.
@@ -1515,9 +1602,25 @@ public sealed partial class NativeEngine
         }
         return screen;
     }
+    /// <summary>A wait that names nothing: a pause of its timeout. Agents that had no way to say so waited for a text that could
+    /// not come ("zzz"), and got a failure, an image and the rest of their batch dropped (26 waits out of 153, 26/12/2026).</summary>
+    private static bool OnlyPauses(JsonObject step) => Str(step, "do") == "wait" && Str(step, "text").Trim().Length == 0 && !Bool(step, "gone");
+    private static double Seconds(JsonObject step) => Math.Clamp(step["timeout"]?.GetValue<double>() ?? (OnlyPauses(step) ? 2 : 5), 0, 30);
+    private NativeScreen Pause(JsonObject step)
+    {
+        for (var until = DateTime.UtcNow.AddSeconds(Seconds(step)); DateTime.UtcNow < until;)
+        {
+            NativeSafety.StopGuard();
+            Thread.Sleep((int)Math.Clamp((until - DateTime.UtcNow).TotalMilliseconds, 1, 80));
+        }
+        return ReadWords();
+    }
+    /// <summary>The next step waits for what this gesture brings: a page that takes its time is given that wait, and at most
+    /// Tuning.SettleAwaitedMs, before the gesture is said to have had no effect, which would drop the wait itself.</summary>
+    private static int Patience(JsonObject? next) => next is null || Str(next, "do") != "wait" ? 0 : (int)Math.Min(Seconds(next) * 1000, Tuning.SettleAwaitedMs);
     private NativeScreen WaitFor(JsonObject step, NativeScreen screen)
     {
-        var seconds = Math.Clamp(step["timeout"]?.GetValue<double>() ?? 5, 0, 30);
+        var seconds = Seconds(step);
         var deadline = DateTime.UtcNow.AddSeconds(seconds);
         var wanted = Str(step, "text").Trim();
         var words = NativeSafety.Comparable(wanted);
@@ -1941,16 +2044,20 @@ public sealed partial class NativeEngine
         if (wanted.StartsWith("id:", StringComparison.Ordinal))
             return e => SameId(e.ResourceId, wanted[3..]);
         if (wanted.StartsWith("desc:", StringComparison.Ordinal))
-            return e => e.ContentDesc == wanted[5..];
+            return e => Plain(e.ContentDesc) == Plain(wanted[5..]);
         if (Regex.Match(wanted, "^/(.+)/(i?)$") is not { Success: true } pattern)
             return null;
         try
         {
             var judge = new Regex(pattern.Groups[1].Value, pattern.Groups[2].Length > 0 ? RegexOptions.IgnoreCase : RegexOptions.None, TimeSpan.FromMilliseconds(200));
-            return e => judge.IsMatch(e.Text) || judge.IsMatch(e.ContentDesc);
+            bool Says(string shown) => judge.IsMatch(shown) || Plain(shown) is var plain && plain != shown && judge.IsMatch(plain);
+            return e => Says(e.Text) || Says(e.ContentDesc);
         }
         catch (ArgumentException e) { throw new ArgumentException("Invalid regular expression, no input sent: " + e.Message, e); }
     }
+    /// <summary>A text as it is read and written back: "4:46 PM" and many labels are drawn with non-breaking spaces and direction
+    /// marks, which nobody sees in the list nor types in a pattern.</summary>
+    internal static string Plain(string text) => Regex.Replace(Regex.Replace(text, @"[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]", ""), @"[\u00A0\u2000-\u200A\u202F\u205F\u3000]", " ");
     /// <summary>What a scroll looks for, once it can be pressed where it stands: what Named reads, else words it holds. An
     /// element of that very name comes first.</summary>
     private static UiElement? Sought(string wanted, NativeScreen screen, List<UiElement> elements)
@@ -2148,7 +2255,8 @@ public sealed partial class NativeEngine
     // After a gesture the app answers within a few frames (dialog, new screen, typed text): read until its effect shows,
     // not merely until something moved (a spinner, a focus ring, the clock came first and the gesture passed for "~").
     // A screen that shows no effect is returned after 600 ms; one that comes back empty is given 1.5 s to redraw.
-    private NativeScreen SettleAfter(NativeScreen before, Func<NativeScreen, bool> done, bool more)
+    /// <param name="patience">How long a screen that has not changed is given to change, in milliseconds.</param>
+    private NativeScreen SettleAfter(NativeScreen before, Func<NativeScreen, bool> done, bool more, int patience = 0)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         string? seen = null;
@@ -2177,7 +2285,7 @@ public sealed partial class NativeEngine
             else
             {
                 seen = null;
-                if (!Unread(before, current) && clock.ElapsedMilliseconds >= Tuning.SettleNoChangeMs || clock.ElapsedMilliseconds >= Tuning.SettleMaxMs)
+                if (!Unread(before, current) && clock.ElapsedMilliseconds >= Math.Max(patience, Tuning.SettleNoChangeMs) || clock.ElapsedMilliseconds >= Math.Max(patience, Tuning.SettleMaxMs))
                     return current;
             }
             NativeSafety.StopGuard();

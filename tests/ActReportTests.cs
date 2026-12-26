@@ -18,6 +18,8 @@ public sealed partial class ActReportTests
         public ClipContent Held = new("", false, true);
         public bool RefuseRestore;
         public string Typed = "";
+        public int Focus;
+        public readonly Dictionary<int, string> Texts = [];
         public bool TakesType;
         public (string, string, string) TypedByHelper;
         public bool Type(string package, string before, string text)
@@ -40,6 +42,13 @@ public sealed partial class ActReportTests
     {
         public readonly List<string> Commands = [];
         public string Timeout = "30000";
+        public Func<string, string?>? Answer;
+        public Func<string, byte[]>? Bytes;
+        public override byte[] ExecOut(string command, int timeoutMs = 15000)
+        {
+            Commands.Add(command);
+            return Bytes?.Invoke(command) ?? throw new IOException("nothing to read");
+        }
         public string Idle = "";
         public override List<DeviceInfo> GetDevices() => [new("fixture-device", "device", "Fixture Phone", true)];
         public override bool EnsureDevice() => PickDevice()?.State == "device";
@@ -56,6 +65,8 @@ public sealed partial class ActReportTests
                 phone.Input();
             if (plain.Contains("lastUserActivityTime", StringComparison.Ordinal))
                 return Idle;
+            if (Answer?.Invoke(plain) is { } answered)
+                return answered;
             if (plain == "getprop ro.serialno")
                 return "fixture-hardware";
             if (plain == "settings get system screen_off_timeout")
@@ -77,6 +88,7 @@ public sealed partial class ActReportTests
             if (paste)
             {
                 phone.Typed = text;
+                phone.Texts[phone.Focus] = text;
                 phone.Input();
             }
         }
@@ -382,12 +394,122 @@ public sealed partial class ActReportTests
     }
 
     [Fact]
-    public void AWaitNamesWhatItWaitedForAndNeedsAText()
+    public void AWaitNamesWhatItWaitedForAndAGoneNeedsAText()
     {
         var (engine, _, _, _) = Start((_, _) => Screen(Open));
         Assert.Contains("✗ wait: not on the screen below after 0.1 s: \"Results\"", Act(engine, """[{"do": "wait", "text": "Results", "timeout": 0.1}]"""));
         Assert.Contains("✗ wait: still there after 0.1 s: \"Open\"", Act(engine, """[{"do": "wait", "text": "Open", "gone": true, "timeout": 0.1}]"""));
-        Assert.Contains("wait needs the text", Act(engine, """[{"do": "wait"}]"""));
+        Assert.Contains("wait needs the text", Act(engine, """[{"do": "wait", "gone": true}]"""));
+    }
+
+    [Fact]
+    public void AWaitWithoutTextIsAPauseAndTheBatchGoesOn()
+    {
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Open, Node("Photo " + inputs, 0, 200, 1080, 300, "android.widget.TextView", extra: "")));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var report = Act(engine, """[{"do": "tap", "target": "Open"}, {"do": "wait", "timeout": 0.3}, {"do": "tap", "target": "Open"}]""");
+        Assert.True(clock.ElapsedMilliseconds >= 300);
+        Assert.Contains("✓ waited 0.3 s", report);
+        Assert.DoesNotContain("✗", report);
+        Assert.Equal(2, adb.Sent.Count());
+    }
+
+    [Theory]
+    [InlineData("""{"do": "wait", "text": "Orders", "timeout": 4}""", true)]
+    [InlineData("""{"do": "tap", "target": "Open"}""", false)]
+    public void APageThatTheNextStepWaitsForIsGivenItsTime(string next, bool arrives)
+    {
+        // The page answers 1.5 s after the tap, well after a gesture is usually said to have had no effect.
+        var (engine, _, adb, _) = Start((inputs, ms) => Screen(Open, Node(inputs > 0 && ms > 1500 ? "Orders" : "Home", 0, 200, 1080, 300, "android.widget.TextView", extra: "")));
+        var report = Act(engine, """[{"do": "tap", "target": "Open"}, """ + next + "]");
+        Assert.Contains(arrives ? "✓ tap effect read back\n✓ wait condition observed" : "~ tap sent, effect unverified; do not repeat\n1 later step(s) not run", report);
+        Assert.Single(adb.Sent);
+    }
+
+    [Fact]
+    public void AListTheAgentHoldsIsNotSentAgainByAnAct()
+    {
+        var rows = Enumerable.Range(0, 9).Select(i => Node("Row " + i, 0, 100 * i, 1080, 100 * i + 90, id: "r" + i)).ToArray();
+        var (engine, _, _, _) = Start((inputs, _) => Screen([.. rows, Node("Send", 0, 1000, 1080, 1090, id: "send"), Node(inputs > 0 ? "after" : "before", 0, 1200, 1080, 1290, id: "state")]));
+        Assert.Contains("[1] Button \"Row 0\"", Act(engine, """[{"do": "wait", "text": "Row 1"}]"""));
+        // An agreement asked changes nothing on the screen: its answer weighed as much as the list.
+        var asked = Act(engine, """[{"do": "tap", "target": "Send"}]""");
+        Assert.Contains("accord=", asked);
+        Assert.Contains("List unchanged since the last one sent", asked);
+        Assert.DoesNotContain("\"Row 0\"", asked[asked.IndexOf("List unchanged", StringComparison.Ordinal)..]);
+        Assert.Contains("\"Row 0\"", Look(engine));   // asked for: always given
+        Assert.Contains("\"after\"", Act(engine, """[{"do": "tap", "target": "[1]"}]"""));   // something changed: the list comes
+        var prior = NativeSafety.Session.Value;
+        try
+        {
+            // Conversations that share a session cannot tell which of them holds the last list.
+            NativeSafety.Session.Value = "stateless-a";
+            Act(engine, """[{"do": "wait", "text": "Row 1"}]""");
+            Assert.Contains("\"Row 0\"", Act(engine, """[{"do": "wait", "text": "Row 1"}]"""));
+        }
+        finally { NativeSafety.Session.Value = prior; }
+    }
+
+    [Fact]
+    public void AButtonSaysTheWordsItHoldsOnce()
+    {
+        static string Label(string text, int left, string id = "", string extra = "") => Node(text, left, 120, left + 80, 180, "android.widget.TextView", id, extra);
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(
+            Node("", 0, 100, 1080, 200, "android.view.ViewGroup", App + ":id/row", desc: "Room 1, 1, \uE001, Mail", inside:
+                Label("Room 1", 10) + Label("1", 100) + Label("\uE001", 200) + Label("Mail", 300, "label") + Label("Offline", 400) + Label("Mail", 500) + Label("\uE001", 600, "state")),
+            Node("", 0, 300, 1080, 400, "android.view.ViewGroup", inside: Node("Alone", 10, 320, 90, 380, "android.widget.TextView", extra: "")),
+            // More than the words it holds: a label may tell where they are.
+            Node("", 0, 700, 1080, 800, "android.view.ViewGroup", desc: "Inbox, 5 unread", inside: Node("Inbox", 10, 720, 90, 780, "android.widget.TextView", extra: "")),
+            Node("tap " + inputs, 0, 500, 1080, 600)));
+        var list = Look(engine);
+        Assert.Contains("[1] ViewGroup desc:\"Room 1, 1, \uE001, Mail\" [click] @540,150 #row\n", list.ReplaceLineEndings("\n"));   // the app's own id, short
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Count(list, "\"Room 1\"|\"1\"|\"Mail\""));   // the second "Mail" is not said by the button
+        Assert.Contains("\"Offline\"", list);
+        Assert.Contains("#state", list);
+        Assert.Contains("] ViewGroup [click] @540,350", list);   // no name: its class once
+        Assert.Contains("\"Alone\"", list);
+        Assert.Contains("TextView \"Inbox\"", list);
+        // Left out of the list, still a target, by the button that holds it.
+        Assert.StartsWith("✓ tap", Act(engine, """[{"do": "tap", "target": "Room 1"}]"""));
+        Assert.Single(adb.Sent);
+    }
+
+    [Fact]
+    public void AFieldTheKeyboardShrinksKeepsItsNumber()
+    {
+        ScriptedPhone? phone = null;
+        string Field(int number, int top, int bottom, bool focused) => Node(phone is null ? "" : phone.Texts.GetValueOrDefault(number, ""), 0, top, 1080, bottom, "android.widget.EditText", extra: "clickable='true'" + (focused ? " focused='true'" : ""));
+        (var engine, phone, var adb, _) = Start((_, _) => Screen(Page, Field(1, 200, 300, phone!.Focus == 1), Field(2, 400, phone.Focus == 0 ? 1800 : 1200, phone.Focus == 2)));
+        adb.Answer = command =>
+        {
+            if (command.StartsWith("input tap ", StringComparison.Ordinal))
+                phone.Focus = int.Parse(command.Split(' ')[3], System.Globalization.CultureInfo.InvariantCulture) < 350 ? 1 : 2;
+            return null;
+        };
+        Assert.Contains("[2] EditText", Look(engine));
+        var report = Act(engine, """[{"do": "type", "target": "[1]", "text": "Subject"}, {"do": "type", "target": "[2]", "text": "Body"}]""");
+        Assert.DoesNotContain("Target changed", report);
+        Assert.Equal("Subject", phone.Texts[1]);
+        Assert.Equal("Body", phone.Texts[2]);
+    }
+
+    [Fact]
+    public void AnIconIsNamedByTheFontsOfItsAppAndStaysAButtonWithoutAName()
+    {
+        const string Glyph = "\uE163";
+        var (engine, _, adb, state) = Start((_, _) => Screen(Page, Node(Glyph, 900, 60, 1080, 160, "android.view.ViewGroup"), Node("Hello", 0, 1700, 900, 1800, "android.widget.EditText", "body", "clickable='true' focused='true'"), Node("Close", 0, 60, 100, 160)));
+        adb.Answer = command => command == "pm path " + App ? "package:/data/app/x==/base.apk\n" : command.StartsWith("unzip -l ", StringComparison.Ordinal) ? "     100  1981-01-01 01:01   assets/fonts/icons.ttf\n" : null;
+        adb.Bytes = _ => AppIconsTests.Named((0xE163, "send"));
+        Assert.Contains("ViewGroup \"" + Glyph + "\" (icon: send) [click]", Look(engine));
+        Look(engine);
+        Assert.Single(adb.Commands, c => c.StartsWith("unzip -p", StringComparison.Ordinal));
+        // Read again by another server: from the PC.
+        var (later, _, other, _) = Start((_, _) => Screen(Page, Node(Glyph, 900, 60, 1080, 160)));
+        Assert.DoesNotContain("icon:", Look(later));   // nothing to read: the list alone, never a failure
+        Assert.Contains(other.Commands, c => c.StartsWith("pm path", StringComparison.Ordinal));
+        Assert.Single(Directory.GetFiles(Path.Join(state, "icons")));
+        // The name is for the reader: no target, and no guard takes it for a word of the button.
+        Assert.Contains("Target not found", Act(engine, """[{"do": "tap", "target": "send"}]"""));
     }
 
     [Theory]
@@ -410,6 +532,21 @@ public sealed partial class ActReportTests
         Assert.Contains("✓ wait", Wait(true, false, true, 5));
         Assert.Contains("✗ wait: not on the screen below", Wait(false, false, false, 0.2));
         Assert.Contains("✗ wait: still there", Wait(true, true, true, 0.2));
+    }
+
+    [Theory]
+    [InlineData("/Town Square|Write to/")]
+    [InlineData("/^4:46 PM$/")]
+    [InlineData("desc:At 4:46 PM")]
+    public void AnInvisibleSpaceIsASpace(string text)
+    {
+        // What Android and React Native draw: a non-breaking space, a narrow one before "PM", a direction mark.
+        var (engine, _, adb, _) = Start((_, _) => Screen(Open, Node("Town\u00A0Square", 0, 200, 1080, 300), Node("\u200E4:46\u202FPM", 0, 300, 1080, 400, desc: "At 4:46\u202FPM")));
+        Assert.Contains("✓ wait", Act(engine, $$"""[{"do": "wait", "text": "{{text}}", "timeout": 0.3}]"""));
+        Assert.Contains("Town", Text(engine.Execute("look", new JsonObject { ["query"] = "town square" })));
+        if (text.StartsWith("desc:", StringComparison.Ordinal))
+            Act(engine, $$"""[{"do": "tap", "target": "{{text}}"}]""");
+        Assert.Equal(text.StartsWith("desc:", StringComparison.Ordinal) ? 1 : 0, adb.Sent.Count());
     }
 
     [Fact]
