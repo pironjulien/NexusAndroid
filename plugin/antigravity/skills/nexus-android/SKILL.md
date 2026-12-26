@@ -25,7 +25,7 @@ Do not create a question card just to report progress.
    - Target: `"[N]"` (brackets) from the last `look`, visible text (`"Settings"`), or `"x,y"` in pixels of the last
      full image.
    - Steps: `tap`, `long_press`, `double_tap`, `type` (accents and emoji work; `target` = field to tap first),
-     `clear`, `key` (`back`, `home`, `recent`, arrows; `enter` needs `confirm=true` and an accord), `scroll` (`direction` = reading
+     `clear`, `key` (`back`, `home`, `recent`, arrows; `enter` needs `confirm=true` and an accord, except in a browser's address bar, Firefox apart), `scroll` (`direction` = reading
      direction; about a third of the screen per notch, stopping where the finger stops, no fling; `until="Battery"` goes on until
      that shows: one step instead of several calls, and the next step can press it by its full name), `swipe` (`target` → `to`), `drag` (held, moved, dropped: `target` → `to`), `zoom` (`direction` `in` or `out`), `wait` (`text`: words, `id:`, `desc:` or `/pattern/`, so `/Sent|Failed/` waits for either; `gone=true` until it leaves), `open_url`.
    - A named target hidden under the on-screen keyboard: the keyboard is closed first (back) and the report says

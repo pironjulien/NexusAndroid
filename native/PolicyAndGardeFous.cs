@@ -139,6 +139,16 @@ public static class AndroidPolicy
     private static readonly System.Text.RegularExpressions.Regex AmazonMoney = new(@"^/(?:ap|gp/buy|checkout)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     private static readonly System.Text.RegularExpressions.Regex Banque = new("banque(?!t|alimentaire)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
+    // Links that open a payment page or a money request, with the paths that do when the rest of the site does not.
+    internal static readonly Dictionary<string, string[]> PaymentHosts = new(StringComparer.OrdinalIgnoreCase) { ["revolut.me"] = [], ["paypal.me"] = [], ["paypal.com"] = ["/paypalme", "/checkoutnow", "/donate"], ["cash.app"] = [], ["cash.me"] = [], ["lydia-app.com"] = [], ["lydia.me"] = [], ["buy.stripe.com"] = [], ["checkout.stripe.com"] = [], ["donate.stripe.com"] = [], ["venmo.com"] = [], ["wise.com"] = ["/pay"], ["pay.sumup.com"] = [], ["sumup.link"] = [], ["sumup.me"] = [], ["bunq.me"] = [], ["monzo.me"] = [] };
+    /// <summary>A link that asks for a payment, on its host in ASCII form and its path.</summary>
+    internal static bool IsPaymentLink(string host, string path)
+    {
+        host = host.TrimEnd('.');
+        path = path.Split('?', '#')[0].ToLowerInvariant();
+        return PaymentHosts.Any(p => (host.Equals(p.Key, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + p.Key, StringComparison.OrdinalIgnoreCase)) && (p.Value.Length == 0 || p.Value.Any(prefix => path == prefix || path.StartsWith(prefix + "/", StringComparison.Ordinal))));
+    }
+
     /// <summary>A banking, payment, tax, identity or password site, on its host in ASCII form (IDN as xn--, never folded
     /// onto the name it imitates) and the path when it is known.</summary>
     internal static bool IsProtectedSite(string host, string path = "")
@@ -265,7 +275,8 @@ internal static class BrowserSites
     private static readonly System.Text.RegularExpressions.Regex HostName = new(@"^(?:[\p{L}\p{M}\p{N}_-]+\.)+[\p{L}\p{M}\p{N}-]*\p{L}[\p{L}\p{M}\p{N}-]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     /// <summary>The verdict on a text an address bar shows: "bank.fr", "https://www.bank.fr/path"; search words and the
     /// browser's own pages are no site (false); null when nothing is written.</summary>
-    internal static bool? ProtectedAddress(string shown)
+    internal static bool? ProtectedAddress(string shown) => Judge(shown, AndroidPolicy.IsProtectedSite);
+    private static bool? Judge(string shown, Func<string, string, bool> rule)
     {
         // Direction marks, zero-width spaces and joiners surround or split what some browsers show.
         var address = string.Concat(shown.Where(c => char.GetUnicodeCategory(c) is not (UnicodeCategory.Format or UnicodeCategory.Control))).Trim().TrimStart('…');
@@ -284,19 +295,61 @@ internal static class BrowserSites
             host = new IdnMapping().GetAscii(host);
         }
         catch (ArgumentException) {/* not a registrable name: judged as it is shown */}
-        return AndroidPolicy.IsProtectedSite(host, end < 0 ? "" : address[end..]);
+        return rule(host, end < 0 ? "" : address[end..]);
     }
+    private static XElement? NodeOf(XElement tree, UiElement element)
+    {
+        if (element.ZPath.Length == 0)
+            return null;
+        XElement? node = tree;
+        foreach (var step in element.ZPath.Split('/'))
+            node = node?.Elements("node").ElementAtOrDefault(int.Parse(step[(step.IndexOf(':') + 1)..], CultureInfo.InvariantCulture));
+        return node;
+    }
+    /// <summary>The element is the address bar itself of a known browser, by its id: not another field of it, nor one of a page.
+    /// Firefox edits its address in another element, which is not among these ids: Enter still asks there.</summary>
+    internal static bool InAddressBar(XElement? tree, UiElement element) =>
+        tree is not null && Known(element.PackageName) && NodeOf(tree, element) is { } node && Attribute(node, "package") == element.PackageName && AddressBar(node, element.PackageName) && !InPage(node);
+    /// <summary>What is typed in an address bar opens an ordinary page: an address or words to search. Not a protected site, not a
+    /// link that asks for a payment (open_url asks for the same ones), not a scheme that runs a script or opens another app, not
+    /// a shortcut to an assistant, not a web address whose host cannot be read. ProtectedAddress reads what a browser shows, already cleaned; here the text is as it was typed, and the browser
+    /// repairs it: spaces after the host, other full stops, percent signs, "http;//".</summary>
+    internal static bool OpensPage(string typed)
+    {
+        const System.Text.RegularExpressions.RegexOptions Options = System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant;
+        static string Plain(string text) => string.Concat(text.Normalize(System.Text.NormalizationForm.FormKC).Where(c => char.GetUnicodeCategory(c) is not (UnicodeCategory.Format or UnicodeCategory.Control))).Replace('\u3002', '.').Replace('\\', '/').Trim();
+        string address, rest;
+        bool web, spaced;
+        List<string> hosts;
+        try
+        {
+            address = System.Text.RegularExpressions.Regex.Replace(Plain(typed), @"^(https?)\s*[;:]", "$1:", Options);
+            var body = System.Text.RegularExpressions.Regex.Replace(address, @"^(?:https?:\s*/*\s*)+", "", Options);
+            web = body.Length < address.Length;
+            var end = body.IndexOfAny(['/', '?', '#']);
+            var site = (end < 0 ? body : body[..end]).Trim();
+            rest = end < 0 ? "" : System.Text.RegularExpressions.Regex.Replace(Plain(Uri.UnescapeDataString(body[end..])), @"\s", "%20");
+            // Every word before the first "/", "?" or "#": "bank.fr /x" and "a b@bank.fr" name the bank too.
+            hosts = [.. site.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(w => Plain(Uri.UnescapeDataString(w[(w.LastIndexOf('@') + 1)..])).TrimStart('.'))];
+            spaced = site.Any(char.IsWhiteSpace);
+        }
+        catch (ArgumentException) { return false; /* broken characters: nothing says where it leads */ }
+        // A path the browser rewrites before opening it ("/x/../gp/buy", "//gp/buy") cannot be judged as written; "/x" is a local file.
+        if (address.Length == 0 || address[0] is '@' or '/' || System.Text.RegularExpressions.Regex.IsMatch(rest, @"/\.{1,2}(?:[/?#]|$)|^[^?#]*//", Options) || hosts.Any(h => Judge(h + rest, (host, path) => AndroidPolicy.IsProtectedSite(host, path) || AndroidPolicy.IsPaymentLink(host, path)) == true))
+            return false;
+        if (web && (spaced || hosts is not [var host] || !ReadableHost(System.Text.RegularExpressions.Regex.Replace(host, @":\d*$", "").TrimEnd('.'))))
+            return false;
+        return !System.Text.RegularExpressions.Regex.IsMatch(address, @"^[a-z][a-z0-9+.-]*\s*:", Options)
+            || System.Text.RegularExpressions.Regex.IsMatch(address, @"^(?:https?://\S|(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d{1,5}(?:[/?#]|$))", Options);
+    }
+    /// <summary>A name, or four plain numbers; any other writing of a host says nothing of the site it opens.</summary>
+    private static bool ReadableHost(string host) => HostName.IsMatch(host) || System.Text.RegularExpressions.Regex.IsMatch(host, @"^(?:\p{L}[\p{L}\p{M}\p{N}_-]*|(?:(?:0|[1-9]\d{0,2})\.){3}(?:0|[1-9]\d{0,2}))$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     /// <summary>The browser's own control (toolbar, tabs, menu, address bar), as opposed to the page. In doubt, the page:
     /// a drawn text, a surface as large as the page, or the button that answers a dialog the page opened.</summary>
     internal static bool OwnControl(XElement? tree, UiElement element)
     {
         var package = element.PackageName;
-        if (tree is null || element.ZPath.Length == 0)
-            return false;
-        XElement? node = tree;
-        foreach (var step in element.ZPath.Split('/'))
-            node = node?.Elements("node").ElementAtOrDefault(int.Parse(step[(step.IndexOf(':') + 1)..], CultureInfo.InvariantCulture));
-        if (node is null || InPage(node))
+        if (tree is null || NodeOf(tree, element) is not { } node || InPage(node))
             return false;
         if (node.AncestorsAndSelf("node").Any(n => AddressBar(n, package)))
             return true;

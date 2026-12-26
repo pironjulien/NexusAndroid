@@ -473,7 +473,6 @@ public sealed partial class NativeEngine
             Thread.Sleep(60);
         }
     }
-    private static readonly Dictionary<string, string[]> PaymentHosts = new(StringComparer.OrdinalIgnoreCase) { ["revolut.me"] = [], ["paypal.me"] = [], ["paypal.com"] = ["/paypalme", "/checkoutnow", "/donate"], ["cash.app"] = [], ["cash.me"] = [], ["lydia-app.com"] = [], ["lydia.me"] = [], ["buy.stripe.com"] = [], ["checkout.stripe.com"] = [], ["donate.stripe.com"] = [], ["venmo.com"] = [], ["wise.com"] = ["/pay"], ["pay.sumup.com"] = [], ["sumup.link"] = [], ["sumup.me"] = [], ["bunq.me"] = [], ["monzo.me"] = [] };
     private static (bool Risk, bool Outward) IntentRisk(string action, string data, JsonObject? extras)
     {
         var local = Regex.IsMatch(action, @"(?:^|[._])(?:SHUTDOWN|REBOOT|FACTORY_RESET|MASTER_CLEAR|WIPE(?:_DATA)?)(?:[._]|$)", RegexOptions.IgnoreCase) || action is "android.intent.action.DELETE" or "android.intent.action.UNINSTALL_PACKAGE";
@@ -488,9 +487,7 @@ public sealed partial class NativeEngine
             return (true, true);
         if (Uri.TryCreate(data, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
         {
-            var host = uri.IdnHost.TrimEnd('.');
-            var path = uri.AbsolutePath.ToLowerInvariant();
-            if (PaymentHosts.Any(p => (host.Equals(p.Key, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + p.Key, StringComparison.OrdinalIgnoreCase)) && (p.Value.Length == 0 || p.Value.Any(prefix => path == prefix || path.StartsWith(prefix + "/", StringComparison.Ordinal)))))
+            if (AndroidPolicy.IsPaymentLink(uri.IdnHost, uri.AbsolutePath))
                 return (true, true);
         }
         var autoSend = extras?.Any(p => Regex.IsMatch(p.Key, @"auto[_.-]?send|send[_.-]?(?:now|immediately|directly)|direct[_.-]?send", RegexOptions.IgnoreCase)) == true;

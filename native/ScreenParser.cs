@@ -49,7 +49,9 @@ public sealed record UiElement(
     // The frame of the parent that holds this element and one other, when this one holds nothing.
     string Pair = "",
     // One of the replies Android suggests on a notification: pressed, it is sent.
-    bool SuggestedReply = false
+    bool SuggestedReply = false,
+    // All the text of the field is selected, as the phone helper reads it.
+    bool AllSelected = false
 );
 
 public static class ScreenParser
@@ -66,14 +68,16 @@ public static class ScreenParser
         if (over.Length > 0 && Regex.Match(xmlContent, @"<node\b[^>]*?\spackage=[""']([^""']+)") is { Success: true } active)
             Read(over, elements, active.Groups[1].Value);
         // All that is displayed, hints and states included.
-        var words = string.Join(' ', elements.Select(e => $"{e.RawText} {e.RawDescription} {e.Text} {e.ContentDesc} {e.State}"));
-        var (page, asked, references) = (NativeSafety.HasCodeKeyword(words), AsksCode(elements), References(elements));
+        var words = elements.Select(e => string.Join('\n', e.RawText, e.RawDescription, e.Text, e.ContentDesc, e.State)).ToList();
+        var (page, asked, references) = (NativeSafety.HasCodeKeyword(string.Join(' ', words).Replace('\n', ' ')), AsksCode(elements), References(elements));
+        // Text by text: "Open source" beside "Code: 482913" is no source code.
+        var sourceOnly = page && !NativeSafety.HasCodeKeyword(string.Join(' ', words.Select(NativeSafety.WithoutSourceCode)));
         for (var i = 0; i < elements.Count; i++)
         {
             // Codes arrive in what stands over the app, and the page that waits for one may only draw its words.
             var context = (page || elements[i].Window > 0) && (asked || !NumberOfSender(elements[i]));
             elements[i] = elements[i] with { Text = Masked(elements[i].Text), ContentDesc = Masked(elements[i].ContentDesc), State = Masked(elements[i].State) };
-            string Masked(string text) => NativeSafety.MaskCodes(NativeSafety.Mask(text), context, asked, elements[i].Window > 0 ? NativeSafety.NoReference : references);
+            string Masked(string text) => NativeSafety.MaskCodes(NativeSafety.Mask(text), context, asked, elements[i].Window > 0 ? NativeSafety.NoReference : references, sourceOnly && elements[i].Window == 0);
         }
         return elements;
     }
@@ -98,8 +102,10 @@ public static class ScreenParser
     private static readonly Regex OnlySearches = new(@"\bsearch\b(?! or\b)|\brecherche[rz]?\b(?! ou\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // "Search recipients", "Search for a group", "Search to share": who gets the message is chosen there. "Type to search" is not.
     private static readonly Regex People = new(@"recipient|contact|people|person|friend|member|destinataire|\bamis?\b|membre|\buser|utilisateur|\bgroup|\bchats?\b|\bconversation|\bdiscussion|\bchannel|\bcana(?:l|ux)\b|\bnames?\b|\bnoms?\b|\b(?:send|forward|share)\b|\bto\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // "channel_files.search_bar", "group_media_search": an id that says where the files are, not who gets a message.
+    private static readonly Regex ThingsOfPeople = new(@"\b(?:channel|group|chat|conversation|discussion|member|user|contact)s?[ .-]+(?:files?|media|documents?|photos?|pictures?|images?|videos?|links?|attachments?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     /// <summary>A field where a message, its subject or its recipient may be written: any but one that only searches.</summary>
-    internal static bool Composes(UiElement e) => e.Editable && Named(e) is var (id, hint, desc) && $"{id} {hint} {desc}" is var says && (!OnlySearches.IsMatch(says) || People.IsMatch(says));
+    internal static bool Composes(UiElement e) => e.Editable && Named(e) is var (id, hint, desc) && (!OnlySearches.IsMatch($"{id} {hint} {desc}") || People.IsMatch($"{ThingsOfPeople.Replace(id, " ")} {hint} {desc}"));
     private static bool Free(UiElement field)
     {
         var (id, hint, desc) = Named(field);
@@ -183,7 +189,8 @@ public static class ScreenParser
                         top is null ? 0 : top.ElementsBeforeSelf("node").Count() + 1,
                         top?.Attribute("package")?.Value is { } owner && owner != under ? owner : "",
                         parent is null || node.Elements("node").Any() || parent.Elements("node").Count() != 2 ? "" : parent.Attribute("bounds")?.Value ?? "",
-                        node.Ancestors("node").Any(a => a.Attribute("resource-id")?.Value.Contains("smart_reply", StringComparison.Ordinal) == true)
+                        node.Ancestors("node").Any(a => a.Attribute("resource-id")?.Value.Contains("smart_reply", StringComparison.Ordinal) == true),
+                        node.Attribute("all-selected")?.Value == "true"
                     ));
                 }
             }

@@ -423,6 +423,7 @@ public sealed partial class NativeEngine
             ocrFailed = false;
             var all = string.Join(' ', lines.Select(l => l.Text));
             var (codeContext, asked) = (NativeSafety.HasCodeKeyword(all), NativeSafety.NamesCode(all) || ScreenParser.AsksCode(elements));
+            var sourceOnly = codeContext && !NativeSafety.HasCodeKeyword(string.Join(' ', lines.Select(l => NativeSafety.WithoutSourceCode(l.Text))));
             var references = ScreenParser.References(elements, lines);
             var over = elements.Where(e => e.Window > 0).ToList();
             foreach (var line in lines)
@@ -437,7 +438,7 @@ public sealed partial class NativeEngine
                 var page = window?.PackageName ?? DrawnAt(screen, drawn, elements, midX, midY);
                 if (drawn.Count > 0 && page is null)
                     continue;
-                var masked = NativeSafety.MaskCodes(NativeSafety.Mask(line.Text), codeContext || window is not null, asked, window is not null ? NativeSafety.NoReference : references);
+                var masked = NativeSafety.MaskCodes(NativeSafety.Mask(line.Text), codeContext || window is not null, asked, window is not null ? NativeSafety.NoReference : references, sourceOnly && window is null);
                 elements.Add(new("e" + (elements.Count + 1), masked, "", "OCR", page ?? Foreground(screen), line.Left, line.Top, line.Right, line.Bottom, (line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, true, false, true, false, false, false, false, false, line.Text, "ocr:" + (elements.Count + 1), "", true, Window: window?.Window ?? 0, Other: window?.Other ?? ""));
             }
         }
@@ -775,6 +776,29 @@ public sealed partial class NativeEngine
         NativeJournal.Engine("[N] target moved since look, followed");
         return now[0];
     }
+    // The field the step just before cleared or typed in, by the [N] of the look, as that step left it. Any other step in
+    // between forgets it: an empty field at the same place is also what another chat, or a list that shifted, shows.
+    private (string Id, UiElement Left)? edited;
+    private static bool SameNode(UiElement a, UiElement b) => a.ResourceId == b.ResourceId && a.ClassName == b.ClassName && a.PackageName == b.PackageName && a.ZPath == b.ZPath;
+    private static bool SamePlace(UiElement a, UiElement b) => a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
+    /// <summary>The field a [N] named, whose text the step just before changed: it must hold what that step left, where
+    /// it left it or still with the focus. Any other text is a change the look did not show.</summary>
+    private UiElement? Edited(UiElement element, List<UiElement> fresh) =>
+        edited is var (id, left) && id == element.Id && fresh.Where(e => e.Editable && SameNode(e, left) && e.RawText == left.RawText && (SamePlace(e, left) || HasFocus(e))).ToList() is [var now] ? now : null;
+    /// <param name="named">The field as it stood when the step aimed at it.</param>
+    /// <param name="left">The same field after the step, read back.</param>
+    private void NoteEdited(JsonNode? target, UiElement? named, UiElement? left)
+    {
+        var before = edited;
+        edited = null;
+        if (named is null || left is null)
+            return;
+        var id = target is not null && Regex.Match(target.ToString(), @"^\[(\d+)\]$") is { Success: true } number ? "e" + number.Groups[1].Value
+            : last.Where(e => SameNode(e, named) && SamePlace(e, named) && e.RawText == named.RawText).ToList() is [var seen] ? seen.Id
+            : before is var (seenId, was) && SameNode(was, named) && SamePlace(was, named) && was.RawText == named.RawText ? seenId : null;
+        if (id is not null)
+            edited = (id, left);
+    }
     /// <summary>"send" names "com.example.app:id/send" too.</summary>
     private static bool SameId(string id, string asked) => id == asked || asked.Length > 0 && !asked.Contains('/') && id.EndsWith(":id/" + asked, StringComparison.Ordinal);
     private (int X, int Y, UiElement? Element) Resolve(JsonNode? target, List<UiElement> fresh, string gesture = "tap", bool end = false)
@@ -790,7 +814,7 @@ public sealed partial class NativeEngine
                 throw new InvalidOperationException("Stale [N] reference: look again");
             element = last.SingleOrDefault(e => e.Id == "e" + text.Trim('[', ']')) ?? throw new ArgumentException("Unknown [N] reference");
             var matches = fresh.Where(e => e.ResourceId == element.ResourceId && e.RawText == element.RawText && e.ClassName == element.ClassName && e.PackageName == element.PackageName && e.Left == element.Left && e.Top == element.Top && e.Right == element.Right && e.Bottom == element.Bottom && e.ZPath == element.ZPath).ToList();
-            element = (matches.Count == 1 ? matches[0] : Slid(element, fresh)) ?? throw new InvalidOperationException("Target changed since look: nothing sent; look again");
+            element = (matches.Count == 1 ? matches[0] : Edited(element, fresh) ?? Slid(element, fresh)) ?? throw new InvalidOperationException("Target changed since look: nothing sent; look again");
         }
         else if (Regex.Match(text, @"^\s*@?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$") is { Success: true } point)
         {
@@ -903,6 +927,10 @@ public sealed partial class NativeEngine
         var exact = candidates.Where(e => e.Left == before.Left && e.Top == before.Top && e.Right == before.Right && e.Bottom == before.Bottom && e.ZPath == before.ZPath).ToList();
         return exact.Count == 1 ? exact[0] : before.ResourceId.Length > 0 && candidates.Count == 1 ? candidates[0] : null;
     }
+    /// <summary>FollowTarget for a field being typed in: without an id of its own, it is still told by its place in the tree and its
+    /// corner when it widens as it fills.</summary>
+    private static UiElement? FollowField(UiElement before, List<UiElement> after) => FollowTarget(before, after)
+        ?? (after.Where(e => e.Editable && HasFocus(e) && SameNode(e, before) && e.Left == before.Left && e.Top == before.Top).ToList() is [var now] ? now : null);
     /// <summary>The control a tap on this element really presses: its nearest clickable ancestor, when the element itself
     /// is only a label or a picture inside it. A list or a page-wide container is not a control.</summary>
     private static UiElement? PressedOwner(UiElement? target, List<UiElement> elements, NativeScreen screen)
@@ -937,7 +965,12 @@ public sealed partial class NativeEngine
         static string Some(List<string> items, int shown) => string.Join(", ", items.Take(shown)) + (items.Count > shown ? $" and {items.Count - shown} more" : "");
         static string Name(UiElement? e) => e is null ? "" : HasName(e.Text) ? $"\"{e.Text}\"" : HasName(e.ContentDesc) ? $"\"{e.ContentDesc}\"" : e.ResourceId.Length > 0 ? "#" + e.ResourceId.Split('/').Last() : "unnamed " + e.ClassName.Split('.').Last();
         static string Cut(string text, int length) => text.Length > length ? text[..length] + $"… ({text.Length} characters in all)" : text;
-        var lines = new List<string> { $"{gesture}{(target is null ? "" : " on " + Name(target))}{(owner is null ? "" : " inside " + (ownerWords.Count > 0 ? "\"" + NativeSafety.Mask(string.Join("\", \"", ownerWords)) + "\"" : Name(owner)))}{(destination is null ? "" : " to " + Name(destination))} in {(target is { Other.Length: > 0 } ? target.Other + ", over " : "")}{pkg}" };
+        // A row without a name of its own: the words it holds.
+        string Words(UiElement e) => HasName(e.Text + " " + e.ContentDesc) || e.Editable ? Name(e)
+            : elements.Where(i => !ReferenceEquals(i, e) && !i.Editable && !i.IsOcr && i.Window == e.Window && i.PackageName == e.PackageName && i.Left >= e.Left && i.Top >= e.Top && i.Right <= e.Right && i.Bottom <= e.Bottom)
+                .SelectMany(i => new[] { i.Text.Trim(), i.ContentDesc.Trim() }).Where(HasName).Distinct().Select(t => "\"" + Cut(t, 80) + "\"").ToList() is { Count: > 0 } held
+                ? $"{e.ClassName.Split('.').Last()} {Some(held, 4)}" : Name(e);
+        var lines = new List<string> { $"{gesture}{(target is null ? "" : " on " + Words(target))}{(owner is null ? "" : " inside " + (ownerWords.Count > 0 ? "\"" + NativeSafety.Mask(string.Join("\", \"", ownerWords)) + "\"" : Name(owner)))}{(destination is null ? "" : " to " + Name(destination))} in {(target is { Other.Length: > 0 } ? target.Other + ", over " : "")}{pkg}" };
         if (IsPoint(step["target"]))
             lines.Add("at " + step["target"]);
         if (gesture == "type")
@@ -1028,12 +1061,20 @@ public sealed partial class NativeEngine
         var safeKey = gesture is "back" or "home" or "recent";
         if (!LockKnown(screen) && !safeKey)
             throw new InvalidOperationException("Lock state unreadable; no input sent");
+        // The phone's own keys press nothing of the screen: what has the focus, a contract that speaks of paying, says nothing of
+        // them. A button called "Back" is a tap, judged below.
+        if (safeKey)
+        {
+            // Without a whole policy no gesture leaves, these keys included: reading it throws.
+            _ = SafetyPolicy.Current;
+            return null;
+        }
         var protectedApp = new[] { pkg, target?.PackageName, destination?.PackageName }.Any(AndroidPolicy.IsProtectedPackage);
         // A bank's page in a browser follows the rules of its app; the browser's own controls stay free, to leave it.
-        var protectedPage = !safeKey && !protectedApp && (gesture is "enter" or "tab" or "left" or "right" or "up" or "down" or "escape" ? KeyOnProtectedPage(screen, elements)
+        var protectedPage = !protectedApp && (gesture is "enter" or "tab" or "left" or "right" or "up" or "down" or "escape" ? KeyOnProtectedPage(screen, elements)
             : target is null && destination is null ? OnProtectedSite(pkg, stateDevice)
             : new[] { target, destination }.Any(e => e is not null && OnProtectedPage(screen, e)));
-        if (!safeKey && (protectedApp || protectedPage))
+        if (protectedApp || protectedPage)
         {
             var motive = protectedApp ? "protected_app" : "protected_site";
             // A page says less of what its button does than an app's screen: on these sites a bare "Valider" is one that pays.
@@ -1087,7 +1128,7 @@ public sealed partial class NativeEngine
         // A finger that scrolls presses nothing, whatever it passes over, unless it lands on a slider ("slide to pay").
         // "Yes" under "Send this message to everyone?" sends: a plain yes is judged on what it answers.
         var question = !pattern && !inContext && !unnamedSend && gesture is "tap" or "long_press" or "double_tap" ? DeletionDialog.AnswersOutward(elements, target, screen.Width, screen.Height, ownWindow) : "";
-        var risky = (gesture != "scroll" || slides) && (pattern || inContext || unnamedSend || question.Length > 0 || gesture == "enter" || newline);
+        var risky = (gesture != "scroll" || slides) && (pattern || inContext || unnamedSend || question.Length > 0 || gesture == "enter" && !OpensAddress(screen, elements, step, target, pkg) || newline);
         var motif = gesture == "enter" ? "enter" : newline ? "newline" : unnamedSend ? "unnamed_send" : pattern ? "pattern" : question.Length > 0 ? "question" : "context";
         if (risky && gesture == "double_tap")
             throw new InvalidOperationException("No double tap on an outward or irreversible trigger");
@@ -1096,7 +1137,7 @@ public sealed partial class NativeEngine
         // Over the app, what has no name may only draw it; the words of a window say nothing of its bare frame.
         if (gesture is not ("scroll" or "zoom") && target is { Window: > 0, Editable: false } && !HasName(target.RawText + target.RawDescription) && !(target.Clickable && OwnLabels(target, elements, screen).Any(HasName)))
             throw new InvalidOperationException("No readable element under target: no blind input sent");
-        if (target is null && !safeKey && !(elements.Count > 0 && gesture is "scroll" or "zoom") && gesture is not ("tab" or "left" or "right" or "up" or "down" or "escape"))
+        if (target is null && !(elements.Count > 0 && gesture is "scroll" or "zoom") && gesture is not ("tab" or "left" or "right" or "up" or "down" or "escape"))
             throw new InvalidOperationException("No readable element under target: no blind input sent");
         if (risky && authorize)
         {
@@ -1116,6 +1157,13 @@ public sealed partial class NativeEngine
             GuardDeletion(screen, elements, ownWindow, step, target, destination, gesture, slides, () => AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, bound));
         return null;
     }
+    /// <summary>Enter alone in the address bar of a known browser opens a page, like the suggestion below it. Not from a protected
+    /// site, not towards one, not when another field says it has the focus, nor for what an address bar may run or hand to
+    /// another app (javascript:, tel:, @assistant).</summary>
+    private bool OpensAddress(NativeScreen screen, List<UiElement> elements, JsonObject step, UiElement? target, string pkg) =>
+        target is { Editable: true, IsPassword: false } && target.PackageName == pkg && Str(step, "do") == "key" && Keys(Str(step, "keys").ToLowerInvariant()) is ["66"]
+        && elements.Where(HasFocus).ToList() is [var focused] && ReferenceEquals(focused, target)
+        && BrowserSites.InAddressBar(BrowserSites.Tree(screen.Xml), target) && !OnProtectedSite(pkg, stateDevice) && BrowserSites.OpensPage(target.RawText);
     /// <summary>The answer to a dialog that deletes for good: confirm=true alone, whatever the button is called. Enter and
     /// Space already need their accord on any button.</summary>
     private static void GuardDeletion(NativeScreen screen, List<UiElement> elements, bool ownWindow, JsonObject step, UiElement? target, UiElement? destination, string gesture, bool slides, Func<string> summary)
@@ -1225,6 +1273,7 @@ public sealed partial class NativeEngine
             return ForgetRoutine(remember);
         var (steps, templates) = ActSteps(args);
         var run = new ActRun();
+        edited = null;
         var routinePackage = remember.Length > 0 ? Foreground(Read()) : "";
         var index = 0;
         for (; index < steps.Count; index++)
@@ -1346,6 +1395,8 @@ public sealed partial class NativeEngine
     {
         run.Sending = false;
         run.Sent = false;
+        if (action is not ("type" or "clear"))
+            edited = null;
         // Each step's line names the way that step used; a step stopped before sending names none.
         if (NativeJournal.Current.Value is { } call)
             call.Step = null;
@@ -1400,6 +1451,7 @@ public sealed partial class NativeEngine
             return true;
         }
         run.Sending = true;
+        var named = aim.Element;
         (screen, elements) = SendStep(step, action, aim, screen, elements, keyCodes);
         run.Sent = true;
         lastInput = DateTimeOffset.UtcNow;
@@ -1423,6 +1475,8 @@ public sealed partial class NativeEngine
             run.ImageWanted = after.Xml == screen.Xml && after.Over == screen.Over;
             return false;
         }
+        if (action is "type" or "clear")
+            NoteEdited(step["target"], named, FollowField(aim.Element!, Elements(after)));
         RecordStep(step, template, aim, run);
         return true;
     }
@@ -2016,7 +2070,7 @@ public sealed partial class NativeEngine
     }
     private static bool Verified(JsonObject step, string action, Aim aim, NativeScreen screen, List<UiElement> elements, NativeScreen after, List<UiElement> afterElements)
     {
-        var same = aim.Element is null ? null : FollowTarget(aim.Element, afterElements);
+        var same = aim.Element is null ? null : action is "type" or "clear" ? FollowField(aim.Element, afterElements) : FollowTarget(aim.Element, afterElements);
         // An empty tree in place of a readable one is an app redrawing: it proves nothing, except that another app came.
         if (Unread(screen, after))
             return action is not ("type" or "clear" or "scroll") && Foreground(after).Length > 0 && Foreground(after) != Foreground(screen);
@@ -2025,6 +2079,9 @@ public sealed partial class NativeEngine
             return same is { Focused: true, Editable: true, RawText.Length: 0 };
         if (action == "type")
             return same is { Focused: true, Editable: true } && same.RawText != aim.Element!.RawText && same.RawText.Contains(Str(step, "text"), StringComparison.Ordinal);
+        // A selection changes nothing else on the screen; what was asked is that all of it is selected, which it may already be.
+        if (action == "key" && same is { Focused: true, AllSelected: true } && Keys(Str(step, "keys").ToLowerInvariant()).SequenceEqual(SelectAllKeys))
+            return true;
         if (action == "scroll")
             return ScrolledContent(after, afterElements) != ScrolledContent(screen, elements);
         if (Foreground(after).Length > 0 && Foreground(after) != Foreground(screen))
@@ -2247,7 +2304,7 @@ public sealed partial class NativeEngine
             else if (Regex.IsMatch(part, @"^keycode_[a-z0-9_]+$"))
                 codes.Add(part.ToUpperInvariant());
             else
-                throw new ArgumentException("Unknown key: " + part);
+                throw new ArgumentException("Unknown key: " + part + (part.Length == 1 ? " (to write text, use type)" : ""));
         }
         if (codes.Count > 1 && codes.Take(codes.Count - 1).Any(c => c is not ("113" or "59" or "57")))
             throw new ArgumentException("Only one non-modifier key per step; put successive keys in separate steps");

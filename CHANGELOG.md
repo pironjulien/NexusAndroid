@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-26
+
+### Changed
+- Enter in the address bar of a known browser, Firefox apart, opens the page with no agreement, like the suggestion below it. It
+  still asks in a field of the page, from a protected site or towards one (bank...), for a payment link (`lydia.me`, `sumup.link`:
+  the same ones as `open_url`), for a web address whose site cannot be read, and for one that runs a script or opens another app
+  (`javascript:`, `tel:`).
+- The summary of an agreement shows the words of a row that has no name of its own ("Send to (380) 013-8888") instead of
+  "unnamed ViewGroup". Choosing a recipient still asks: the screen does not prove that the row sends nothing.
+- Codes: the date or the year in the name of a file (`archive_20250821.zip`) is no longer hidden. Where "source code" is the only
+  code the screen speaks of, dates and years introduced as such are readable too ("in 2025", "on 20250821"); every other number
+  there stays hidden ("GitHub: 2026").
+
+### Fixed
+- The back, home and recent keys asked for an agreement when the page that had the focus spoke of paying or sending (a contract).
+- Since 1.4.0, the menu of a file asked for an agreement in a chat app: the field that searches the files of a channel passed for
+  one that searches recipients.
+- Text typed in a field without an id that widens as it fills was reported `~`, and the rest of the batch was dropped.
+- `clear` directly followed by `type` on the same `[N]` in one call failed with "Target changed since look".
+- `ctrl+a` was always reported `~`, and the rest of the batch was dropped: the selection is now read back from the field.
+
 ## [1.4.0] - 2026-12-26
 
 ### Changed
@@ -2309,7 +2330,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.4...v1.3.0
 [1.2.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.3...v1.2.4

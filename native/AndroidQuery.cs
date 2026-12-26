@@ -238,7 +238,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         var count = s.Number();
         if (count < 0 || count > 20000)
             throw new IOException("Invalid node count");
-        string[] flags = ["checkable", "checked", "clickable", "enabled", "focusable", "focused", "scrollable", "long-clickable", "password", "selected", "editable", "showing-hint"];
+        string[] flags = ["checkable", "checked", "clickable", "enabled", "focusable", "focused", "scrollable", "long-clickable", "password", "selected", "editable", "showing-hint", "all-selected"];
         var ancestry = new Stack<(XElement Element, int Depth)>();
         ancestry.Push((root, -1));
         for (var i = 0; i < count; i++)

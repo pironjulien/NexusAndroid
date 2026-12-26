@@ -313,6 +313,20 @@ public static partial class NativeSafety
     private static readonly Regex ReferenceCode = new(@"\b(?:tracking|order|reference)[ _-]codes?\b|\bcodes? de (?:suivi|commande|reference)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Recovery = new(@"\b(?:recover|recuper|back-?up|secours|(?:two|2)[- ]?(?:factor|step)|(?:deux|2) (?:facteurs|etapes))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex OwnCodeWord = new(@"verif|\b(?:mdp|pass|pwd|pw)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex SourceCode = new(@"(?<![a-z])source[ _-]?codes?(?![a-z])|(?<![a-z])codes? source(?![a-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    /// <summary>One text without "source code", which names no code to type. Never on joined texts: "Open source" may stand
+    /// before "Code 482913".</summary>
+    internal static string WithoutSourceCode(string text) => SourceCode.Replace(text, " ");
+    private const string CalendarDay = Year + @"(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])";
+    // "01_archive_20250821.zip", "catering menu 2024.doc": the date or the year inside the name of a file. A space after it ends
+    // the name, "(1)" apart: "2026 www.example.html" may be a code and a page.
+    private static readonly Regex DateInFileName = new(@"(?<![A-Za-z0-9.,/$€£+]|\d[ -])(?:" + CalendarDay + "|" + Year + @")(?=(?:[_.-][\w.()-]{0,80}| ?\(\d{1,2}\))?\.(?:zip|rar|7z|tar|gz|tgz|pdf|docx?|xlsx?|pptx?|od[tsp]|txt|csv|md|rtf|json|xml|html?|log|bak|jpe?g|png|gif|webp|heic|svg|bmp|tiff?|mp[34]|m4a|wav|flac|ogg|mkv|mov|avi|webm|apk|epub|ics|vcf|eml|iso)(?![\w-]|\.\w))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // "in 2025", "on 20250821": the word before says that it is a date. No list of the words that give a code is ever complete
+    // ("Do not share 2026", "GitHub: 2026"), so any other number stays hidden. "Tap on 2026" picks a number: a day only after "on".
+    private static readonly Regex PlainDate = new(@"(?:(?<=(?<![\w'’-])(?:in|since|during|year|en|depuis|ann[ée]e) )|(?<=(?<![\w'’-])(?:on|le) )(?=\d{8}))(?:" + CalendarDay + "|" + Year + @")(?![A-Za-z0-9]|[ .,/_-]\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // "Type in 2026", "In 2026 is your number": the words around give the number to be used all the same.
+    private static readonly Regex GivenToUse = new(@"\b(?:us(?:e|ing)|enter(?:ing)?|typ(?:e|ing)|input|insert|submit|confirm\w*|provide|copy|paste|reply|saisi\w*|entre[rz]|utilis\w*|tape[rz]?|indique[rz]?|renseigne[rz]?|valide[rz]?|recopie[rz]?|copie[rz]?|colle[rz]?|reponde[rz]|shar(?:e|ing)|tell|give|partage[rz]?|communique[rz]?|donne[rz]?|tap|click|press|select|choose|appuye[rz]|clique[rz]?|choisi\w*|your|yours|votre|vos|ton|tes)\b|\b(?:key|fill|put|punch|plug|check|clock|opt|dial|send|write)[ -]in\b|\d\s+(?:is|est)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static bool RealDate(string digits) => digits.Length == 4 || DateTime.TryParseExact(digits, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
     private const string MaskedCode = "[masked code]";
     /// <summary>These words name a code, a password or a verification.</summary>
     internal static bool NamesCode(string text)
@@ -339,7 +353,9 @@ public static partial class NativeSafety
     /// <param name="asked">The screen asks for a code: only an amount is told apart from it.</param>
     /// <param name="references">The references readable there (References): the label and the code are most often two elements.
     /// Left out, the text decides, or none is with a context.</param>
-    public static string MaskCodes(string text, bool context = false, bool asked = false, Regex? references = null)
+    /// <param name="sourceOnly">The only code the screen speaks of is source code: a date or a year that the word before it
+    /// introduces ("in 2025") is readable; any other number stays hidden, since a real code may stand there without a word that names it.</param>
+    public static string MaskCodes(string text, bool context = false, bool asked = false, Regex? references = null, bool sourceOnly = false)
     {
         text = MaskForeignAccords(text);
         var protectedTokens = new Dictionary<string, string>();
@@ -360,6 +376,12 @@ public static partial class NativeSafety
             return text;
         }
         text = NamedYear.Replace(text, Aside);
+        if (!asked && WithoutSourceCode(text) is var said && !NamesCode(said) && !HasCodeKeyword(said))
+        {
+            text = DateInFileName.Replace(text, m => RealDate(m.Value) ? Aside(m) : m.Value);
+            if ((!context || sourceOnly) && !GivenToUse.IsMatch(CodePlain(text)))
+                text = PlainDate.Replace(text, m => RealDate(m.Value) ? Aside(m) : m.Value);
+        }
         text = (references ?? (context ? NoReference : References([text]))).Replace(text, Aside);
         if (!NamesCode(text))
         {

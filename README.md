@@ -351,7 +351,9 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   meeting, social or phone app, an icon with no name at all, or named only by a glyph of an icon font, needs it too on a
   screen where a message can be written (often the send button); in the main messaging and phone apps, an icon with no
   name at all needs it on every screen. Enter, call
-  keys and any key outside a short safe list need it as well.
+  keys and any key outside a short safe list need it as well. Enter alone in the address bar of a known browser, Firefox apart, does not:
+  it opens a page, like the suggestion below it (not from a protected site nor towards one, nor for a payment link such as
+  `lydia.me`, nor for a web address whose site cannot be read, nor for one such as `javascript:` or `tel:`). Back, home and recent are always free.
 - **Accord bound to the exact action** (sending, calling, paying, publishing, transferring): `confirm=true` alone is
   not enough. The tool answers with a readable summary of the exact action (app, button, recipients: the top of the
   screen plus any phone number or e-mail address shown, the text of the fields, named attachments) and a single-use
@@ -370,7 +372,8 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   block and never a guarantee.
 - **Target checked on the current screen**: the UI and the phone state (lock, foreground app) are read again in
   one round trip just before each gesture; a changed `[N]` or a spot with nothing readable is refused. A `[N]` whose element only moved is
-  followed when it is the only one like it on both screens and is neither a send nor a payment button. Reports: ✓
+  followed when it is the only one like it on both screens and is neither a send nor a payment button; a field that the step
+  just before, in the same call, cleared or typed in keeps its `[N]`. Reports: ✓
   effect read back, ~ sent but not verified, ✗ refused or failed, ? sent but the screen could not be read afterwards. When the app crashed on the gesture, that line
   names it (`<app> crashed: <exception> · <its own line>`, from the crash buffer `logs` reads; never a crash from
   before the gesture) and the batch stops there.
@@ -420,7 +423,10 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   speaks of a code, of signing in or of recovering an account, a lone "Sign in" button apart. Beside a "tracking code",
   an "order code" or a "reference code", only a long reference that starts with two groups of letters
   (`TT-POC-2025-BLPINE-042`) does; a bare number or any other reference there is hidden like a code. In a list of
-  messages, the number that names an unknown sender stays readable. A screen that asks for a code shows amounts only,
+  messages, the number that names an unknown sender stays readable. The date or the year in the name of a file
+  (`archive_20250821.zip`) does too; where "source code" is the only code the screen speaks of, so do the dates and years
+  introduced as such ("in 2025", "on 20250821"), and nothing else. A screen
+  that asks for a code shows amounts only,
   and that long reference where the code asked for is one of those three. A notification or any window over the app hides
   its numbers without any such word. In doubt, masked.
 - **Passwords**: no typing into a password field, and no key there but navigation (back, tab, arrows). No typing

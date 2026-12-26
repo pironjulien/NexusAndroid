@@ -541,6 +541,14 @@ public final class NexusQuery {
         }
     }
 
+    /** Tout le texte du champ qui a le focus est sélectionné : le seul effet de ctrl+a, qu'aucune autre valeur ne montre. */
+    private static boolean allSelected(AccessibilityNodeInfo node) {
+        CharSequence text = node.isFocused() && node.isEditable() ? node.getText() : null;
+        return text != null && text.length() > 0
+                && Math.min(node.getTextSelectionStart(), node.getTextSelectionEnd()) == 0
+                && Math.max(node.getTextSelectionStart(), node.getTextSelectionEnd()) == text.length();
+    }
+
     /** Connexion UiAutomation gardée ; ouverte ici au besoin (comme UiAutomationShellWrapper de `uiautomator`). */
     private static UiAutomation connect() throws Exception {
         if (automation != null) {
@@ -1350,6 +1358,9 @@ public final class NexusQuery {
                 | (node.isEditable() ? 1 << 10 : 0);
         if (hint(node)) {
             flags |= 1 << 11;
+        }
+        if (allSelected(node)) {
+            flags |= 1 << 12;
         }
         out.writeInt(flags);
         Rect bounds = new Rect();
