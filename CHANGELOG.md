@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-26
+
 ### Added
 - A button without an id that only an icon font draws, as in many React Native apps, is listed with the name that the app's own
   font gives its icon: `(icon: attachment)`. The fonts are read on the phone once per version of the app and the names
@@ -2362,7 +2364,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.4...v1.3.0
