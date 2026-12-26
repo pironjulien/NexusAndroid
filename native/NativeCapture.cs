@@ -282,12 +282,14 @@ public sealed partial class NativeEngine
         var lines = OcrReader(image);
         var all = string.Join(' ', lines.Select(l => l.Text));
         var (context, named, asked) = (NativeSafety.HasCodeKeyword(all), NativeSafety.NamesCode(all), ScreenParser.AsksCode(shown ?? []));
+        // As in the list, a window over the app may bring a code.
+        var references = shown?.Any(e => e.Window > 0) == true ? NativeSafety.NoReference : ScreenParser.References(shown ?? [], lines);
         bool Listed(OcrLine line)
         {
             var (x, y, words) = ((line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, NativeSafety.Comparable(line.Text));
             return shown?.Any(e => !e.IsOcr && x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom && (NativeSafety.Comparable(e.Text) + "\n" + NativeSafety.Comparable(e.ContentDesc)).Contains(words, StringComparison.Ordinal)) == true;
         }
-        return (lines, lines.Where(l => NativeSafety.MaskCodes(NativeSafety.Mask(l.Text), context, asked || named && !Listed(l)) != l.Text).Select(l => (l.Left, l.Top, l.Right, l.Bottom)).ToList());
+        return (lines, lines.Where(l => NativeSafety.MaskCodes(NativeSafety.Mask(l.Text), context, asked || named && !Listed(l), references) != l.Text).Select(l => (l.Left, l.Top, l.Right, l.Bottom)).ToList());
     }
     private JsonObject Capture(JsonObject args)
     {

@@ -55,6 +55,141 @@ public sealed class OutwardGuardTests
         Assert.Equal(["input tap 300 1550"], Inputs(result));
     }
 
+    private const string Mail = "com.example.mail";
+    private const string SendGlyph = "\uE163", BackGlyph = "\uE5C4";
+    /// <summary>A bar of icons drawn with a font, as React Native lists them: the button and its picture both carry the glyph.</summary>
+    private static string IconBar(string glyph, string desc) => Node("", desc, 700, 120, 780, 220, "android.view.ViewGroup", package: Mail).Replace("/>", ">", StringComparison.Ordinal)
+        + Node(glyph, "", 710, 130, 770, 210, "android.widget.TextView", extra: "", package: Mail) + "</node>";
+    private static JsonObject InMail(string glyph, string desc, string fields) => InApp(Mail, IconBar(glyph, desc), Node("Compose", "", 200, 120, 600, 220, "android.widget.TextView", extra: "", package: Mail), fields);
+    private static JsonObject InApp(string package, params string[] nodes)
+    {
+        var fixture = Fixture(Screen(nodes).Replace(Mail, package, StringComparison.Ordinal));
+        fixture["state"] = $"mCurrentFocus=Window{{token u0 {package}/.Main}}\nmWakefulness=Awake\nisKeyguardShowing=false";
+        return fixture;
+    }
+    private static string MailField(string text, string id = "", string extra = "") => Node(text, "", 0, 400, 1080, 520, "android.widget.EditText", id, "clickable='true' " + extra, Mail);
+
+    [Theory]
+    [InlineData(SendGlyph, "[1]")]
+    [InlineData(SendGlyph, "[2]")]
+    [InlineData(SendGlyph, "740,170")]
+    [InlineData("", "[1]")]
+    [InlineData(SendGlyph + ", " + SendGlyph, "[1]")]
+    [InlineData(SendGlyph + ", , , , , , , , , , , , " + SendGlyph, "[1]")]
+    public void AGlyphSendsNothingWithoutAnAgreementWhereAMessageIsWritten(string desc, string target)
+    {
+        // The mail left with no agreement asked, or on confirm=true alone: the glyph passed for a name.
+        foreach (var field in new[] { MailField("legal@example.com"), MailField("Search the archive for me, please"), MailField("Subject", extra: "showing-hint='true'"), MailField("Search or type a message", extra: "showing-hint='true'"),
+            MailField("Search recipients", extra: "showing-hint='true'"), MailField("Search contacts", extra: "showing-hint='true'"), MailField("legal@example.com", Mail + ":id/recipient_search"), MailField("Rechercher une personne", extra: "showing-hint='true'"),
+            MailField("Search users", extra: "showing-hint='true'"), MailField("Search for a group", extra: "showing-hint='true'"), MailField("Search chats", extra: "showing-hint='true'"), MailField("Search names", extra: "showing-hint='true'"),
+            MailField("Rechercher un utilisateur", extra: "showing-hint='true'"), MailField("Rechercher un groupe", extra: "showing-hint='true'"), MailField("Search to forward to", extra: "showing-hint='true'") })
+            foreach (var confirm in new[] { "", ", \"confirm\": true" })
+            {
+                var result = Act(InMail(SendGlyph, desc, field), $$"""{"steps": [{"do": "tap", "target": "{{target}}"{{confirm}}}]}""");
+                Assert.Empty(Inputs(result));
+                Assert.Contains("Exact action requiring the user's agreement: tap on", Text(result));
+                Assert.DoesNotContain("tap on \"" + SendGlyph + "\"", Text(result));
+            }
+    }
+
+    [Fact]
+    public void AGlyphStaysFreeWhereNothingCanBeSent()
+    {
+        foreach (var fields in new[] { "", MailField("Search in mail", extra: "showing-hint='true'"), MailField("Type to search", extra: "showing-hint='true'"), MailField("Jump to or search", extra: "showing-hint='true'"), MailField("invoice", Mail + ":id/search_src_text") })
+            Assert.Equal(["input tap 740 170"], Inputs(Act(InMail(BackGlyph, BackGlyph, fields), """{"steps": [{"do": "tap", "target": "[1]"}]}""")));
+        // A name beside the glyph says what the button does.
+        Assert.Equal(["input tap 740 170"], Inputs(Act(InMail("\uE24D", "\uE24D, Files", MailField("legal@example.com")), """{"steps": [{"do": "tap", "target": "[1]"}]}""")));
+    }
+
+    [Theory]
+    [InlineData("[2]")]
+    [InlineData("740,170")]
+    public void AGlyphDrawnOverAButtonIsJudgedAsTheButton(string target)
+    {
+        // The picture is a sibling of the button, not its child: the tap left with no agreement asked.
+        string Over(string button, string fields) => Text(Act(InApp(Mail, button, Node(SendGlyph, "", 710, 130, 770, 210, "android.widget.TextView", extra: "", package: Mail), fields), $$"""{"steps": [{"do": "tap", "target": "{{target}}"}]}"""));
+        string Button(string desc) => Node("", desc, 700, 120, 780, 220, "android.view.ViewGroup", package: Mail);
+        Assert.Contains("Exact action requiring the user's agreement: tap on unnamed", Over(Button(""), MailField("hello")));
+        Assert.DoesNotContain("agreement", Over(Button("Files"), MailField("hello")));
+        Assert.DoesNotContain("agreement", Over(Button(""), MailField("Search in mail", extra: "showing-hint='true'")));
+        // A glyph on the field itself, or on no button at all, presses none.
+        Assert.DoesNotContain("agreement", Over("", MailField("hello")));
+        Assert.DoesNotContain("agreement", Over(MailField("", Mail + ":id/hidden"), Node("hello", "", 600, 100, 1080, 240, "android.widget.EditText", package: Mail)));
+    }
+
+    [Theory]
+    [InlineData("invoice.pdf", "[1]", false)]
+    [InlineData("invoice.pdf", "[2]", false)]
+    [InlineData("invoice.pdf", "110,780", false)]
+    [InlineData("invoice.pdf", "invoice.pdf", false)]
+    [InlineData("Send", "[1]", true)]
+    [InlineData("Send", "[2]", true)]
+    public void AGlyphInARowIsNamedByTheOtherWordsOfTheRow(string words, string target, bool asked)
+    {
+        var row = Node("", "", 60, 720, 1020, 840, "android.view.ViewGroup", package: Mail).Replace("/>", ">", StringComparison.Ordinal)
+            + Node("\uE226", "", 80, 750, 140, 810, "android.widget.TextView", extra: "", package: Mail) + Node(words, "", 200, 750, 600, 810, "android.widget.TextView", extra: "", package: Mail) + "</node>";
+        var result = Act(InApp(Mail, row, MailField("hello")), $$"""{"steps": [{"do": "tap", "target": "{{target}}"}]}""");
+        Assert.Equal(asked ? 0 : 1, Inputs(result).Count);
+        Assert.Equal(asked, Text(result).Contains("Exact action requiring the user's agreement", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("com.mattermost.rnbeta")]
+    [InlineData("com.google.android.gm")]
+    [InlineData("com.microsoft.office.outlook")]
+    [InlineData("net.thunderbird.android")]
+    [InlineData("com.fsck.k9")]
+    [InlineData("im.vector.app")]
+    [InlineData("io.element.android.x")]
+    [InlineData("org.joinmastodon.android")]
+    [InlineData("com.linkedin.android")]
+    [InlineData("com.google.android.apps.dynamite")]
+    [InlineData("jp.naver.line.android")]
+    [InlineData("com.wire")]
+    // Known by the words of their package already.
+    [InlineData("com.Slack")]
+    [InlineData("com.discord")]
+    [InlineData("com.microsoft.teams")]
+    [InlineData("org.telegram.messenger")]
+    [InlineData("com.whatsapp")]
+    [InlineData("org.thoughtcrime.securesms")]
+    [InlineData("ch.protonmail.android")]
+    public void AnAppThatSendsIsKnownByItsPackage(string package)
+    {
+        foreach (var button in new[] { IconBar(SendGlyph, ""), IconBar("", "") })
+            Assert.Contains("Exact action requiring the user's agreement", Text(Act(InApp(package, button, MailField("hello")), """{"steps": [{"do": "tap", "target": "[1]"}]}""")));
+        Assert.Equal(["input tap 740 170"], Inputs(Act(InApp(package, IconBar(BackGlyph, "")), """{"steps": [{"do": "tap", "target": "[1]"}]}""")));
+    }
+
+    [Fact]
+    public void AGlyphIsNoNameInAProtectedApp()
+    {
+        // An icon without a name is refused there even with confirm=true: a glyph let it through.
+        foreach (var target in new[] { "[1]", "[2]" })
+        {
+            var result = Act(InApp("com.boursorama.android.clients", IconBar(SendGlyph, "")), $$"""{"steps": [{"do": "tap", "target": "{{target}}", "confirm": true}]}""");
+            Assert.Contains("Unnamed icon in a protected app", Text(result));
+            Assert.Empty(Inputs(result));
+        }
+    }
+
+    [Theory]
+    [InlineData("com.google.android.gms")]
+    [InlineData("com.example.app")]
+    [InlineData("com.wireguard.android")]
+    public void AnAppThatSendsNothingAsksForNoAgreementOnAGlyph(string package) =>
+        Assert.Equal(["input tap 740 170"], Inputs(Act(InApp(package, IconBar(SendGlyph, ""), MailField("hello")), """{"steps": [{"do": "tap", "target": "[1]"}]}""")));
+
+    [Fact]
+    public void WhereNothingIsWrittenAnUnnamedButtonOfAWorkAppStaysFree()
+    {
+        Assert.Equal(["input tap 740 170"], Inputs(Act(InApp("com.mattermost.rnbeta", IconBar("", "")), """{"steps": [{"do": "tap", "target": "[1]"}]}""")));
+        // A post is a long text, not a picture: opening it sends nothing.
+        var post = Node("", "", 60, 720, 1020, 840, "android.view.ViewGroup", package: Mail).Replace("/>", ">", StringComparison.Ordinal)
+            + Node("The minutes of the last meeting are in the shared folder, with the plan of the next one", "", 80, 750, 1000, 810, "android.widget.TextView", extra: "", package: Mail) + "</node>";
+        Assert.Equal(["input tap 540 780"], Inputs(Act(InApp("com.mattermost.rnbeta", post, MailField("hello")), """{"steps": [{"do": "tap", "target": "[1]"}]}""")));
+    }
+
     [Theory]
     [InlineData("back", "input keyevent 4")]
     [InlineData("delete", "input keyevent 67")]

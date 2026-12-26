@@ -83,6 +83,36 @@ public sealed class CodeMaskingCorpusTests
             // Where a code is asked for, only an amount is told apart from it.
             foreach (var form in new[] { "14h30", "500ml", "829-8746", "4532" })
                 Add(form, Node(Text, "Enter the code", 200), Node(Field, "", 400), Node(Text, "14h30", 600), Node(Text, "500ml", 700), Node(Text, "(405) 829-8746", 800), Node(Text, "card ending in 4532", 900));
+            // The number of an order or a reference is a code as any other; a year is not told apart from one by its digits alone.
+            foreach (var (code, message) in new[]
+            {
+                ("482913", "Enter the reference code 482913"), ("482913", "Your order code is 482913, it expires in 10 minutes"), ("4829", "Show the order code 4829 at the locker"), ("482913", "Saisissez le code de référence 482913"),
+                ("482913", "Tracking code 77120. Your login code is 482913"), ("482913", "Sign in with tracking code 482913"), ("2024", "Your code is 2024"), ("2024", "Your code: AB-2024-4829"), ("2024", "Your PIN: 2024, not 2023"),
+                ("482913", "SMS-482913 is your code"), ("482913", "© 2024, 482913 is your code"), ("20t4", "Your code is 20t4"), ("32th", "Your code is 32th"), ("482913", "October 20th: your code is 482913"),
+            })
+                Add(code, Node(Text, message, 900, 200));
+            Add("2024", Node(Text, "Your recovery codes", 200), Node(Text, "ABCD-2024-EFGH", 900));
+            // The label and the code are most often two elements: AB-2024-4829 is then no reference.
+            foreach (var (label, code) in new[] { ("Your verification code", "AB-2024-4829"), ("Your one-time password", "AB-2024-4829"), ("Your login code", "XKQ-2024-H7P2"), ("Votre code de vérification", "AB-2024-4829") })
+                Add("2024", Node(Text, label, 200), Node(Text, code, 300));
+            Add("2024", Node(Text, "Enter the code", 200), Node(Field, "", 400), Node(Text, "AB-2024-4829", 600));
+            Add("2024", Node(Text, "Sign in with AB-2024-4829", 200));
+            // A screen that signs in without a word that names a code.
+            Add("2024", Node(Text, "Confirm your sign-in", 200), Node(Field, "", 400), Node(Text, "AB-2024-4829", 600));
+            Add("2024", Node(Button, "Sign in", 200), Node(Field, "", 400), Node(Text, "AB-2024-4829", 600));
+            foreach (var title in new[] { "Two-factor authentication", "Authentification", "Connexion à votre compte", "Validation", "Confirm it's you", "Sign in on your TV" })
+                Add("2024", Node(Text, title, 200), Node(Text, "ABC-2024-48291", 300));
+            foreach (var (code, message) in new[]
+            {
+                ("482913", "Enter tracking code 482913 to open locker 7"), ("4829", "Tracking code 4829: enter it at the locker to open the door"), ("4829", "Give the order code 4829 to the courier"), ("4829", "Your order code is 4829. Show it to the driver."),
+                ("4829", "Show your order code at the counter: 4829"), ("4829", "Donnez le code de commande 4829 au livreur"), ("4829", "Code de commande 4829, à présenter au comptoir"),
+                ("482913", "Your reference code is 482913. Do not disclose it to anyone."), ("482913", "Reference code: 482913. Read it to the agent on the phone"), ("482913", "Use tracking code 482913 to open the box"), ("482913", "Tracking code 482913. Type it on the keypad"),
+                ("482913", "Give order code 482913 at the desk"), ("482913", "Scan your order code 482913 at the kiosk"), ("482913", "Your order code 482913 is confidential"), ("482913", "Ne communiquez pas votre code de commande 482913"), ("482913", "Code de suivi 482913 pour ouvrir la boîte"),
+            })
+                Add(code, Node(Text, message, 900, 200));
+            Add("4829", Node(Text, "Your order code", 200), Node(Text, "4829", 300), Node(Text, "Show it to the driver", 400));
+            Add("482913", Node(Text, "Tracking code", 200), Node(Text, "482913", 300), Node(Text, "Your parcel left our warehouse this morning and will reach you on Monday before noon", 400), Node(Text, "Locker 12", 500));
+            Add("482913", Node(Text, "Enter the code", 200), Node(Field, "482913", 400, id: "conversation_name"));
             // Cards and accounts are hidden with no word at all.
             data.Add("4111 1111 1111 1111", Conversations("Settings", ("Shop", "Paid with 4111 1111 1111 1111 yesterday evening"), ("Bob", "See you")));
             Add("4111111111111111", Node(Text, "4111111111111111", 300));
@@ -156,6 +186,12 @@ public sealed class CodeMaskingCorpusTests
         { "12 janvier 2026", "Confirmé le 12 janvier 2026" },
         { "January 12, 2026", "Confirmed on January 12, 2026" },
         { "75011 Paris", "8 rue de la Paix, 75011 Paris" },
+        { "October 20th at 9:10 AM", "Would you like to join me for a coffee time on October 20th at 9:10 AM?" },
+        { "October 21st, 2025", "Confirmed for October 21st, 2025" },
+        { "© 2024 GitHub", "© 2024 GitHub, Inc." },
+        { "2019-2024 GitHub", "(c) 2019-2024 GitHub" },
+        { "year={2024}", "@misc{rawles2024androidworld,\n title={AndroidWorld},\n year={2024},\n}" },
+        { "rawles2024androidworld", "@misc{rawles2024androidworld,\n year={2024},\n}" },
     };
 
     [Theory, MemberData(nameof(Forms))]
@@ -165,6 +201,129 @@ public sealed class CodeMaskingCorpusTests
         Assert.Contains(value, shown);
         Assert.DoesNotContain("482913", shown);
         Assert.Contains(value, Shown(Screen(Node(Button, "Sign in", 100), Node("android.view.View", "", 900, desc: text, extra: "state='" + SecurityElement.Escape(text) + "'"))));
+    }
+
+    [Theory]
+    [InlineData("TT-POC-2025-BLPINE-042", "Tracking code: TT-POC-2025-BLPINE-042")]
+    [InlineData("INV-2025-0042", "Invoice INV-2025-0042")]
+    public void AReferenceIsReadableWhereNothingElseSpeaksOfACode(string value, string text)
+    {
+        Assert.Contains(value, Shown(Conversations("Sign in", ("Alice", text), ("Bob", "See you at noon"))));
+        Assert.Contains(value, Shown(Screen(Node(Button, "Sign in", 100), Node("android.view.View", "", 900, desc: text, extra: "state='" + SecurityElement.Escape(text) + "'"))));
+        // The code itself may be written so: beside words that name one, it is hidden.
+        Assert.DoesNotContain(value, Shown(Conversations("Sign in", ("Alice", text), ("Bank", "Your verification code is 482913"))));
+    }
+
+    /// <summary>The real case: a mail to send, whose text gives the code of a request.</summary>
+    [Theory]
+    [InlineData("Add the tracking code in the subject when emailing: TT-POC-2025-BLPINE-042")]
+    [InlineData("Code de suivi : TT-POC-2025-BLPINE-042")]
+    [InlineData("Order code TT-POC-2025-BLPINE-042, Locker 7")]
+    public void AParcelCodeIsReadableWhenItsFormIsAReference(string text)
+    {
+        Assert.Equal(text, NativeSafety.Mask(text));
+        Assert.Contains(text, Shown(Screen(Node(Field, "legal@example.com", 200), Node(Field, text, 400, 200))));
+        Assert.Contains(text, Shown(Screen(Node(Button, "Sign in", 100), Node(Text, text, 400, 200))));
+        // Hidden as before where the screen may show or ask for a code, and over the app.
+        foreach (var other in new[] { "Enter the code", "Two-factor authentication", "Two-factor", "Recover your account", "Sign in to continue", "Your password", "Recovery key" })
+            Assert.DoesNotContain("2025", Shown(Screen(Node(Text, other, 100), Node(Text, text, 400, 200))));
+        Assert.DoesNotContain("2025", Shown(Screen(Node(Text, "Password", 100), Node(Field, "", 200, extra: "password='true'"), Node(Text, text, 400, 200))));
+        Assert.DoesNotContain("2025", string.Join('\n', ScreenParser.ParseXml(Screen(Node(Text, "Almost there", 700)), Screen(Node(Text, text, 150))).Select(e => e.Text)));
+    }
+
+    /// <summary>A shorter reference may be the code itself: no year is told apart beside these words.</summary>
+    [Theory]
+    [InlineData("Order code AB-2024-4829")]
+    [InlineData("Tracking code: INV-2025-0042")]
+    [InlineData("Code de commande A7K9P2")]
+    [InlineData("Reference code ABCD-EFGH-2019-IJKL")]
+    public void AParcelCodeOfAnyOtherFormIsHidden(string text)
+    {
+        Assert.Contains("[masked code]", NativeSafety.Mask(text));
+        Assert.Contains("[masked code]", Shown(Screen(Node(Text, text[..text.LastIndexOf(' ')], 200), Node(Text, text[(text.LastIndexOf(' ') + 1)..], 300))));
+    }
+
+    /// <summary>Whatever the words around it say, a number beside the code of a parcel, an order or a reference is hidden.</summary>
+    [Fact]
+    public void ANumberBesideAParcelCodeIsAlwaysHidden()
+    {
+        string[] labels = ["Tracking code", "tracking-code", "TRACKING CODES", "Order code", "Reference code", "Your order code is", "Code de suivi", "Code de commande", "Codes de référence", "Votre code de référence :"];
+        string[] neighbours = ["", "Locker 7", "Casier 12", "Counter 3", "Delivery Monday 12 October, 9:00 to 11:00", "Give it to the courier", "to authorize the payment of 49 EUR", "to reset your account", "pour récupérer votre colis",
+            "Quote it at the till", "Do not send it to anyone", "Invoice INV-2025-0042", "TT-POC-2025-BLPINE-042", "© 2023 GitHub", "October 20th", "Paris", "Thank you for your order, see you soon", "Your parcel left our warehouse this morning and will reach you on Monday before noon"];
+        foreach (var label in labels)
+            foreach (var near in neighbours)
+                foreach (var number in new[] { "4829", "2024", "48291", "75011", "482913", "4829137", "48291375" })
+                {
+                    foreach (var text in new[] { $"{label} {number} {near}", $"{near} {label}: {number}", $"{number} {label}, {near}" })
+                    {
+                        Assert.DoesNotContain(number, NativeSafety.Mask(text));
+                        Assert.DoesNotContain(number, Shown(Screen(Node(Text, text, 200))));
+                    }
+                    // The label and the number are most often two elements.
+                    foreach (var beside in new[] { "Settings", "Sign in" })
+                        Assert.DoesNotContain(number, Shown(Screen(Node(Button, beside, 100), Node(Text, label, 200), Node(Text, number, 300), Node(Text, near, 400))));
+                }
+    }
+
+    /// <summary>What version 1.3.0 hid.</summary>
+    [Theory]
+    [InlineData("48291", "Order code 48291 Locker 7")]
+    [InlineData("48291", "Tracking code 48291 Locker 12")]
+    [InlineData("48291", "Code de commande 48291 Casier 12")]
+    [InlineData("48291", "Order code 48291 Counter 3")]
+    [InlineData("482913", "Use reference code 482913 to authorize the payment of 49 EUR")]
+    [InlineData("482913", "Use reference code 482913 to reset your account")]
+    [InlineData("4829", "Code de commande 4829 pour récupérer votre colis")]
+    [InlineData("482913", "Do not send your reference code 482913 to anyone")]
+    [InlineData("4829", "Quote your order code 4829 at the till")]
+    [InlineData("482913", "Tracking code 482913, delivery on Monday")]
+    [InlineData("4829", "Tracking code\n4829\nDelivery Monday 12 October, 9:00 to 11:00\nGive it to the courier")]
+    public void TheNumberOfAParcelCodeIsHiddenInEveryRead(string code, string text)
+    {
+        Assert.DoesNotContain(code, NativeSafety.Mask(text));
+        Assert.DoesNotContain(code, Shown(Screen([.. text.Split('\n').Select((line, i) => Node(Text, line, 200 + i * 100))])));
+        Assert.DoesNotContain(code, NativeSafety.MaskCodes(text, NativeSafety.HasCodeKeyword(text), references: NativeSafety.References([text])));
+    }
+
+    [Theory]
+    [InlineData("Recovery key")]
+    [InlineData("Backup key")]
+    [InlineData("Your back-up keys")]
+    [InlineData("Clé de secours")]
+    [InlineData("Clés de récupération")]
+    public void ARecoveryKeyIsHidden(string label)
+    {
+        foreach (var beside in new[] { "Settings", "Sign in" })
+            Assert.DoesNotContain("2024", Shown(Screen(Node(Button, beside, 100), Node(Text, label, 200), Node(Text, "AB-2024-4829", 300))));
+        Assert.DoesNotContain("2024", NativeSafety.Mask(label + ": AB-2024-4829"));
+    }
+
+    [Fact]
+    public void ASenderKnownByItsNumberIsReadableInAList()
+    {
+        var shown = Shown(Conversations("Settings", ("234567813", "See you at noon"), ("+33 6 12 34 56 78", "Hello"), ("48291", "Your verification code is 482913"), ("Door 4829", "Hello")));
+        Assert.Contains("234567813", shown);
+        Assert.Contains("+33 6 12 34 56 78", shown);
+        Assert.Contains("48291 |", shown);
+        Assert.DoesNotContain("482913", shown);
+        Assert.DoesNotContain("4829 |", shown);
+    }
+
+    [Fact]
+    public void AReferenceUnderATitleThatSignsInOrOverTheAppIsHidden()
+    {
+        // The title of a notification speaks of signing in, its text holds the code.
+        Assert.DoesNotContain("2024", NativeSafety.MaskCodes("AB-2024-4829", context: true));
+        Assert.DoesNotContain("2024", string.Join('\n', ScreenParser.ParseXml(Screen(Node(Text, "Almost there", 700)), Screen(Node(Text, "AB-2024-4829", 150))).Select(e => e.Text)));
+    }
+
+    [Fact]
+    public void AVeryLongChainOfYearsCostsLittle()
+    {
+        var chain = "AB" + string.Concat(Enumerable.Repeat("-2024", 12800));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Shown(Screen(Node(Button, "Sign in", 100), Node(Text, chain, 300)));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"{watch.Elapsed.TotalSeconds:F1} s");
     }
 
     [Fact]

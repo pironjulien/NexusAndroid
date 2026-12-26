@@ -423,6 +423,7 @@ public sealed partial class NativeEngine
             ocrFailed = false;
             var all = string.Join(' ', lines.Select(l => l.Text));
             var (codeContext, asked) = (NativeSafety.HasCodeKeyword(all), NativeSafety.NamesCode(all) || ScreenParser.AsksCode(elements));
+            var references = ScreenParser.References(elements, lines);
             var over = elements.Where(e => e.Window > 0).ToList();
             foreach (var line in lines)
             {
@@ -436,7 +437,7 @@ public sealed partial class NativeEngine
                 var page = window?.PackageName ?? DrawnAt(screen, drawn, elements, midX, midY);
                 if (drawn.Count > 0 && page is null)
                     continue;
-                var masked = NativeSafety.MaskCodes(NativeSafety.Mask(line.Text), codeContext || window is not null, asked);
+                var masked = NativeSafety.MaskCodes(NativeSafety.Mask(line.Text), codeContext || window is not null, asked, window is not null ? NativeSafety.NoReference : references);
                 elements.Add(new("e" + (elements.Count + 1), masked, "", "OCR", page ?? Foreground(screen), line.Left, line.Top, line.Right, line.Bottom, (line.Left + line.Right) / 2, (line.Top + line.Bottom) / 2, true, false, true, false, false, false, false, false, line.Text, "ocr:" + (elements.Count + 1), "", true, Window: window?.Window ?? 0, Other: window?.Other ?? ""));
             }
         }
@@ -909,23 +910,32 @@ public sealed partial class NativeEngine
         if (target is null || target.Clickable || target.Editable || target.IsOcr || target.ZPath.Length == 0)
             return null;
         var owner = elements.Where(e => e.Clickable && e.ZPath.Length > 0 && target.ZPath.StartsWith(e.ZPath + "/", StringComparison.Ordinal)).MaxBy(e => e.ZPath.Length);
-        return owner is null || owner.Scrollable || (long)(owner.Right - owner.Left) * (owner.Bottom - owner.Top) >= (long)screen.Width * screen.Height * 6 / 10 ? null : owner;
+        return owner is null || !IsControl(owner, screen) ? null : owner;
     }
+    private static long Area(UiElement e) => (long)(e.Right - e.Left) * (e.Bottom - e.Top);
+    private static bool IsControl(UiElement e, NativeScreen screen) => !e.Scrollable && Area(e) < (long)screen.Width * screen.Height * 6 / 10;
+    /// <summary>The control a tap on a picture without a name presses: the smallest one under its centre, since the picture may be
+    /// drawn over the button (its sibling) as well as in it.</summary>
+    private static UiElement? ButtonUnder(UiElement picture, List<UiElement> elements, NativeScreen screen) => picture.Editable || picture.IsOcr || !IsControl(picture, screen) || string.IsNullOrWhiteSpace(picture.RawText + picture.RawDescription) ? null :
+        elements.Where(e => e.Clickable && !e.IsOcr && e.Window == picture.Window && IsControl(e, screen) && picture.CenterX >= e.Left && picture.CenterX < e.Right && picture.CenterY >= e.Top && picture.CenterY < e.Bottom)
+            .OrderBy(Area).ThenByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault() ?? PressedOwner(picture, elements, screen);
     /// <summary>The short words drawn inside a container that has none of its own.</summary>
-    private static List<string> InnerLabels(UiElement box, List<UiElement> elements) =>
-        elements.Where(e => !ReferenceEquals(e, box) && !e.Editable && !e.IsOcr && e.Window == box.Window && e.PackageName == box.PackageName && e.Left >= box.Left && e.Top >= box.Top && e.Right <= box.Right && e.Bottom <= box.Bottom).SelectMany(e => new[] { e.RawText.Trim(), e.RawDescription.Trim(), (e.RawText + " " + e.RawDescription).Trim() }).Where(t => t.Length is > 0 and <= 60).Distinct().ToList();
+    private static List<string> InnerLabels(UiElement box, List<UiElement> elements, int longest = 60) =>
+        elements.Where(e => !ReferenceEquals(e, box) && !e.Editable && !e.IsOcr && e.Window == box.Window && e.PackageName == box.PackageName && e.Left >= box.Left && e.Top >= box.Top && e.Right <= box.Right && e.Bottom <= box.Bottom).SelectMany(e => new[] { e.RawText.Trim(), e.RawDescription.Trim(), (e.RawText + " " + e.RawDescription).Trim() }).Where(t => t.Length > 0 && t.Length <= longest).Distinct().ToList();
     /// <summary>Those that a press on this control really means: a button of its own inside it (close, reply, buy) is another
     /// control, its words included.</summary>
     private static List<string> OwnLabels(UiElement control, List<UiElement> elements, NativeScreen screen) =>
         InnerLabels(control, elements.Where(e => ReferenceEquals(PressedOwner(e, elements, screen), control)).ToList());
+    // React Native joins the names of what a button holds: "<glyph>, <glyph>". Glyphs beyond U+FFFF are surrogates here.
+    private static readonly Regex GlyphComma = new(@"(?<=[\p{Co}\p{Cs}\uFFFC])[\s,]+", RegexOptions.CultureInvariant);
     /// <summary>An invisible character, the place of an image or a glyph of an icon font names nothing; "×" does.</summary>
-    private static bool HasName(string text) => text.EnumerateRunes().Any(r => !Rune.IsWhiteSpace(r) && r.Value != 0xFFFC && Rune.GetUnicodeCategory(r) is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.PrivateUse));
+    private static bool HasName(string text) => GlyphComma.Replace(text, " ").EnumerateRunes().Any(r => !Rune.IsWhiteSpace(r) && r.Value != 0xFFFC && Rune.GetUnicodeCategory(r) is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.PrivateUse));
     /// <summary>What the user reads before saying yes: the app, the gesture, the button, what is typed, who or what the
     /// screen is about. The token itself stays bound to the whole screen (see Guard).</summary>
     private static string AccordSummary(string pkg, string gesture, JsonObject step, UiElement? target, UiElement? destination, UiElement? owner, List<string> ownerWords, List<UiElement> elements)
     {
         static string Some(List<string> items, int shown) => string.Join(", ", items.Take(shown)) + (items.Count > shown ? $" and {items.Count - shown} more" : "");
-        static string Name(UiElement? e) => e is null ? "" : e.Text.Length > 0 ? $"\"{e.Text}\"" : e.ContentDesc.Length > 0 ? $"\"{e.ContentDesc}\"" : e.ResourceId.Length > 0 ? "#" + e.ResourceId.Split('/').Last() : "unnamed " + e.ClassName.Split('.').Last();
+        static string Name(UiElement? e) => e is null ? "" : HasName(e.Text) ? $"\"{e.Text}\"" : HasName(e.ContentDesc) ? $"\"{e.ContentDesc}\"" : e.ResourceId.Length > 0 ? "#" + e.ResourceId.Split('/').Last() : "unnamed " + e.ClassName.Split('.').Last();
         static string Cut(string text, int length) => text.Length > length ? text[..length] + $"… ({text.Length} characters in all)" : text;
         var lines = new List<string> { $"{gesture}{(target is null ? "" : " on " + Name(target))}{(owner is null ? "" : " inside " + (ownerWords.Count > 0 ? "\"" + NativeSafety.Mask(string.Join("\", \"", ownerWords)) + "\"" : Name(owner)))}{(destination is null ? "" : " to " + Name(destination))} in {(target is { Other.Length: > 0 } ? target.Other + ", over " : "")}{pkg}" };
         if (IsPoint(step["target"]))
@@ -943,7 +953,7 @@ public sealed partial class NativeEngine
             .SelectMany(t => NativeSafety.Amounts(t) is { Count: > 0 } found ? t.Length <= 60 ? [t.Trim()] : found : []).Distinct().ToList();
         if (amounts.Count > 0)
             lines.Add("amounts on screen: " + Some(amounts, 8));
-        var heading = app.Where(e => !e.Editable && e.Text.Trim().Length is > 0 and <= 80 && !ReferenceEquals(e, target)).OrderBy(e => e.Top).ThenBy(e => e.Left).Take(4).Select(e => "\"" + e.Text.Trim() + "\"").ToList();
+        var heading = app.Where(e => !e.Editable && e.Text.Trim().Length <= 80 && HasName(e.Text) && !ReferenceEquals(e, target)).OrderBy(e => e.Top).ThenBy(e => e.Left).Take(4).Select(e => "\"" + e.Text.Trim() + "\"").ToList();
         lines.Add(heading.Count > 0 ? "top of the screen (recipient or page): " + string.Join(", ", heading) : "recipient or page: not readable, check on the phone");
         var addresses = Regex.Matches(string.Join('\n', app.Where(e => !e.Editable).Select(e => e.Text + "\n" + e.ContentDesc)), @"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|(?<![\w.,])\+?\d(?:[ .-]?\d){7,13}(?!\w)").Select(m => m.Value).Distinct().ToList();
         if (addresses.Count > 0)
@@ -955,6 +965,12 @@ public sealed partial class NativeEngine
     }
     private const string Calls = @"(?i)dialer|telecom|incallui";
     private const string Conversations = @"(?i)messag|messenger|chat|mail|sms|dialer|telecom|incallui|whatsapp|telegram|discord|instagram|twitter|facebook|slack|teams";
+    // The apps for mail, messages, meetings and posts whose package says none of those words. Many of their screens send nothing:
+    // a button without a name asks there only where a message can be written.
+    private const string Writing = Conversations + @"|android\.gm(?:\.|$)|outlook|thunderbird|fsck\.k9|tutanota|readdle\.spark"
+        + @"|mattermost|zulip|io\.element|vector\.app|tchap|conversations|threema|com\.wire$|challegram|viber|skype|naver\.line|kakao\.talk|tencent\.mm|mobileqq|zing\.zalo|groupme|textra"
+        + @"|nextcloud\.talk|apps\.dynamite|apps\.tachyon|googlevoice|webex|videomeetings"
+        + @"|mastodon|tusky|bluesky|linkedin|reddit|tumblr|pinterest|musically|\.ugc\.|vkontakte";
     // A call shown in a window over the app: its words, or a button that declines (see Declines).
     private static readonly Regex Calling = new(@"\b(?:is calling|calling you|(?:vous|t) appelle|incoming\b.{0,30}\bcall|appel\b.{0,30}\bentrant|(?:video|voice|audio|phone) call|appel (?:video|vocal|audio|telephonique)|started an?\b.{0,20}\bcall|(?:demarre|lance|commence) un\b.{0,20}\bappel|hang up|raccrocher)\b", RegexOptions.CultureInvariant);
     // Whole labels only: "Decline & answer" takes a call, "Reject all" is about cookies.
@@ -1004,6 +1020,9 @@ public sealed partial class NativeEngine
             ownerWords = elements.Where(e => e.Window == owner.Window && e.Left >= owner.Left && e.Top >= owner.Top && e.Right <= owner.Right && e.Bottom <= owner.Bottom).SelectMany(e => new[] { (Raw: e.RawText.Trim(), Shown: e.Text.Trim()), (Raw: e.RawDescription.Trim(), Shown: e.ContentDesc.Trim()) }).Where(t => t.Raw.Length > 0 && words.Any(w => w.Trim() == t.Raw)).Select(t => t.Shown).Distinct().ToList();
             parts = parts.Concat(words).Distinct().ToList();
         }
+        // A picture without a name is judged as the button it is drawn on.
+        var pressed = target is null or { Clickable: true } || HasName(target.RawText + " " + target.RawDescription) ? target : ButtonUnder(target, elements, screen) ?? target;
+        List<string> Names(UiElement e) => HasName(e.RawText + " " + e.RawDescription) ? new[] { e.RawText, e.RawDescription }.Where(HasName).ToList() : InnerLabels(e, elements);
         var judgedPackages = new HashSet<string> { pkg, target?.PackageName ?? "", destination?.PackageName ?? "" };
         var context = string.Join('\n', elements.Where(e => judgedPackages.Contains(e.PackageName)).Select(e => e.RawText + "\n" + e.RawDescription));
         var safeKey = gesture is "back" or "home" or "recent";
@@ -1024,14 +1043,14 @@ public sealed partial class NativeEngine
                 throw new NativeSafety.GuardRefusal($"Irreversible, money and send gestures {(protectedApp ? "in protected apps" : "on a protected site (bank, payment, tax, identity)")} are refused", motive);
             if (gesture is not ("scroll" or "zoom") && protectedPage && target is { IsOcr: false } blank && (long)(blank.Right - blank.Left) * (blank.Bottom - blank.Top) * 5 >= (long)screen.Width * screen.Height)
                 throw new NativeSafety.GuardRefusal("Nothing readable at this point of a protected site: not pressed", motive);
-            if (gesture != "scroll" && new[] { target, destination }.Any(e => e is { Clickable: true, Editable: false } && (e.RawText + e.RawDescription).Trim().Length == 0))
+            if (gesture != "scroll" && new[] { pressed, destination }.Any(e => e is { Clickable: true, Editable: false } && !HasName(e.RawText + " " + e.RawDescription)))
                 throw new NativeSafety.GuardRefusal($"Unnamed icon {(protectedApp ? "in a protected app" : "on a protected site")} is always refused; it may initiate payment or transfer", motive);
             if (gesture != "scroll" && !Bool(step, "confirm"))
                 throw new InvalidOperationException((protectedApp ? "Protected app" : "Protected site") + ": reading and scrolling only without confirm=true");
         }
         // A frame of another site inside a page (payment, sign-in, advertisement) is closed to the page itself: what a press
         // does there cannot be judged.
-        if (gesture is "tap" or "long_press" or "double_tap" && !Bool(step, "confirm") && target is { Web: >= 0, Clickable: true, Editable: false } && label.Trim().Length == 0 && InnerLabels(target, elements).Count == 0)
+        if (gesture is "tap" or "long_press" or "double_tap" && !Bool(step, "confirm") && pressed is { Web: >= 0, Clickable: true, Editable: false } && !HasName(label) && !Names(pressed).Any(HasName))
             throw new NativeSafety.GuardRefusal("Button without a name on a web page: it may send or pay. confirm=true only on the user's explicit order for this press", "unnamed_send");
         if (gesture is not ("scroll" or "zoom") && !Bool(step, "confirm") && new[] { target, destination }.Any(e => e?.ClassName == OtherSiteFrame))
             throw new NativeSafety.GuardRefusal("Frame of another site inside the page, not readable: confirm=true only on the user's explicit order for this press", "protected_site");
@@ -1039,9 +1058,10 @@ public sealed partial class NativeEngine
             throw new NativeSafety.GuardRefusal("Password field: typing refused", "password_field");
         // Compose and RecyclerView rows put their words in child or overlapping views: an empty clickable container is
         // judged on the short labels drawn inside it (menu entry, button, row title), long snippets are content, not action.
+        var writes = Regex.IsMatch(pkg, Writing) && bound.Any(ScreenParser.Composes);
         if (target is not null && !HasName(label))
         {
-            var inner = InnerLabels(target, elements);
+            var inner = Names(writes ? pressed! : target);
             label = string.Join(' ', inner);
             parts = parts.Concat(inner).Distinct().ToList();
         }
@@ -1052,7 +1072,10 @@ public sealed partial class NativeEngine
         if (content)
             parts = [];
         var suggestedReply = target is { SuggestedReply: true } || target is { Window: > 0, Clickable: true, PackageName: "com.android.systemui", ClassName: "android.widget.Button", ResourceId: "" };
-        var unnamedSend = gesture is not ("scroll" or "zoom") && target is not null && !target.Editable && (suggestedReply || Regex.IsMatch(target.ResourceId + " " + owner?.ResourceId, @"(?i)send|compose_message_send|send_message_button|send_button") || target.Clickable && label.Trim().Length == 0 && Regex.IsMatch(pkg, Conversations));
+        // A glyph of an icon font tells Send from Back only to the eye: both ask, but only where a message can be written.
+        // A long text names no button, but says the row is not a picture alone.
+        var onlyGlyph = writes && pressed is { Clickable: true, Editable: false } && !HasName(label) && !InnerLabels(pressed, elements, int.MaxValue).Any(HasName);
+        var unnamedSend = gesture is not ("scroll" or "zoom") && target is not null && !target.Editable && (suggestedReply || Regex.IsMatch(target.ResourceId + " " + owner?.ResourceId, @"(?i)send|compose_message_send|send_message_button|send_button") || onlyGlyph || target.Clickable && label.Trim().Length == 0 && Regex.IsMatch(pkg, Conversations));
         var declines = parts.All(part => Declines.IsMatch(NativeSafety.Comparable(part)));
         // In a call shown over the app, any button but the one that declines may take it ("Video", "Join").
         var overCall = target is { Window: > 0, Editable: false } && gesture is not ("scroll" or "zoom") && (gesture is "tap" or "long_press" or "double_tap" || target.Clickable || slides)
@@ -2128,7 +2151,7 @@ public sealed partial class NativeEngine
         return rows.Select(r => (Package: r.GetValueOrDefault("package") ?? "", Raw: r.GetValueOrDefault("text") ?? "")).Where(r => !AndroidPolicy.IsProtectedPackage(r.Package) && r.Raw.Trim().Length > 0)
             .Select(r =>
             {
-                var text = NativeSafety.Mask(NativeSafety.MaskCodes(r.Raw, NativeSafety.HasCodeKeyword(r.Raw))).Replace('\n', ' ').Replace('\r', ' ');
+                var text = NativeSafety.MaskCodes(NativeSafety.Mask(r.Raw), NativeSafety.HasCodeKeyword(r.Raw), references: NativeSafety.References([r.Raw])).Replace('\n', ' ').Replace('\r', ' ');
                 return (r.Package.Length > 0 ? r.Package : "?", text.Length > 200 ? text[..200] : text);
             }).Distinct().ToList();
     }

@@ -594,6 +594,26 @@ public sealed class NativeUtilitiesTests
         Assert.Contains("first line", body);
     }
 
+    [Theory]
+    [InlineData("Tracking code", "48291 Locker 12", "48291")]
+    [InlineData("Shop", "Order code 48291 Locker 7", "48291")]
+    [InlineData("Shop", "Use reference code 482913 to reset your account", "482913")]
+    [InlineData("Order code", "AB-2024-4829", "2024")]
+    [InlineData("Confirm it's you", "TT-POC-2025-BLPINE-042", "2025")]
+    [InlineData("Tracking code", "TT-POC-2025-BLPINE-042", "")]
+    // A code word cut the account in pieces, whose end was then shown.
+    [InlineData("Recovery key", "FR76 3000 6000 0112 3456 7890 189", "189")]
+    [InlineData("Recovery key", "4111 1111 1111 1111", "1111")]
+    public void AParcelCodeIsHiddenInANotificationUnlessItsFormIsAReference(string title, string text, string code)
+    {
+        var body = Success(Call("notifications", new JsonObject(), new JsonObject { ["shell"] = new JsonObject { ["dumpsys notification"] = "  Notification List:" + Notice("com.example", 2000000000000, title, text) } }));
+        Assert.Contains(title, body);
+        if (code.Length > 0)
+            Assert.DoesNotContain(code, body);
+        else
+            Assert.Contains(text, body);
+    }
+
     // ------------------------------------------------------------------ apps
 
     [Fact]

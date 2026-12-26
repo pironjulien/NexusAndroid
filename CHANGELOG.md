@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+### Changed
+- Codes: the day of a date ("October 20th"), a copyright or BibTeX year, and the number that names an unknown sender in a list of
+  messages are no longer hidden. Nor is the year in a reference (`INV-2025-0042`), where nothing on the screen speaks of a code, of
+  signing in or of recovering an account (a lone "Sign in" button apart). Beside a "tracking code", an "order code" or a "reference
+  code", only a long reference that starts with two groups of letters is readable ("Tracking code: TT-POC-2025-BLPINE-042"); a bare
+  number or any other reference there stays hidden.
+- Codes: a "recovery key" or a "backup key" ("clé de secours") now hides the numbers of the screen, like a code.
+- Bank cards: only numbers with the prefix and length of a real card issuer are hidden; most long order numbers stay readable.
+
+### Fixed
+- A button drawn only with an icon font (often Send in React Native apps) could be pressed with no agreement: its glyph passed for a
+  name. In mail, messaging, meeting and social apps it now needs the agreement on a screen where a message can be written, also
+  when the glyph is drawn over the button. A plain search box does not count; a search for recipients, contacts, users, groups or
+  chats does.
+- The same button on a web page needs `confirm=true`, like any button without a name; in a protected app or on a protected site
+  (bank, payment...) it is always refused.
+- Gmail, Outlook, Thunderbird, Mattermost, Element, Google Chat, LINE, LinkedIn, Mastodon and other apps were not recognised as
+  apps that send: a button without a name now needs the agreement there, only on a screen where a message can be written.
+- The summary of an agreement no longer shows a glyph as the name of a button.
+- In a notification or a toast that names a code, the end of a bank card or IBAN number could stay readable; the whole number is hidden.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added
@@ -2286,7 +2309,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.4...v1.3.0
 [1.2.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.2.2...v1.2.3

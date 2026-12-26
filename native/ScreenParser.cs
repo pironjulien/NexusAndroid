@@ -66,16 +66,23 @@ public static class ScreenParser
         if (over.Length > 0 && Regex.Match(xmlContent, @"<node\b[^>]*?\spackage=[""']([^""']+)") is { Success: true } active)
             Read(over, elements, active.Groups[1].Value);
         // All that is displayed, hints and states included.
-        var page = NativeSafety.HasCodeKeyword(string.Join(' ', elements.Select(e => $"{e.RawText} {e.RawDescription} {e.Text} {e.ContentDesc} {e.State}")));
-        var asked = AsksCode(elements);
+        var words = string.Join(' ', elements.Select(e => $"{e.RawText} {e.RawDescription} {e.Text} {e.ContentDesc} {e.State}"));
+        var (page, asked, references) = (NativeSafety.HasCodeKeyword(words), AsksCode(elements), References(elements));
         for (var i = 0; i < elements.Count; i++)
         {
             // Codes arrive in what stands over the app, and the page that waits for one may only draw its words.
-            var context = page || elements[i].Window > 0;
-            elements[i] = elements[i] with { Text = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].Text), context, asked), ContentDesc = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].ContentDesc), context, asked), State = NativeSafety.MaskCodes(NativeSafety.Mask(elements[i].State), context, asked) };
+            var context = (page || elements[i].Window > 0) && (asked || !NumberOfSender(elements[i]));
+            elements[i] = elements[i] with { Text = Masked(elements[i].Text), ContentDesc = Masked(elements[i].ContentDesc), State = Masked(elements[i].State) };
+            string Masked(string text) => NativeSafety.MaskCodes(NativeSafety.Mask(text), context, asked, elements[i].Window > 0 ? NativeSafety.NoReference : references);
         }
         return elements;
     }
+    /// <summary>NativeSafety.References of a screen and of the lines read on its image: the field of a search or of a message is not
+    /// one to sign in with.</summary>
+    internal static Regex References(IReadOnlyCollection<UiElement> elements, params IEnumerable<OcrLine> lines) => elements.Any(e => e.IsPassword) ? NativeSafety.NoReference :
+        NativeSafety.References(elements.SelectMany(e => new[] { e.RawText, e.RawDescription, e.Text, e.ContentDesc, e.State }).Concat(lines.Select(l => l.Text)), elements.Any(e => e.Editable && !Free(e)));
+    /// <summary>A list of messages names a conversation by its number when the sender is not a contact: no code is written there.</summary>
+    private static bool NumberOfSender(UiElement e) => e.ResourceId.EndsWith("/conversation_name", StringComparison.Ordinal) && Regex.IsMatch(e.Text, @"\A\+?\d[\d ()-]+\z");
     /// <summary>A window that asks for a code or a password: words that name one, and a field to type in. A search box or the field of a
     /// message asks for none, unless it says so itself: every list of messages has one, and messages speak of codes.</summary>
     internal static bool AsksCode(IEnumerable<UiElement> elements) => elements.GroupBy(e => e.Window).Any(window =>
@@ -85,9 +92,17 @@ public static class ScreenParser
     private static readonly Regex MessageField = new(@"^(?:(?:text|sms|rcs|mms|new|your|a|type|write|nouveau|votre|un|écrire) )*message(?: texte| sms| rcs)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // smsOtp, searchOTPBox: a word of an id may start with a capital only.
     private static readonly Regex WordsOfId = new(@"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", RegexOptions.CultureInvariant);
+    /// <summary>What a field says of itself, never what is typed in it.</summary>
+    private static (string Id, string Hint, string Desc) Named(UiElement field) =>
+        (WordsOfId.Replace(field.ResourceId[(field.ResourceId.LastIndexOf('/') + 1)..].Replace('_', ' '), " "), field.ShowingHint ? field.Text.Trim() : "", field.ContentDesc.Trim());
+    private static readonly Regex OnlySearches = new(@"\bsearch\b(?! or\b)|\brecherche[rz]?\b(?! ou\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // "Search recipients", "Search for a group", "Search to share": who gets the message is chosen there. "Type to search" is not.
+    private static readonly Regex People = new(@"recipient|contact|people|person|friend|member|destinataire|\bamis?\b|membre|\buser|utilisateur|\bgroup|\bchats?\b|\bconversation|\bdiscussion|\bchannel|\bcana(?:l|ux)\b|\bnames?\b|\bnoms?\b|\b(?:send|forward|share)\b|\bto\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    /// <summary>A field where a message, its subject or its recipient may be written: any but one that only searches.</summary>
+    internal static bool Composes(UiElement e) => e.Editable && Named(e) is var (id, hint, desc) && $"{id} {hint} {desc}" is var says && (!OnlySearches.IsMatch(says) || People.IsMatch(says));
     private static bool Free(UiElement field)
     {
-        var (id, hint, desc) = (WordsOfId.Replace(field.ResourceId[(field.ResourceId.LastIndexOf('/') + 1)..].Replace('_', ' '), " "), field.ShowingHint ? field.Text.Trim() : "", field.ContentDesc.Trim());
+        var (id, hint, desc) = Named(field);
         return !NativeSafety.NamesCode($"{id} {hint} {desc}") && (SearchOrCompose.IsMatch($"{id} {hint} {desc}") || MessageField.IsMatch(hint) || MessageField.IsMatch(desc));
     }
     private static void Read(string xmlContent, List<UiElement> elements, string under)

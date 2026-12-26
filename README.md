@@ -344,11 +344,13 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   for good, every button but a refusal (No, Cancel, Close) needs `confirm=true`, whatever its label; moving to the bin
   stays free. A plain "Yes", "OK" or "Continue" that answers a question which sends, pays, publishes or calls ("Send this
   message to everyone?") needs the accord. On a web page, a frame of another site (payment, sign-in, advertisement) cannot be read: pressing in it
-  needs `confirm=true`, and so does pressing at a point of a page read on its image while it moves too much for that image
+  needs `confirm=true`, and so does pressing a button without a name (or named only by such a glyph), or at a point of a page read on its image while it moves too much for that image
   to be taken. If the embedded policy is damaged, every guarded gesture is refused with the missing section
   named; reads still work. Everything else is free: deleting to the trash, accepting, sharing.
   A generic "OK" or "Validate" needs it on a screen that talks about a payment or a format. In a messaging, mail,
-  social or phone app, a clickable icon with no name at all (often the send or call button) needs it too. Enter, call
+  meeting, social or phone app, an icon with no name at all, or named only by a glyph of an icon font, needs it too on a
+  screen where a message can be written (often the send button); in the main messaging and phone apps, an icon with no
+  name at all needs it on every screen. Enter, call
   keys and any key outside a short safe list need it as well.
 - **Accord bound to the exact action** (sending, calling, paying, publishing, transferring): `confirm=true` alone is
   not enough. The tool answers with a readable summary of the exact action (app, button, recipients: the top of the
@@ -405,17 +407,22 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   warning that drawn codes are not masked; a saved screenshot is refused without `unmasked=true`. Bank card numbers
   (Luhn check) and IBANs (mod 97 check) are masked in every text the tools return (screen, notifications, SMS,
   clipboard, calendar, logs, web, map): card groupings only (4-4-4-4 followed or not by 1 to 3 digits, 4-6-5, 4-6-4,
-  4-4-5, 4-3-3-3, or one block of 15 to 19 digits; first digit 2 to 6), so calendars, draws, tables of numbers, SIRET
-  and EAN-13 stay readable; IBANs only at the exact length of their country (SWIFT registry), in any case, even glued
-  to a word; groups separated by one or two spaces, no-break spaces, dashes, dots or a line break. In the clipboard, a
+  4-4-5, 4-3-3-3, or one block of 15 to 19 digits) with the prefix and length of a card issuer (15 digits: American
+  Express and JCB only), so calendars, draws, tables of numbers, most order numbers, SIRET and EAN-13 stay readable;
+  IBANs only at the exact length of their country (SWIFT registry), in any case, even glued to a word; groups separated by one or two spaces, no-break spaces, dashes, dots or a line break. In the clipboard, a
   lone code, or a single word that looks like a password or a token, is not shown at all. When the UI tree cannot be
   read, codes cannot be located, so the image is not sent unless `look` gets `confirm=true` (with the user's
   agreement).
 - **Which numbers are codes**: a word that names a code or a sign-in hides the numbers of the whole screen. What its own
   form explains stays readable, unless its text names a code: an amount with its currency, "card ending in 4532", a
-  full phone number, an hour, a quantity with its unit, a date with its month, a postcode with its town. A screen that
-  asks for a code shows amounts only. A notification or any window over the app hides its numbers without any such word.
-  In doubt, masked.
+  full phone number, an hour, a quantity with its unit, a date with its month (`October 20th`), a copyright year, a
+  postcode with its town. The year inside a reference (`INV-2025-0042`) stays readable only where nothing on the screen
+  speaks of a code, of signing in or of recovering an account, a lone "Sign in" button apart. Beside a "tracking code",
+  an "order code" or a "reference code", only a long reference that starts with two groups of letters
+  (`TT-POC-2025-BLPINE-042`) does; a bare number or any other reference there is hidden like a code. In a list of
+  messages, the number that names an unknown sender stays readable. A screen that asks for a code shows amounts only,
+  and that long reference where the code asked for is one of those three. A notification or any window over the app hides
+  its numbers without any such word. In doubt, masked.
 - **Passwords**: no typing into a password field, and no key there but navigation (back, tab, arrows). No typing
   either when the active field cannot be read, even with `confirm=true`.
 - **Locked phone**: no code is ever entered. When Android itself keeps the phone unlocked (Extend Unlock, Smart

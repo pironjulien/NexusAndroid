@@ -299,6 +299,28 @@ public sealed class WebSurfaceTests
         Assert.Single(adb.Sent);
     }
 
+    [Theory]
+    [InlineData("\uE163", false, true)]
+    [InlineData("\U000F048A, \U000F048A", false, true)]
+    [InlineData("\uE163", true, true)]
+    [InlineData("\uE163 Suite", false, false)]
+    [InlineData("×", false, false)]
+    public void AGlyphIsNoNameForAButtonOfAPage(string text, bool inside, bool refused)
+    {
+        // The glyph passed for a name, on the button or on the picture in it.
+        var (engine, _, adb) = Start(_ => Shown(Browser("shop.example")), inputs => inside ? Page(Button("", 100, "icon"), new(0, "TextView", text, "", "glyph", 20, 105, 30, 30, "")) : Page(Button(text, 100, "icon")));
+        foreach (var id in inside ? new[] { "icon", "glyph" } : ["icon"])
+        {
+            var report = Act(engine, $$"""[{"do": "tap", "target": "id:{{id}}"}]""");
+            Assert.Equal(refused, report.Contains("Button without a name", StringComparison.Ordinal));
+            Assert.Equal(refused ? 0 : 1, adb.Sent.Count);
+        }
+        if (!refused)
+            return;
+        Act(engine, """[{"do": "tap", "target": "id:icon", "confirm": true}]""");
+        Assert.Single(adb.Sent);
+    }
+
     [Fact]
     public void ABanksInstalledAppIsKnownByThePagesOwnAddress()
     {

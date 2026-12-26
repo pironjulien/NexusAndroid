@@ -26,6 +26,25 @@ public sealed class AccountMaskingTests
     [InlineData("Carte 4111 1111 1111 1111 123", "Carte " + Card + " 123")]
     [InlineData("n°4111111111111111", "n°" + Card)]
     [InlineData("Amex 3782 822463 10005", "Amex " + Card)]
+    // Each issuer at its lengths: American Express, first JCB, Visa of 13, 16 and 19, both Mastercard ranges, Mir, JCB,
+    // Diners, Discover, UnionPay, Maestro of 13, 16, 18 and 19. The keys are computed, no number is anybody's.
+    [InlineData("378282246310005", Card)]
+    [InlineData("343434343434343", Card)]
+    [InlineData("213100000000001", Card)]
+    [InlineData("180000000000002", Card)]
+    [InlineData("4222 222 222 222", Card)]
+    [InlineData("4000 0000 0000 0000 006", Card)]
+    [InlineData("4000000000000000006", Card)]
+    [InlineData("5555555555554444", Card)]
+    [InlineData("2223003122003222", Card)]
+    [InlineData("2200000000000004", Card)]
+    [InlineData("3530111333300000", Card)]
+    [InlineData("3056 930902 5904", Card)]
+    [InlineData("6011111111111117", Card)]
+    [InlineData("6200000000000005", Card)]
+    [InlineData("6759649826438453", Card)]
+    [InlineData("6304000000000000000", Card)]
+    [InlineData("order 4111111111111111", "order " + Card)]
     [InlineData("5555 5555 5555 4444 puis FR76 3000 6000 0112 3456 7890 189", Card + " puis " + Iban)]
     public void CardsAndIbansAreMaskedInEveryWritingTheReadmeLists(string text, string expected) =>
         Assert.Equal(expected, NativeSafety.Mask(text, codes: false));
@@ -40,6 +59,12 @@ public sealed class AccountMaskingTests
     [InlineData("version 4111.1111111111111")]
     [InlineData("4111 1111 1111 1112")]  // wrong Luhn key
     [InlineData("1111 1111 1111 1111")]
+    // A right Luhn key, but no card has this prefix at this length.
+    [InlineData("订单编号：639281475036294")]
+    [InlineData("Order 639281475036294 shipped")]
+    [InlineData("Order 400000000000006")]
+    [InlineData("Order 2900000000000007")]
+    [InlineData("Order 41111111111111113")]
     [InlineData("ordinary text without any digit")]
     public void WhatOnlyLooksLikeAnAccountStaysReadable(string text) =>
         Assert.Equal(text, NativeSafety.Mask(text, codes: false));

@@ -287,8 +287,29 @@ public sealed partial class ActReportTests
         // The page asks for a code, the notification over it holds the number.
         var page = Screen(Words("Enter the code sent by SMS", 700), Node("", 40, 900, 1000, 1000, "android.widget.EditText"));
         Assert.Equal([true, false], Blacked(Over(page, Banner("482913 pour votre achat de 49,90 € chez Amazon", "Mark as read")), new OcrLine("482913 pour votre achat de 49,90 € chez Amazon", 250, 200, 900, 260), Line("Enter the code sent by SMS", 700)));
+        // A reference that holds a year may be the code itself where the page signs in, by its words or by its title alone.
+        Assert.Equal([false, true], Blacked(Screen(Words("Hello", 600)), Line("Two-factor authentication", 200), Line("ABC-2024-48291", 400)));
+        Assert.Equal([false, false], Blacked(Screen(Words("Sign in", 200), Words("Invoice INV-2025-0042", 400)), Line("Sign in", 200), Line("Invoice INV-2025-0042", 400)));
+        // Beside a "tracking code", only the long form is a reference; over the app, none is.
+        Assert.Equal([false, false, true, true], Blacked(Screen(Words("Hello", 600)), Line("Tracking code", 200), Line("TT-POC-2025-BLPINE-042", 300), Line("INV-2025-0042", 400), Line("4829", 500)));
+        Assert.Equal([true, false], Blacked(Over(Screen(Words("Sign in", 700)), Banner("AB-2024-4829", "Mark as read")), new OcrLine("AB-2024-4829", 250, 200, 900, 260), Line("Sign in", 700)));
         // The state of a field stands on the image as well.
         Assert.Equal([true], Blacked(Screen(Words("Enter the code", 200), Node("", 40, 900, 1000, 1000, "android.widget.EditText", extra: "state='482913'")), Line("4829l3", 910)));
+    }
+
+    [Theory]
+    [InlineData("Two-factor authentication", "ABC-2024-48291", false)]
+    [InlineData("Sign in", "Invoice INV-2025-0042", true)]
+    [InlineData("Tracking code", "TT-POC-2025-BLPINE-042", true)]
+    [InlineData("Tracking code", "INV-2025-0042", false)]
+    [InlineData("Order code", "4829", false)]
+    public void AReferenceReadOnTheImageIsHiddenWhereThePageSignsIn(string title, string text, bool readable)
+    {
+        var (engine, _, _, _) = Start((_, _) => Screen(Node("", 0, 0, 1080, 1920, "android.view.SurfaceView", extra: "clickable='true'")) with { Image = Picture() });
+        engine.OcrReader = _ => [Line(title, 200), Line(text, 400)];
+        var list = Text(engine.Execute("look", []));
+        Assert.Contains(title, list);
+        Assert.Equal(readable, list.Contains(text, StringComparison.Ordinal));
     }
 
     /// <summary>A browser in a window over the app.</summary>

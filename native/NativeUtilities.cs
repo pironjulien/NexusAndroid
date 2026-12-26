@@ -1480,7 +1480,7 @@ public sealed partial class NativeEngine
             }
             var when = Regex.Match(block, @"\bwhen=(\d{10,})");
             var date = when.Success && long.TryParse(when.Groups[1].Value, out var timestamp) ? timestamp : 0;
-            var masked = NativeSafety.Mask(NativeSafety.MaskCodes(title) + " — " + NativeSafety.MaskCodes(text, NativeSafety.HasCodeKeyword(title))).Replace('\n', ' ').Replace('\r', ' ');
+            var masked = NativeSafety.Mask(NativeSafety.Mask(title) + " — " + NativeSafety.MaskCodes(NativeSafety.Mask(text), NativeSafety.HasCodeKeyword(title), references: NativeSafety.References([title, text]))).Replace('\n', ' ').Replace('\r', ' ');
             if (masked.Length > 400)
             {
                 masked = masked[..400] + "…";

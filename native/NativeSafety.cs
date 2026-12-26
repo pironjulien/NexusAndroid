@@ -251,7 +251,7 @@ public static partial class NativeSafety
         Cancellation.Value.ThrowIfCancellationRequested();
         (StopForTest.Value ?? Stop).ThrowIfStopped();
     }
-    private static readonly Regex CodeWords = new(@"code|\b(?:codigo|codice|clave\b|contrasena|kennwort|passwort|bestatig|token\b|otp\b|pin\b|passcode|mot de passe|password|2fa\b|log[- ]?in\b|login|sign[- ]?in\b|connexion|securit|verif|valid|confirm|authentif|authentic|identifiant|usage unique|one[- ]?time)", RegexOptions.IgnoreCase);
+    private static readonly Regex CodeWords = new(@"code|\b(?:codigo|codice|clave\b|contrasena|kennwort|passwort|bestatig|token\b|otp\b|pin\b|passcode|mot de passe|password|2fa\b|log[- ]?in\b|login|sign[- ]?in\b|connexion|securit|verif|valid|confirm|authentif|authentic|identifiant|usage unique|one[- ]?time|(?:recovery|back-?up)[ _-]keys?\b|cles? de (?:secours|recuperation|sauvegarde)\b)", RegexOptions.IgnoreCase);
     /// <summary>Each character without its accents (one plain character, else unchanged); typographic apostrophes as '.</summary>
     private static string CodePlain(string text) => string.Concat(text.Select(c =>
     {
@@ -298,6 +298,20 @@ public static partial class NativeSafety
         @"(?<![\w:])(?:[01]?\d|2[0-3])h[0-5]\d(?!\w)", @"(?<![\w:])(?:0?[1-9]|1[0-2])(?::[0-5]\d)?[ap]m(?!\w)",
         // A quantity glued to its unit; "482 913Go" may be a code cut in two
         @"(?<![\w,.-])(?<!(?<!\w)\d{3,}[ -])[1-9]\d{0,4}(?:[KMGT][Bo]|m[lgm]|c[lm]|k[gm]|mAh|k?Wh|[kMG]?Hz|min)(?![\w-])"), RegexOptions.CultureInvariant);
+    private const string Year = @"(?:19|20)\d{2}";
+    // Said to be a year, whatever the text speaks of: "© 2019-2024 GitHub", BibTeX's year={2024} and the key of its entry.
+    private static readonly Regex NamedYear = new(string.Join('|',
+        @"(?<=(?:©|\(c\)|\bcopyright)\s?)" + Year + @"(?:\s?[-–]\s?" + Year + @")?(?![\w-]|[ .,]?\d)",
+        @"(?<=\byear\s*=\s*[{""])" + Year + @"(?=[}""])", @"(?<=@[a-z]+\{[^\s,{}\d]*)" + Year + @"(?=[^\s,{}\d]*,)"), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // The year in the middle of a reference, after one group of letters at least (INV-2025-0042) or two (TT-POC-2025-BLPINE-042).
+    // Equal groups of four are the form of a recovery code (ABCD-2019-EFGH). Bounded, or a long chain of groups would be read
+    // again from its start at every year.
+    private static Regex YearAfter(int words) => new(@"(?<=(?<![\w-])(?!(?:\w{4}-)+\w{4}(?![\w-]))(?:[A-Za-z]{2,20}-){" + words + "}(?:[A-Za-z0-9]{1,20}-){0,6})" + Year + "(?=-[A-Za-z0-9])", RegexOptions.CultureInvariant);
+    private static readonly Regex AnyReference = YearAfter(1), LongReference = YearAfter(2);
+    /// <summary>No reference is told apart from a code.</summary>
+    internal static readonly Regex NoReference = new("(?!)", RegexOptions.CultureInvariant);
+    private static readonly Regex ReferenceCode = new(@"\b(?:tracking|order|reference)[ _-]codes?\b|\bcodes? de (?:suivi|commande|reference)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Recovery = new(@"\b(?:recover|recuper|back-?up|secours|(?:two|2)[- ]?(?:factor|step)|(?:deux|2) (?:facteurs|etapes))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex OwnCodeWord = new(@"verif|\b(?:mdp|pass|pwd|pw)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private const string MaskedCode = "[masked code]";
     /// <summary>These words name a code, a password or a verification.</summary>
@@ -307,13 +321,25 @@ public static partial class NativeSafety
         return StrongCodeWords.IsMatch(plain) || OwnCodeWord.IsMatch(plain);
     }
     public static bool HasCodeKeyword(params string[] values) => values.Any(t => CodeWords.IsMatch(CodePlain(t)));
+    private static readonly Regex SignInButton = new(@"\A\s*(?:sign|log)[- ]?in\s*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    /// <summary>The references readable beside these texts. None where one names a code, signs in or recovers an account: AB-2024-4829
+    /// may be the code. Beside a "tracking code", only the long form, which is no code. A lone "Sign in" button, which any site
+    /// shows, counts only with a field to type in.</summary>
+    internal static Regex References(IEnumerable<string> texts, bool field = true)
+    {
+        var said = CodePlain(string.Join('\n', texts.Where(t => field || !SignInButton.IsMatch(t))).Replace(MaskedCode, " ", StringComparison.Ordinal));
+        static bool Secret(string words) => CodeWords.IsMatch(words) || OwnCodeWord.IsMatch(words) || Recovery.IsMatch(words);
+        return !Secret(said) ? AnyReference : Secret(ReferenceCode.Replace(said, " ")) ? NoReference : LongReference;
+    }
     private static bool OwnAccord(string token) => Accords.TryGetValue(token, out var accord) && accord.Session == (Session.Value ?? "stdio") && accord.Until >= DateTimeOffset.UtcNow;
     // Agreement tokens have a fixed format: never infer their sensitivity from entropy or nearby code words.
     // In particular, the generic scan sees `accord=<token>` as one word, which is not itself hexadecimal.
     private static string MaskForeignAccords(string text) => Regex.Replace(text, @"\b[a-fA-F0-9]{48}\b", m => OwnAccord(m.Value) ? m.Value : "[masked]");
     /// <param name="context">The screen around speaks of a code or of signing in.</param>
     /// <param name="asked">The screen asks for a code: only an amount is told apart from it.</param>
-    public static string MaskCodes(string text, bool context = false, bool asked = false)
+    /// <param name="references">The references readable there (References): the label and the code are most often two elements.
+    /// Left out, the text decides, or none is with a context.</param>
+    public static string MaskCodes(string text, bool context = false, bool asked = false, Regex? references = null)
     {
         text = MaskForeignAccords(text);
         var protectedTokens = new Dictionary<string, string>();
@@ -333,6 +359,8 @@ public static partial class NativeSafety
 
             return text;
         }
+        text = NamedYear.Replace(text, Aside);
+        text = (references ?? (context ? NoReference : References([text]))).Replace(text, Aside);
         if (!NamesCode(text))
         {
             text = Amount.Replace(text, Aside);
@@ -340,7 +368,8 @@ public static partial class NativeSafety
                 text = OwnForm.Replace(text, Aside);
         }
         words = CodeWords.Matches(CodePlain(text));
-        text = Regex.Replace(text, @"(?<![\w-])(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,10}(?![\w-])", m => context || words.Any(k => m.Index - 60 <= k.Index + k.Length && k.Index <= m.Index + m.Length + 60) ? "[masked code]" : m.Value);
+        // "20th" is the day of a date.
+        text = Regex.Replace(text, @"(?<![\w-])(?!(?:(?:1\d|2[04-9]|30)(?i:th)|[23]1(?i:st)|22(?i:nd)|23(?i:rd))(?![\w-]))(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,10}(?![\w-])", m => context || words.Any(k => m.Index - 60 <= k.Index + k.Length && k.Index <= m.Index + m.Length + 60) ? "[masked code]" : m.Value);
         text = Regex.Replace(text, @"(?<![\d,./$€£+-])(?<!\d[ -])(?!\d{1,2}-\d{1,2}-\d{2,4}(?!\d)|\d{4}-\d{1,2}-\d{1,2}(?!\d))(?:[A-Z]-)?\d(?:[ -]?\d){3,8}(?![ -]?\d|[.,/]\d|\s?(?:€|\$|£|eur\b|EUR\b|%))", m => DateOrPostcode(text, m) ? m.Value : "[masked code]");
         foreach (var token in protectedTokens)
         {
@@ -358,8 +387,8 @@ public static partial class NativeSafety
     // Bank cards (Luhn key) and IBANs (country length, mod 97 key): masked everywhere, with no keyword. Candidate scan:
     // every start is tried and the union of the valid windows is masked. Card: its real groupings only (4-4-4-4 followed
     // or not by 1 to 3 digits, 4-6-5, 4-6-4, 4-4-5, 4-3-3-3, or one block of 15 to 19 digits: 13 and 14 glued digits are
-    // EAN-13 and SIRET) and a card's first digit (2 to 6), or a calendar, a draw or a table of numbers would pass for a
-    // card one time in ten. Between groups: one or two of space, no-break spaces, dash, dot, line break.
+    // EAN-13 and SIRET) and the prefix and length of a card (Issued), or a calendar, a draw, an order number or a table of
+    // numbers would pass for a card one time in ten. Between groups: one or two of space, no-break spaces, dash, dot, line break.
     private const string AccountSeparators = "   .\r\n-";
     private static readonly Regex DigitRun = new(@"(?<![0-9])[0-9]+(?:[   .\r\n-]{1,2}[0-9]+)*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex DigitGroup = new("[0-9]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -380,6 +409,9 @@ public static partial class NativeSafety
         }
         return total % 10 == 0;
     }
+    // The numbers cards are issued with. 13: Visa, Maestro. 14: Diners. 15: American Express, first JCB. 16 to 19: Visa (16
+    // and 19), Mastercard (16), Mir, JCB, Diners, Maestro, and every 6 (Discover, UnionPay, RuPay, Maestro).
+    private static readonly Regex Issued = new(@"\A(?:(?=.{13}\z)(?:4|5[06-8]|6)|(?=.{14}\z)3[0689]|(?=.{15}\z)(?:3[47]|2131|1800)|(?=.{16}\z)(?:4|5[1-5]|2(?:205|22[1-9]|2[3-9]\d|[3-6]\d\d|7[01]\d|720))|(?=.{19}\z)4|(?=.{16,19}\z)(?:220[0-4]|3[05689]|5[06-8]|6))", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     /// <summary>Every group start is tried, each with its longest valid window (card grouping, Luhn); a letter glued in
     /// front is allowed ("n°4111…"), not one glued behind.</summary>
     private static IEnumerable<(int Start, int End)> CardSpans(string text)
@@ -399,7 +431,7 @@ public static partial class NativeSafety
                     var grouped = j == i ? digits.Length is >= 15 and <= 19 : CardGroups.Contains(string.Join(',', groups.Skip(i).Take(j - i + 1).Select(g => g.End - g.Start)));
                     var end = groups[j].End;
                     var glued = end < text.Length && (char.IsLetter(text[end]) || text[end] == '_');
-                    if (grouped && digits[0] is >= '2' and <= '6' && digits.Distinct().Count() > 1 && Luhn(digits) && !glued)
+                    if (grouped && Issued.IsMatch(digits) && digits.Distinct().Count() > 1 && Luhn(digits) && !glued)
                         best = j;
                 }
                 if (best >= 0)
