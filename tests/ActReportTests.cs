@@ -1076,6 +1076,129 @@ public sealed partial class ActReportTests
         Assert.Contains("✓ wait", Act(engine, """[{"do": "wait", "text": "Level 1", "timeout": 4}]"""));
         Assert.Equal(0, moving);
     }
+    private static (NativeEngine Engine, ScriptedAdb Adb) StartHome(Func<string, bool, string?> answer, Action<bool>? read = null, bool home = true, Func<string>? extra = null)
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        (string Text, int X, int Y)[] icons = [("Mail", 200, 1500), ("Maps", 900, 1000), ("Notes", 200, 500), ("Radio", 900, 500), ("Games", 550, 1500)];
+        var (engine, _, adb, _) = Start((_, _) => Screen([Page, .. icons.Select(i => Node(i.Text, i.X - 80, i.Y - 80, i.X + 80, i.Y + 80)), .. extra?.Invoke() is { Length: > 0 } more ? new[] { more == "Incoming call" ? Node(more, 0, 0, 1080, 1920) : Node(more, 100, 100, 900, 200) } : []]) with { Image = picture });
+        var held = false;
+        engine.OcrReader = _ =>
+        {
+            read?.Invoke(held);
+            return [.. icons.Select(i => held ? (i.Text, X: 540 + (i.X - 540) * 4 / 5, Y: 1118 + (i.Y - 1118) * 4 / 5) : i).Select(i => new OcrLine(i.Text, i.X - 40, i.Y - 10, i.X + 40, i.Y + 10))];
+        };
+        adb.Answer = command =>
+        {
+            if (command.StartsWith("cmd package resolve-activity --brief", StringComparison.Ordinal))
+                return (home ? App : "com.example.home") + "/.Main\n";
+            var answered = answer(command, held);
+            held |= command.Contains("motionevent DOWN", StringComparison.Ordinal);
+            return answered;
+        };
+        Look(engine);
+        return (engine, adb);
+    }
+    private const string MailToMaps = """[{"do": "drag", "target": "Mail", "to": "Maps"}]""";
+    private const string PutBack = "input motionevent CANCEL 200 1500; input motionevent UP 200 1500";
+
+    /// <summary>Lifting an icon shrinks the home screen: the drop goes where the target went.</summary>
+    [Fact]
+    public void ADropOnTheHomeScreenFollowsThePageThatShrinks()
+    {
+        var (engine, adb) = StartHome((_, _) => null);
+        Act(engine, MailToMaps);
+        var sent = adb.Sent.ToList();
+        Assert.Equal(2, sent.Count);
+        // The phone lets go by itself where the icon was taken, unless the rest of the gesture comes in time.
+        var guard = System.Text.RegularExpressions.Regex.Match(sent[0], @"^sh -c n=(?<name>\w+)-a; setsid sh -c ""sleep 8; (?<end>.+); : nexus-held-\$n"" </dev/null >/dev/null 2>&1 & input motionevent DOWN 200 1500 ");
+        Assert.True(guard.Success, sent[0]);
+        Assert.Equal(PutBack, guard.Groups["end"].Value);
+        var name = guard.Groups["name"].Value;
+        // The second half has its own guard before it ends the first, and ends it once the icon is dropped.
+        Assert.StartsWith($"sh -c n={name}-b; setsid sh -c \"sleep 16; {PutBack}; : nexus-held-$n\" </dev/null >/dev/null 2>&1 & kill -9 $(pgrep -f \"nexus-hel[d]-{name}-a\") 2>/dev/null || {{ kill -9 $(pgrep -f \"nexus-hel[d]-{name}-b\") 2>/dev/null; echo let-go; exit; }}; input motionevent MOVE ", sent[1], StringComparison.Ordinal);
+        var up = System.Text.RegularExpressions.Regex.Match(sent[1], @"motionevent UP (\d+) (\d+); kill -9 \$\(pgrep -f ""nexus-hel\[d\]-\w+-b""\) 2>/dev/null$");
+        Assert.InRange(int.Parse(up.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 826, 832);
+        Assert.InRange(int.Parse(up.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture), 1020, 1026);
+    }
+
+    [Fact]
+    public void ADragInAnotherAppStaysTheSystemGesture()
+    {
+        var (engine, adb) = StartHome((_, _) => null, home: false);
+        Act(engine, MailToMaps);
+        Assert.Equal("input draganddrop 200 1500 900 1000 1600", Assert.Single(adb.Sent));
+    }
+
+    [Fact]
+    public void AnIconThePhoneAlreadyLetGoIsReported()
+    {
+        var (engine, _) = StartHome((command, _) => command.Contains("let-go", StringComparison.Ordinal) ? "let-go\n" : null);
+        Assert.Contains("✗ drag", Act(engine, MailToMaps));
+    }
+
+    /// <summary>A screen that came while the words were read was never judged: no finger goes down on it.</summary>
+    [Fact]
+    public void AScreenThatComesBeforeTheIconIsTakenGetsNoFinger()
+    {
+        var over = "";
+        var (engine, adb) = StartHome((_, _) => null, read: _ => over = "Incoming call", extra: () => over);
+        Assert.Contains("nothing sent", Act(engine, MailToMaps));
+        Assert.Empty(adb.Sent);
+    }
+
+    [Fact]
+    public void AWidgetThatTicksDoesNotStopTheDrag()
+    {
+        var seconds = 0;
+        var (engine, adb) = StartHome((_, _) => null, extra: () => $"12:00:{seconds++ % 60:00}");
+        Act(engine, MailToMaps);
+        Assert.Equal(2, adb.Sent.Count());
+    }
+
+    [Fact]
+    public void AnOldPhoneWithoutHeldTouchesGetsTheSystemGesture()
+    {
+        var (engine, adb) = StartHome((command, _) => command.Contains("motionevent DOWN", StringComparison.Ordinal) ? "Error: Unknown command: motionevent\n" : null);
+        Act(engine, MailToMaps);
+        Assert.EndsWith("; input draganddrop 200 1500 900 1000 1600", adb.Commands.Last(c => c.Contains("draganddrop", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.DoesNotContain(adb.Commands, c => c.Contains("motionevent UP 900", StringComparison.Ordinal));
+    }
+
+    /// <summary>Whatever ends the drag while the icon is held, the last command lifts the finger.</summary>
+    [Theory]
+    [InlineData("link")]
+    [InlineData("cancel")]
+    [InlineData("stop")]
+    public void AFingerNeverStaysDown(string cause)
+    {
+        using var cancelled = new CancellationTokenSource();
+        var prior = NativeSafety.Cancellation.Value;
+        var folder = Path.Join(TestPaths.Root, "drag-stop-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        NativeSafety.StopForTest.Value = new EmergencyLatch(Path.Join(folder, "stop"));
+        var (engine, adb) = StartHome((command, held) => cause == "link" && held && command.Contains("sleep 0.35", StringComparison.Ordinal) ? throw new IOException("device offline") : null,
+            read: held =>
+            {
+                if (held && cause == "cancel")
+                    cancelled.Cancel();
+                if (held && cause == "stop")
+                    File.WriteAllText(Path.Join(folder, "stop"), """{"by":"test","hold_s":120,"nonce":"n"}""");
+            });
+        try
+        {
+            NativeSafety.Cancellation.Value = cancelled.Token;
+            var error = Record.Exception(() => Act(engine, MailToMaps));
+            Assert.True(error is null or OperationCanceledException or NativeSafety.EmergencyStop, error?.ToString());
+        }
+        finally
+        {
+            NativeSafety.Cancellation.Value = prior;
+            NativeSafety.StopForTest.Value = null;
+        }
+        // The guards of the phone end too: they would come down on the next gesture.
+        Assert.Matches(@"^sh -c kill -9 \$\(pgrep -f ""nexus-hel\[d\]-\w{8}""\) 2>/dev/null; " + PutBack + "$", adb.Sent.Last());
+    }
+
     private sealed class Changing(ScriptedPhone phone, Func<bool> moves) : IAndroidQuery
     {
         public NativeScreen Screen(bool image) => image && moves() ? throw new ScreenMovingException() : phone.Screen(image);

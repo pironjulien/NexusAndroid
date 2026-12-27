@@ -54,7 +54,7 @@ public sealed class WebSurfaceTests
                 Sent.Add(plain);
                 phone.Inputs++;
             }
-            if (plain.StartsWith("cmd package ", StringComparison.Ordinal))
+            if (plain.StartsWith("cmd package ", StringComparison.Ordinal) && !plain.EndsWith("category.HOME", StringComparison.Ordinal))
                 return Chrome + "/.Main\n";
             if (plain.StartsWith("am start", StringComparison.Ordinal))
                 phone.Inputs++;

@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-27
+
+### Fixed
+- `act`: on the home screen, `drag` drops where the target went. Lifting an icon shrinks the page to make room, and a drop aimed at the
+  old place pushed the target aside instead of making a folder, near the edges above all. The target is now found again once the icon is
+  lifted, by the words of the screen before and after. Nine icons dropped on another one, on the emulator (Pixel launcher): 9 folders,
+  against 4 before; such a drag takes 2.5 s instead of 1.8. The icon goes back to its place if the link drops, the call is
+  cancelled or the emergency stop is pressed. In the other apps, `drag` is unchanged.
+
 ## [1.5.0] - 2026-12-26
 
 ### Added
@@ -2364,7 +2373,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.3.0...v1.4.0

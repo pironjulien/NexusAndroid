@@ -103,7 +103,7 @@ public sealed partial class NativeEngine
         "settings" => args.Length > 1 && args[1] == "put",
         "cmd" => args.Any(a => a is "execute-app-function" or "set-location-enabled" or "set_dnd" or "--set"),
         "pm" => args.Any(a => a is "clear" or "uninstall"),
-        "sh" => args.Any(a => a.Contains("input motionevent", StringComparison.Ordinal)),
+        "sh" => args.Any(a => a.Contains("input ", StringComparison.Ordinal)),
         _ => false,
     };
     private string Shell(params string[] args)
@@ -1873,8 +1873,13 @@ public sealed partial class NativeEngine
                     Shell(["input", "keycombination", .. keyCodes]);
                 break;
             case "swipe":
+                Shell("input", "swipe", X(), Y(), aim.EndX.ToString(CultureInfo.InvariantCulture), aim.EndY.ToString(CultureInfo.InvariantCulture), "400");
+                break;
             case "drag":
-                Shell("input", action == "drag" ? "draganddrop" : "swipe", X(), Y(), aim.EndX.ToString(CultureInfo.InvariantCulture), aim.EndY.ToString(CultureInfo.InvariantCulture), action == "drag" ? "1600" : "400");
+                if (OnHome(screen))
+                    HomeDrag(aim, screen);
+                else
+                    Shell("input", "draganddrop", X(), Y(), aim.EndX.ToString(CultureInfo.InvariantCulture), aim.EndY.ToString(CultureInfo.InvariantCulture), "1600");
                 break;
             case "scroll":
                 (screen, elements) = Scroll(step, aim, screen, elements);
@@ -2206,6 +2211,112 @@ public sealed partial class NativeEngine
         {
             NativeJournal.Via("adb:input");
             Shell("input", "swipe", x1.ToString(CultureInfo.InvariantCulture), y1.ToString(CultureInfo.InvariantCulture), x2.ToString(CultureInfo.InvariantCulture), y2.ToString(CultureInfo.InvariantCulture), "350");
+        }
+    }
+    /// <summary>The app in front is the phone's home screen.</summary>
+    private bool OnHome(NativeScreen screen)
+    {
+        var front = Foreground(screen);
+        return front.Length > 0 && Regex.IsMatch(Shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"), @"(?m)^\s*" + Regex.Escape(front) + "/");
+    }
+    /// <summary>Held, moved, dropped, like a finger that looks where it goes. Lifting an icon makes the home screen shrink, and a
+    /// drop aimed at the old place of another one pushed it aside instead of making a folder (Pixel launcher, 27/12/2026). So the
+    /// target is found again once the icon is lifted, by the words of the screen before and after. Falls back to
+    /// `input draganddrop` where `input motionevent` is missing. Elsewhere nothing makes room: that gesture stays as it was.</summary>
+    private void HomeDrag(Aim aim, NativeScreen screen)
+    {
+        var before = WordsShown();
+        // Judged on the screen read just before: a call, a dialog or another app may have come while the words were read. A clock
+        // or a widget that ticks elsewhere on the page changes nothing.
+        var now = Read(ocr: false);
+        var (was, stands) = (ScreenParser.ParseXml(screen.Xml, screen.Over), ScreenParser.ParseXml(now.Xml, now.Over));
+        if (now.Over != screen.Over || now.Width != screen.Width || now.Height != screen.Height || Foreground(now) != Foreground(screen) || !Packages(now).ToHashSet().SetEquals(Packages(screen))
+            || !Same(aim.X, aim.Y) || !Same(aim.EndX, aim.EndY))
+            throw new InvalidOperationException("The screen changed before the drag: nothing sent; look again");
+        bool Same(int atX, int atY) => AtPoint(was, atX, atY) is var a && AtPoint(stands, atX, atY) is var b
+            && (a?.ClassName, a?.PackageName, a?.ResourceId, a?.RawText, a?.RawDescription, a?.Left, a?.Top, a?.Right, a?.Bottom) == (b?.ClassName, b?.PackageName, b?.ResourceId, b?.RawText, b?.RawDescription, b?.Left, b?.Top, b?.Right, b?.Bottom);
+        // Far enough for the app to take it as a drag and make room: a shorter move only leaves the item's menu open.
+        var slop = Math.Max(24, Math.Min(screen.Width, screen.Height) / 8);
+        var (dx, dy) = (aim.EndX - aim.X, aim.EndY - aim.Y);
+        var part = Math.Min(1, slop / Math.Max(1, Math.Sqrt((double)dx * dx + (double)dy * dy)));
+        var (x, y) = (aim.X + (int)(dx * part), aim.Y + (int)(dy * part));
+        NativeJournal.Via("adb:motionevent");
+        // CANCEL puts the icon back without dropping it; UP is for the phones that do not know it.
+        var letGo = $"input motionevent CANCEL {Point(aim.X, aim.Y)}; input motionevent UP {Point(aim.X, aim.Y)}";
+        // The phone itself lets go if nothing comes any more (link lost, server ended): one guard for each half of the gesture,
+        // started before it and ended by its name, which the shell that starts it only holds as $n. setsid: a plain background
+        // subshell would keep the link busy until its end. kill -9: a shell that waits for its sleep puts the others off, and
+        // `pkill -9` of Android's toybox ends itself.
+        var name = Guid.NewGuid().ToString("N")[..8];
+        string Watch(string half, int seconds) => $"n={name}-{half}; setsid sh -c \"sleep {seconds}; {letGo}; : nexus-held-$n\" </dev/null >/dev/null 2>&1 & ";
+        string End(string half) => $"kill -9 $(pgrep -f \"nexus-hel[d]-{name}{half}\") 2>/dev/null";
+        var held = true;
+        try
+        {
+            var output = Shell("sh", "-c", Watch("a", Tuning.DragReleaseSeconds) + $"input motionevent DOWN {Point(aim.X, aim.Y)} 2>&1; {Pause(Tuning.DragLiftMs)}; "
+                + $"input motionevent MOVE {Point((aim.X + x) / 2, (aim.Y + y) / 2)}; input motionevent MOVE {Point(x, y)}");
+            if (Regex.IsMatch(output, @"(?i)error|unknown|usage"))
+            {
+                held = false;
+                NativeJournal.Via("adb:input");
+                Shell("sh", "-c", End("") + $"; input draganddrop {Point(aim.X, aim.Y)} {Point(aim.EndX, aim.EndY)} 1600");
+                return;
+            }
+            var (endX, endY) = (aim.EndX, aim.EndY);
+            if (before.Count > 0)
+            {
+                Thread.Sleep(Tuning.DragSettleMs);
+                NativeSafety.StopGuard();
+                (endX, endY) = DragShift.Follow(before, WordsShown(), aim.X, aim.Y, endX, endY, screen.Width, screen.Height);
+            }
+            NativeSafety.StopGuard();
+            // Slower on arrival, then still for a moment: the item is taken as over the target, not passing by.
+            var steps = Tuning.DragMoves;
+            var moves = Enumerable.Range(1, steps).Select(i => (steps - i) * (steps - i) / (double)(steps * steps))
+                .Select(left => "input motionevent MOVE " + Point(endX + (int)((x - endX) * left), endY + (int)((y - endY) * left)));
+            // Too late, the phone has already let go: a finger must not move without being down.
+            var moved = Shell("sh", "-c", Watch("b", 2 * Tuning.DragReleaseSeconds) + $"{End("-a")} || {{ {End("-b")}; echo let-go; exit; }}; "
+                + string.Join("; ", moves) + $"; {Pause(Tuning.DragHoldMs)}; input motionevent MOVE {Point(endX, endY)}; input motionevent UP {Point(endX, endY)}; {End("-b")}");
+            held = false;
+            if (moved.Contains("let-go", StringComparison.Ordinal))
+                throw new InvalidOperationException("The phone answered too slowly: the icon was let go where it was; look again");
+        }
+        finally
+        {
+            if (held)
+                LetGo(End("") + "; " + letGo);
+        }
+    }
+    /// <summary>Never leave a finger down on the screen: this last command goes out even after the emergency stop or a cancelled call.</summary>
+    private void LetGo(string command)
+    {
+        var cancellation = NativeSafety.Cancellation.Value;
+        try
+        {
+            NativeSafety.Cancellation.Value = CancellationToken.None;
+            adb.Shell("sh -c " + NativeSafety.Quote(command), 5000);
+        }
+        catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        {
+            NativeJournal.Engine("drag: finger lift after a failed move not confirmed", e);
+        }
+        finally
+        {
+            NativeSafety.Cancellation.Value = cancellation;
+        }
+    }
+    private static string Point(int x, int y) => x.ToString(CultureInfo.InvariantCulture) + " " + y.ToString(CultureInfo.InvariantCulture);
+    private static string Pause(int ms) => "sleep " + (ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+    /// <summary>The words of the screen where they are drawn, to see what moved; none when it cannot be read. Never reported.</summary>
+    private List<OcrLine> WordsShown()
+    {
+        try
+        {
+            return Read(image: true, ocr: false).Image is { } image ? OcrReader(image) : [];
+        }
+        catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException)
+        {
+            return [];
         }
     }
     private void Zoom(JsonObject step, Aim aim, NativeScreen screen, List<UiElement> elements)

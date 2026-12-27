@@ -35,6 +35,10 @@ internal static class Tuning
     /// every time; 2 moves (the choice of 2026-11-06, exact on the Fold) scrolled 0 to 3,090 px, sometimes backwards.</summary>
     internal static int SteadyMoves = 8;
     internal static int SteadyHoldMs = 60;
+    /// <summary>drag: held until the item lifts, the time the page takes to make room, moves that slow down on arrival, then a hold on the target.</summary>
+    internal static int DragLiftMs = 600, DragSettleMs = 450, DragMoves = 12, DragHoldMs = 350;
+    /// <summary>drag: how long the phone keeps an icon held when nothing comes any more, before letting go of it by itself.</summary>
+    internal static int DragReleaseSeconds = 8;
     /// <summary>scroll until: a touch this long after our own last input is the user's. Ours is dated before the call that sent
     /// it returned (6 to 92 ms before on the emulator), a finger between two notches after it (69 and 115 ms).</summary>
     internal static int OwnInputMs = 50;
