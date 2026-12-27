@@ -16,6 +16,9 @@
   once `engine.txt` names the new install and no AI app runs them. Releases ship the Native AOT engine, so renaming a
   running exe aside is safe (`UpdateWhileRunningTests`); keep it AOT-clean (zero AOT analyzer warnings,
   source-generated JSON).
+- A gesture on the home screen depends on the maker: the Pixel launcher shrinks its page, One UI moves the neighbour aside.
+  Before a release, such a change is tried on both: the emulator, and a Samsung with its owner's agreement, the home screen put
+  back as it was (1.5.1 worked on the emulator only).
 - Every build, tests included, compiles the phone helper `phone/NexusQuery.java` with `phone/build.ps1` (JDK 17+). A
   JDK update moves `JAVA_HOME` while running apps keep the old value: the script ignores a `JAVA_HOME` without
   `javac.exe`.

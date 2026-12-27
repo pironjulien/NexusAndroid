@@ -2253,8 +2253,10 @@ public sealed partial class NativeEngine
         var held = true;
         try
         {
+            // Back over its own place once the drag has begun: while the screen is read, an icon left near its neighbour pushes it
+            // aside (One UI, 27/12/2026).
             var output = Shell("sh", "-c", Watch("a", Tuning.DragReleaseSeconds) + $"input motionevent DOWN {Point(aim.X, aim.Y)} 2>&1; {Pause(Tuning.DragLiftMs)}; "
-                + $"input motionevent MOVE {Point((aim.X + x) / 2, (aim.Y + y) / 2)}; input motionevent MOVE {Point(x, y)}");
+                + $"input motionevent MOVE {Point((aim.X + x) / 2, (aim.Y + y) / 2)}; input motionevent MOVE {Point(x, y)}; input motionevent MOVE {Point(aim.X, aim.Y)}");
             if (Regex.IsMatch(output, @"(?i)error|unknown|usage"))
             {
                 held = false;
@@ -2270,13 +2272,10 @@ public sealed partial class NativeEngine
                 (endX, endY) = DragShift.Follow(before, WordsShown(), aim.X, aim.Y, endX, endY, screen.Width, screen.Height);
             }
             NativeSafety.StopGuard();
-            // Slower on arrival, then still for a moment: the item is taken as over the target, not passing by.
-            var steps = Tuning.DragMoves;
-            var moves = Enumerable.Range(1, steps).Select(i => (steps - i) * (steps - i) / (double)(steps * steps))
-                .Select(left => "input motionevent MOVE " + Point(endX + (int)((x - endX) * left), endY + (int)((y - endY) * left)));
+            // Straight onto the target, then still for a moment: near the edge of another icon, One UI already moves that one aside.
             // Too late, the phone has already let go: a finger must not move without being down.
             var moved = Shell("sh", "-c", Watch("b", 2 * Tuning.DragReleaseSeconds) + $"{End("-a")} || {{ {End("-b")}; echo let-go; exit; }}; "
-                + string.Join("; ", moves) + $"; {Pause(Tuning.DragHoldMs)}; input motionevent MOVE {Point(endX, endY)}; input motionevent UP {Point(endX, endY)}; {End("-b")}");
+                + $"input motionevent MOVE {Point(endX, endY)}; {Pause(Tuning.DragHoldMs)}; input motionevent MOVE {Point(endX, endY)}; input motionevent UP {Point(endX, endY)}; {End("-b")}");
             held = false;
             if (moved.Contains("let-go", StringComparison.Ordinal))
                 throw new InvalidOperationException("The phone answered too slowly: the icon was let go where it was; look again");

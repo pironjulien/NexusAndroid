@@ -1116,6 +1116,9 @@ public sealed partial class ActReportTests
         var name = guard.Groups["name"].Value;
         // The second half has its own guard before it ends the first, and ends it once the icon is dropped.
         Assert.StartsWith($"sh -c n={name}-b; setsid sh -c \"sleep 16; {PutBack}; : nexus-held-$n\" </dev/null >/dev/null 2>&1 & kill -9 $(pgrep -f \"nexus-hel[d]-{name}-a\") 2>/dev/null || {{ kill -9 $(pgrep -f \"nexus-hel[d]-{name}-b\") 2>/dev/null; echo let-go; exit; }}; input motionevent MOVE ", sent[1], StringComparison.Ordinal);
+        // Read from over its own place, then straight onto the target: near the edge of an icon, it would push that one aside.
+        Assert.EndsWith("; input motionevent MOVE 200 1500", sent[0], StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(sent[1], @"motionevent MOVE (\d+ \d+)").Select(m => m.Groups[1].Value).Distinct());
         var up = System.Text.RegularExpressions.Regex.Match(sent[1], @"motionevent UP (\d+) (\d+); kill -9 \$\(pgrep -f ""nexus-hel\[d\]-\w+-b""\) 2>/dev/null$");
         Assert.InRange(int.Parse(up.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 826, 832);
         Assert.InRange(int.Parse(up.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture), 1020, 1026);
@@ -1176,7 +1179,7 @@ public sealed partial class ActReportTests
         var folder = Path.Join(TestPaths.Root, "drag-stop-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         NativeSafety.StopForTest.Value = new EmergencyLatch(Path.Join(folder, "stop"));
-        var (engine, adb) = StartHome((command, held) => cause == "link" && held && command.Contains("sleep 0.35", StringComparison.Ordinal) ? throw new IOException("device offline") : null,
+        var (engine, adb) = StartHome((command, held) => cause == "link" && held && command.Contains("sleep 16", StringComparison.Ordinal) ? throw new IOException("device offline") : null,
             read: held =>
             {
                 if (held && cause == "cancel")

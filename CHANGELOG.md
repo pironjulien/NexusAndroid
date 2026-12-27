@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-27
+
+### Fixed
+- `act`: on a Samsung home screen (One UI), `drag` onto a neighbouring icon makes a folder instead of swapping the two. The icon waits
+  over its own place while the screen is read, then goes straight onto the target. Tried on a Galaxy Fold: 3 folders out of 3; on the
+  Pixel launcher, still 9 out of 9.
+
 ## [1.5.1] - 2026-12-27
 
 ### Fixed
@@ -2373,7 +2380,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.0...v1.4.1
