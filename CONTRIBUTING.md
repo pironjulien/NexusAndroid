@@ -3,7 +3,8 @@
 ## Environment
 
 - Windows 10 or 11, the .NET SDK pinned by `global.json`, PowerShell 7, a JDK 17+ (every engine build, tests
-  included, compiles the phone-side helper with `phone/build.ps1`);
+  included, compiles the phone-side helper with `phone/build.ps1`), the Visual Studio C++ build tools ("Desktop
+  development with C++": one test installs the Native AOT release build);
 - no phone is needed by the tests; an Android phone with USB or wireless debugging only for the real-phone
   [bench](benchmarks/README.md).
 

@@ -264,7 +264,7 @@ sender of each received message. A conversation archived or trashed in Google Me
 as hidden in the app.
 
 Reads are fast: every `adb shell content query` starts a Java process on the phone (about 1 s), so at the first
-read the server pushes a 39 KB helper ([`phone/NexusQuery.java`](phone/NexusQuery.java), built into `nexus-query.dex`)
+read the server pushes a helper of about 40 KB ([`phone/NexusQuery.java`](phone/NexusQuery.java), built into `nexus-query.dex`)
 to `/data/local/tmp` and starts it once with `app_process` under the shell identity, as scrcpy does: no app to
 install, no permission beyond ADB's. It queries the providers the way Android's own `content` command does, read-only
 (`query` only), and serializes the rows itself with length-prefixed values, so a message text can never pose as an
@@ -656,8 +656,8 @@ rebuilt from `phone/NexusQuery.java` by `phone/build.ps1` (JDK 17+).
 <summary><b>Full install from a clone (Windows)</b></summary>
 
 An alternative to `get.ps1` for contributors: builds the engine from the sources with the
-[.NET 11 SDK](https://dot.net) (framework-dependent: the .NET 11 runtime of this PC, no C++ tools) and runs the same
-`setup`.
+[.NET 11 SDK](https://dot.net) and a JDK 17+ (framework-dependent: the .NET 11 runtime of this PC) and runs the same
+`setup`. The Visual Studio C++ build tools are needed only by the tests it runs first (not with `-SkipTests`).
 
 ```powershell
 git clone https://github.com/pironjulien/NexusAndroid
