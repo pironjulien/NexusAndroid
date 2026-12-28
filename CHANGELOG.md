@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-28
+
 ### Fixed
 - `logs` (`kind=recent`): `query` finds words at the end of a line longer than 1,000 characters. They were searched after the cut, so an
   error could be answered as absent from the log. The line given shows its start, then the words found.
@@ -2385,7 +2387,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.4.1...v1.5.0
