@@ -358,20 +358,23 @@ public sealed class NativeTypedResponseTests
     [Fact]
     public void InfoCalendarPreservesRecurringInstancesNullsAndAllDay()
     {
-        const long begin = 1793269800000, end = 1793273400000;
+        const long begin = 1793269800000, end = 1793273400000, midnight = 1793318400000;
         var result = FixtureCall("info", new JsonObject { ["kind"] = "calendar", ["days"] = 3 }, new JsonObject
         {
             ["queries"] = new JsonObject
             {
                 ["content://com.android.calendar/instances/when/*"] = new JsonArray(
                     new JsonObject { ["begin"] = begin.ToString(CultureInfo.InvariantCulture), ["end"] = end.ToString(CultureInfo.InvariantCulture), ["allDay"] = "0", ["eventLocation"] = "Fixture Room", ["title"] = "Recurring Fixture" },
-                    new JsonObject { ["begin"] = (begin + 86400000).ToString(CultureInfo.InvariantCulture), ["end"] = "NULL", ["allDay"] = "1", ["eventLocation"] = "NULL", ["title"] = "Recurring Fixture" }),
+                    new JsonObject { ["begin"] = (begin + 86400000).ToString(CultureInfo.InvariantCulture), ["end"] = "NULL", ["allDay"] = "0", ["eventLocation"] = "NULL", ["title"] = "Recurring Fixture" },
+                    // Android keeps an all-day event at midnight UTC, whatever the time zone.
+                    new JsonObject { ["begin"] = midnight.ToString(CultureInfo.InvariantCulture), ["end"] = (midnight + 86400000).ToString(CultureInfo.InvariantCulture), ["allDay"] = "1", ["eventLocation"] = "NULL", ["title"] = "Birthday Fixture" }),
             },
         });
         var data = Validated(result, "info");
         AssertJson(new JsonArray(
             new JsonObject { ["begin"] = IsoMinutes(begin), ["end"] = IsoMinutes(end), ["all_day"] = false, ["title"] = "Recurring Fixture", ["location"] = "Fixture Room" },
-            new JsonObject { ["begin"] = IsoMinutes(begin + 86400000), ["end"] = null, ["all_day"] = true, ["title"] = "Recurring Fixture", ["location"] = "" }), data["events"]);
+            new JsonObject { ["begin"] = IsoMinutes(begin + 86400000), ["end"] = null, ["all_day"] = false, ["title"] = "Recurring Fixture", ["location"] = "" },
+            new JsonObject { ["begin"] = "2026-10-30T00:00", ["end"] = "2026-10-31T00:00", ["all_day"] = true, ["title"] = "Birthday Fixture", ["location"] = "" }), data["events"]);
         Assert.Equal("calendar", data["kind"]?.ToString());
         Assert.Null(data["location"]);
         AssertJson(new JsonArray(), data["calls"]);

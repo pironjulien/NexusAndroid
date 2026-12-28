@@ -77,7 +77,8 @@ public sealed class NativeUtilitiesTests
         Assert.DoesNotContain("[7]", body);
         Assert.DoesNotContain("[9]", body);
         Assert.Contains("hidden in the app", body);
-        Assert.Contains("messages(before=", body);
+        // With its offset: without it, the hour that comes twice in autumn was read back an hour too late.
+        Assert.Matches(@"messages\(before=""[\d-]+T[\d:.]+[+-]\d\d:\d\d""\)", body);
         var query = QueryCalls(result).First(row => row["uri"]!.ToString() == ThreadUri);
         Assert.Equal("message_count>0 AND date<2001", query["where"]!.ToString());
     }
@@ -107,6 +108,44 @@ public sealed class NativeUtilitiesTests
         var result = Call("messages", Json("""{"contact": "Al"}"""), fixture);
         Assert.True(IsError(result));
         Assert.Contains("Several contacts", Text(result));
+    }
+
+    [Fact]
+    public void AContactWhoseNameBeginsAnotherIsFoundByHisOwn()
+    {
+        var fixture = Conversations();
+        Queries(fixture)["content://com.android.contacts/data/phones/filter/paul"] = JsonNode.Parse("""
+            [{"display_name": "Paul Martin", "data1": "0699999999"}, {"display_name": "Paul", "data1": "0612345678"}]
+            """);
+        Assert.Contains("Conversation [7]", Success(Call("messages", Json("""{"contact": "paul", "images": 0}"""), fixture)));
+    }
+
+    [Fact]
+    public void AListOfContactsOrEventsCutShortSaysSo()
+    {
+        string Info(string args, string uri, int count)
+        {
+            var rows = new JsonArray();
+            for (var i = 0; i < count; i++)
+            {
+                rows.Add((JsonNode?)new JsonObject
+                {
+                    ["display_name"] = "Alice " + i,
+                    ["data1"] = "+3361234" + (5000 + i).ToString(CultureInfo.InvariantCulture),
+                    ["title"] = "Event " + i,
+                    ["allDay"] = "1",
+                    ["begin"] = (1793232000000 + i * 86400000L).ToString(CultureInfo.InvariantCulture),
+                });
+            }
+            return Success(Call("info", Json(args), new JsonObject { ["queries"] = new JsonObject { [uri] = rows } }));
+        }
+        const string Contacts = """{"kind": "contacts", "query": "Alice"}""", Calendar = """{"kind": "calendar", "days": 60}""";
+        const string People = "content://com.android.contacts/data/phones/filter/*", Events = "content://com.android.calendar/instances/when/*";
+        Assert.Contains("… 2 more not shown: narrow with query", Info(Contacts, People, 32));
+        Assert.DoesNotContain("not shown", Info(Contacts, People, 30));
+        // Its last days seemed free.
+        Assert.Contains($"… 3 more from {DateTimeOffset.FromUnixTimeMilliseconds(1793232000000 + 60 * 86400000L).UtcDateTime.ToString("ddd dd/MM", CultureInfo.InvariantCulture)} not shown: ask for fewer days", Info(Calendar, Events, 63));
+        Assert.DoesNotContain("not shown", Info(Calendar, Events, 60));
     }
 
     [Theory]

@@ -53,12 +53,9 @@ public sealed partial class NativeEngine
         // A reboot noted for the registered phone is reported to a status of that phone only, not taken by another's.
         var rebooted = adb.RequestedSerial is null && adb.ConsumeReboot();
         string? awakeUntil = null;
-        if (File.Exists(awakePath))
-        {
-            var kept = JsonNode.Parse(File.ReadAllText(awakePath));
-            if (kept?["active"]?.GetValue<bool>() == true && kept[nameof(last)] is not null)
-                awakeUntil = DateTimeOffset.FromUnixTimeMilliseconds((long)((kept[nameof(last)]!.GetValue<double>() + AwakeIdle) * 1000)).ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
-        }
+        var kept = ReadAwakeState();
+        if (kept["active"]?.GetValue<bool>() == true && kept[nameof(last)] is not null && AwakeMatches(kept))
+            awakeUntil = DateTimeOffset.FromUnixTimeMilliseconds((long)((kept[nameof(last)]!.GetValue<double>() + AwakeIdle) * 1000)).ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
         var data = new JsonObject { ["model"] = model, ["android"] = android, ["transport"] = device.IsUsb ? "usb" : "wifi", ["serial"] = device.Serial, ["posture"] = posture, ["screen_on"] = awake, ["locked"] = locked, ["code_required"] = locked && !trusted, ["foreground"] = Foreground(state), ["kept_awake_until"] = awakeUntil, ["rebooted"] = rebooted };
         var text = $"{model} · Android {android} · {(device.IsUsb ? "USB" : "Wi-Fi")} · screen {(awake ? "on" : "off")} · foreground {Foreground(state)}" + (locked ? (trusted ? " · lock screen without code" : " · locked, code required") : "");
         data["text"] = text;
@@ -663,7 +660,9 @@ public sealed partial class NativeEngine
             var source = NativeSafety.PhonePath(path);
             var folder = NativeSafety.PcPath(Str(args, "dest", Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Telephone")), confirm);
             Directory.CreateDirectory(folder);
-            var target = FreePath(NativeSafety.PcPath(Path.Join(folder, Path.GetFileName(source)), confirm));
+            // Android accepts characters Windows refuses in a name ("Note 12:30.m4a").
+            var name = string.Join('_', source[(source.LastIndexOf('/') + 1)..].Split(Path.GetInvalidFileNameChars()));
+            var target = FreePath(NativeSafety.PcPath(Path.Join(folder, name), confirm));
             adb.RunAdbArgs(["pull", "-a", source, target], 600000);
             return Text("Copied to PC: " + target);
         }
@@ -765,7 +764,10 @@ public sealed partial class NativeEngine
     private static string Field(Dictionary<string, string> row, string name) => row.GetValueOrDefault(name, "") is { } value && value != "NULL" ? value : "";
     private static long Long(Dictionary<string, string> row, string name) => long.TryParse(Field(row, name), out var number) ? number : 0;
     private static DateTime LocalDate(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
-    private static string Cursor(long ms) => LocalDate(ms).ToString("yyyy-MM-dd'T'HH:mm:ss.fff", CultureInfo.InvariantCulture);
+    // Android keeps an all-day event at midnight UTC: west of Greenwich, local time is the day before.
+    private static DateTime EventDate(long ms, bool allDay) => allDay ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : LocalDate(ms);
+    // With its offset: the hour that comes twice when summer time ends would be read back as the second one.
+    private static string Cursor(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
     private static long? Before(string value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -909,6 +911,13 @@ public sealed partial class NativeEngine
         if (found.Count == 0)
             throw new ArgumentException("No contact matches \"" + contact + "\"");
         var names = found.Select(r => r.Name).Distinct().Order().ToList();
+        // "Paul" beside "Paul Martin": no name is more precise than his own.
+        var asked = NativeSafety.Comparable(contact);
+        if (names.Count > 1 && names.Where(n => asked.Length > 0 ? NativeSafety.Comparable(n) == asked : n.Trim() == contact.Trim()).ToList() is [var exact])
+        {
+            names = [exact];
+            found.RemoveAll(r => r.Name != exact);
+        }
         if (names.Count != 1)
             throw new ArgumentException("Several contacts match: " + string.Join(", ", names.Take(12)) + "; give a more precise name");
         var country = SimCountry();
@@ -954,12 +963,13 @@ public sealed partial class NativeEngine
         {
             if (string.IsNullOrWhiteSpace(wanted))
                 throw new ArgumentException("contacts: give a name (query)");
-            var rows = FindContacts(wanted).Take(30).ToList();
+            var found = FindContacts(wanted);
+            var rows = found.Take(30).ToList();
             foreach (var r in rows)
             {
                 result["contacts"]!.AsArray().Add((JsonNode?)new JsonObject { ["name"] = r.Name, ["number"] = r.Number });
             }
-            text = rows.Count == 0 ? $"no contact for \"{wanted}\"" : string.Join('\n', rows.Select(r => $"{r.Name}: {r.Number}"));
+            text = rows.Count == 0 ? $"no contact for \"{wanted}\"" : string.Join('\n', rows.Select(r => $"{r.Name}: {r.Number}")) + (found.Count > rows.Count ? $"\n… {found.Count - rows.Count} more not shown: narrow with query" : "");
         }
         else if (kind == "calls")
         {
@@ -991,17 +1001,19 @@ public sealed partial class NativeEngine
             var begin = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var end = begin + days * 86400000L;
             var lines = new List<string>();
-            foreach (var row in query.Query($"content://com.android.calendar/instances/when/{begin}/{end}", "begin:end:allDay:eventLocation:title", "", "begin ASC").Take(60).Where(r => long.TryParse(Field(r, "begin"), out _)))
+            var rows = query.Query($"content://com.android.calendar/instances/when/{begin}/{end}", "begin:end:allDay:eventLocation:title", "", "begin ASC").Where(r => long.TryParse(Field(r, "begin"), out _)).ToList();
+            foreach (var row in rows.Take(60))
             {
-                var when = LocalDate(Long(row, "begin"));
                 var allDay = Field(row, "allDay") == "1";
+                var when = EventDate(Long(row, "begin"), allDay);
                 var title = NativeSafety.Mask(Field(row, "title"));
                 var place = NativeSafety.Mask(Field(row, "eventLocation"));
-                var finish = long.TryParse(Field(row, "end"), out var finishMs) ? LocalDate(finishMs).ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture) : null;
+                var finish = long.TryParse(Field(row, "end"), out var finishMs) ? EventDate(finishMs, allDay).ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture) : null;
                 lines.Add(when.ToString(allDay ? "ddd dd/MM" : "ddd dd/MM HH:mm", CultureInfo.InvariantCulture) + " · " + title + (place.Length > 0 ? " · " + place : ""));
                 result["events"]!.AsArray().Add((JsonNode?)new JsonObject { ["begin"] = when.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture), ["end"] = finish, ["all_day"] = allDay, ["title"] = title, ["location"] = place });
             }
-            text = $"Calendar for the next {days} days:\n" + (lines.Count > 0 ? string.Join('\n', lines) : "(nothing)");
+            text = $"Calendar for the next {days} days:\n" + (lines.Count > 0 ? string.Join('\n', lines) : "(nothing)")
+                + (rows.Count > lines.Count ? $"\n… {rows.Count - lines.Count} more from {EventDate(Long(rows[lines.Count], "begin"), Field(rows[lines.Count], "allDay") == "1").ToString("ddd dd/MM", CultureInfo.InvariantCulture)} not shown: ask for fewer days" : "");
         }
         else
             throw new ArgumentException("Unknown info kind");

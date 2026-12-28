@@ -19,6 +19,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Installer: an update of the shared server waits for the former one to leave its port before starting the new one, and says so when it
   is still busy after 30 s.
 - The adb port forwards of phone helpers that have ended are removed instead of adding up.
+- `act`: an icon drawn over a button is judged by the name of that button in every app. Outside messaging and mail apps, a tap aimed at the
+  icon of a "Pay" button left without asking for the agreement.
+- `act`: a routine is not saved when a point aimed inside a slider or a large area, or two points of one element, cannot be found again. It was
+  replayed at the centre: another gesture, said done.
+- `act`: a routine finds a word read on the image by its text. It kept the rank of the line, and could press another one.
+- Screen timeout: with several AI apps set to a different `NEXUS_ANDROID_AWAKE_IDLE`, the original value comes back, and 30 minutes
+  chosen by the user meanwhile is kept.
+- `phone`: with several phones, `kept_awake_until` is given only for the one kept awake.
+- `files`: a phone file whose name holds a character Windows refuses, such as `:`, is copied with `_` in its place. It was refused as a
+  sensitive path.
+- `messages` and `draft`: a contact whose name begins another one ("Paul" beside "Paul Martin") is found by its exact name.
+- `messages`: the date to give for the next page carries its time offset; in the hour repeated when summer time ends, the same page could
+  come back.
+- `info`: an all-day event has its own date at midnight. West of Greenwich it was given for the day before.
+- `info`: a list of events or contacts cut short says how many are left out, and from which day for events.
+- Screens whose words are read on the image: each image is read once, so `look` and `act` answer sooner.
 
 ## [1.5.4] - 2026-12-28
 

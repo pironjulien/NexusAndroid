@@ -310,6 +310,16 @@ public sealed class MultiDeviceTests
     }
 
     [Fact]
+    public void OnlyThePhoneKeptAwakeIsSaidSo()
+    {
+        var (_, engine, state) = VideoEngine(() => new RunningRecorder());
+        File.WriteAllText(Path.Join(state, "awake.json"), $"{{\"active\":true,\"original\":30000,\"last\":{DateTimeOffset.UtcNow.ToUnixTimeSeconds()},\"poked\":0,\"pid\":1,\"serial\":\"fixture-device\",\"phone\":\"fixture-hardware\"}}");
+        JsonNode? Until(JsonObject args) => engine.Execute("phone", args)["structuredContent"]!["kept_awake_until"];
+        Assert.NotNull(Until([]));
+        Assert.Null(Until(new JsonObject { ["device"] = "Redmi A5" }));
+    }
+
+    [Fact]
     public void TheIdleTimerNeverSearchesForAnAbsentPhone()
     {
         var (adb, engine, state) = VideoEngine(() => new RunningRecorder());
@@ -596,7 +606,8 @@ public sealed class MultiDeviceTests
                 ConnectionLost(Silent);  // as the real transport does
                 throw new TimeoutException("ADB command timed out");
             }
-            return inner.Shell(command, timeoutMs);
+            var answer = inner.Shell(command, timeoutMs);
+            return SelectedSerial == "other-device" ? answer.Replace("fixture-hardware", "other-hardware", StringComparison.Ordinal) : answer;
         }
         public override (string Stdout, string Stderr) RunAdb(string arguments, int timeoutMs = 15000)
         {

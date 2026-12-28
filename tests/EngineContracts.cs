@@ -629,6 +629,9 @@ internal static class EngineContracts
             adb.ArgumentCalls.Clear();
             engine.Execute("files", new JsonObject { ["action"] = "pull", ["path"] = "/sdcard/Download/quoted\"folder/été 猫.txt", ["dest"] = Path.Join(root, "returned"), ["confirm"] = true });
             Assert(adb.ArgumentCalls.Single().SequenceEqual(new[] { "pull", "-a", "/sdcard/Download/quoted\"folder/été 猫.txt", Path.Join(root, "returned", "été 猫.txt") }), "pull argv split");
+            adb.ArgumentCalls.Clear();
+            engine.Execute("files", new JsonObject { ["action"] = "pull", ["path"] = "/sdcard/Recordings/Note 12:30 ?.m4a", ["dest"] = Path.Join(root, "returned"), ["confirm"] = true });
+            Assert(adb.ArgumentCalls.Single()[^1] == Path.Join(root, "returned", "Note 12_30 _.m4a"), "a name Windows refuses was not adapted");
         });
         Test("protected apps refuse local irreversible and anonymous buttons despite confirmation", () =>
         {

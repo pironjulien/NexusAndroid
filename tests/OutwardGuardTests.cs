@@ -118,6 +118,17 @@ public sealed class OutwardGuardTests
     }
 
     [Theory]
+    [InlineData("Payer 20 €", true)]
+    [InlineData("Files", false)]
+    public void AGlyphDrawnOverANamedButtonIsJudgedByItsNameInEveryApp(string name, bool asked)
+    {
+        // Out of the apps that write messages, the glyph alone was judged, and the payment left with no agreement asked.
+        var result = Act(InApp("com.example.shop", Node(name, "", 100, 1500, 500, 1600, package: Mail), Node("\uE8CC", "", 120, 1510, 180, 1590, "android.widget.TextView", extra: "", package: Mail)), """{"steps": [{"do": "tap", "target": "[2]"}]}""");
+        Assert.Equal(asked ? 0 : 1, Inputs(result).Count);
+        Assert.Equal(asked, Text(result).Contains("Exact action requiring the user's agreement", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("invoice.pdf", "[1]", false)]
     [InlineData("invoice.pdf", "[2]", false)]
     [InlineData("invoice.pdf", "110,780", false)]

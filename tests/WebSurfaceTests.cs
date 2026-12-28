@@ -32,7 +32,8 @@ public sealed class WebSurfaceTests
             if (image && Moving())
                 throw new ScreenMovingException();
             var screen = show(Inputs);
-            return image ? screen : screen with { Image = null };
+            // Each capture is an image of its own, as on a phone.
+            return screen with { Image = image && screen.Image is { } picture ? [.. picture] : null };
         }
         public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "") => [];
     }

@@ -254,7 +254,7 @@ in a JavaScript world of its own that the page can neither see nor change, witho
 links, fields and texts are listed and pressed like those of an app, passwords never read. When that is not possible
 (Firefox, a closed socket, a protected site), the page's words are read on the image by Windows OCR. Routines: `act(remember="name")`
 saves a batch that went through, with stable targets (`id:`, text, `desc:`; never `[N]` or coordinates; a typed text
-made only of `{{x}}` becomes a parameter); `act(routine="name", params={...})` replays it for any of the three agents,
+made only of `{{x}}` becomes a parameter; a point inside a slider or a large area is not saved); `act(routine="name", params={...})` replays it for any of the three agents,
 only in the app where it was recorded, every safeguard applied again (`confirm` and accords are never saved); `look`
 lists the routines of the foreground app, and `act(remember="name", steps=[])` forgets one.
 

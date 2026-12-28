@@ -424,7 +424,7 @@ public sealed partial class NativeEngine
             return elements;
         try
         {
-            var lines = OcrReader(screen.Image);
+            var lines = WordsOf(screen.Image);
             ocrFailed = false;
             var all = string.Join(' ', lines.Select(l => l.Text));
             var (codeContext, asked) = (NativeSafety.HasCodeKeyword(all), NativeSafety.NamesCode(all) || ScreenParser.AsksCode(elements));
@@ -1236,7 +1236,7 @@ public sealed partial class NativeEngine
         var writes = Regex.IsMatch(pkg, Writing) && bound.Any(ScreenParser.Composes);
         if (target is not null && !HasName(label))
         {
-            var inner = Names(writes ? pressed! : target);
+            var inner = Names(pressed!);
             label = string.Join(' ', inner);
             parts = parts.Concat(inner).Distinct().ToList();
         }
@@ -1589,7 +1589,7 @@ public sealed partial class NativeEngine
         {
             run.Reports.Add(ScrollUntil(step, aim, screen, elements, run));
             NativeJournal.Write(action, run.Package, "✓", began.Elapsed.TotalMilliseconds);
-            RecordStep(step, template, aim, run);
+            RecordStep(step, template, aim, run, elements, screen);
             return true;
         }
         run.Sending = true;
@@ -1619,12 +1619,12 @@ public sealed partial class NativeEngine
         }
         if (action is "type" or "clear")
             NoteEdited(step["target"], named, FollowField(aim.Element!, Elements(after)));
-        RecordStep(step, template, aim, run);
+        RecordStep(step, template, aim, run, elements, screen);
         return true;
     }
     /// <summary>Keeps a step that went through for the routine being recorded. Only a requested routine needs stable targets,
     /// and an unstable one cancels the recording, never the reported success (a false ✗ invites a double tap).</summary>
-    private static void RecordStep(JsonObject step, JsonObject template, Aim aim, ActRun run)
+    private static void RecordStep(JsonObject step, JsonObject template, Aim aim, ActRun run, List<UiElement> elements, NativeScreen screen)
     {
         var record = template.DeepClone().AsObject();
         record.Remove("confirm");
@@ -1635,7 +1635,26 @@ public sealed partial class NativeEngine
             record["to"] = StableTarget(aim.EndElement);
         if (record["target"]?.ToString() is { Length: 0 } || record["to"]?.ToString() is { Length: 0 })
             run.UnstableTarget = true;
+        // A list scrolled or a picture zoomed from a point is so from its centre too.
+        if (Str(step, "do") is not ("scroll" or "zoom"))
+        {
+            var (from, to) = (IsPoint(step["target"]), IsPoint(step["to"]));
+            if (from && aim.Element is { } start && !SameAtCentre(start, aim.X, aim.Y, elements, screen) || to && aim.EndElement is { } end && !SameAtCentre(end, aim.EndX, aim.EndY, elements, screen)
+                || (from || to) && aim.Element is not null && aim.Element == aim.EndElement)
+                run.UnstableTarget = true;
+        }
         run.SavedSteps.Add((JsonNode?)record);
+    }
+    /// <summary>A routine finds the element again, not the point, and presses its centre: the same gesture on a button, another one on
+    /// a slider or somewhere in a large area.</summary>
+    private static bool SameAtCentre(UiElement e, int x, int y, List<UiElement> elements, NativeScreen screen)
+    {
+        if (e.IsOcr)
+            return true;
+        if (Regex.IsMatch(e.ClassName, @"(?i)seekbar|ratingbar|slider|picker|wheel") || Regex.IsMatch(e.ResourceId, @"(?i)seekbar|slider"))
+            return false;
+        return (e.Clickable || e.LongClickable || e.Checkable || e.Editable) && IsControl(e, screen) || PressedOwner(e, elements, screen) is not null
+            || Math.Abs(x - e.CenterX) * 4 <= e.Right - e.Left && Math.Abs(y - e.CenterY) * 4 <= e.Bottom - e.Top;
     }
     /// <summary>The screen a step is judged on: owner not holding the phone, trusted lock lifted, screen awake.</summary>
     private NativeScreen Observe(string action)
@@ -2334,7 +2353,7 @@ public sealed partial class NativeEngine
     {
         try
         {
-            return Read(image: true, ocr: false).Image is { } image ? OcrReader(image) : [];
+            return Read(image: true, ocr: false).Image is { } image ? WordsOf(image) : [];
         }
         catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException)
         {
@@ -2411,7 +2430,7 @@ public sealed partial class NativeEngine
     {
         if (run.UnstableTarget)
         {
-            run.Reports.Add("Routine not saved: a target has no id, text or description to find it again");
+            run.Reports.Add("Routine not saved: a target has no id, text or description to find it again, or is a point inside a slider or a large area");
             return;
         }
         foreach (var saved in run.SavedSteps.OfType<JsonObject>())
@@ -2456,7 +2475,8 @@ public sealed partial class NativeEngine
             catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { NativeJournal.Engine("routine unreadable, not listed", e); }
         return names;
     }
-    private static string StableTarget(UiElement element) => element.ResourceId.Length > 0 ? "id:" + element.ResourceId : element.RawText.Length > 0 ? element.RawText : element.RawDescription.Length > 0 ? "desc:" + element.RawDescription : "";
+    // The id of a line read on the image is only its rank. A text such as "3,50" would be replayed as a point.
+    private static string StableTarget(UiElement element) => element.ResourceId.Length > 0 && !element.IsOcr ? "id:" + element.ResourceId : element.RawText.Length > 0 && !IsPoint(element.RawText) ? element.RawText : element.RawDescription.Length > 0 ? "desc:" + element.RawDescription : "";
     // After a gesture the app answers within a few frames (dialog, new screen, typed text): read until its effect shows,
     // not merely until something moved (a spinner, a focus ring, the clock came first and the gesture passed for "~").
     // A screen that shows no effect is returned after 600 ms; one that comes back empty is given 1.5 s to redraw.

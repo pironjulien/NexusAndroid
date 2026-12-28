@@ -34,7 +34,8 @@ public sealed partial class ActReportTests
             if (image)
                 ImageReads++;
             var screen = show(Inputs, clock.ElapsedMilliseconds);
-            return image ? screen : screen with { Image = null };
+            // Each capture is an image of its own, as on a phone.
+            return screen with { Image = image && screen.Image is { } picture ? [.. picture] : null };
         }
         public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "") => [];
     }
@@ -834,6 +835,39 @@ public sealed partial class ActReportTests
         finally { Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", keep); }
     }
 
+    /// <summary>Two AI apps, one with NEXUS_ANDROID_AWAKE_IDLE=600: the value it put (11 min) passed for the user's choice, and
+    /// stayed; 30 minutes chosen by the user passed for ours, and were lost.</summary>
+    [Theory]
+    [InlineData(660000, 660000, "30000")]
+    [InlineData(300000, 1800000, "1800000")]
+    public void TheScreenTimeoutPutByAnotherServerIsToldFromTheUsersChoice(int raised, int now, string restored)
+    {
+        var keep = Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE");
+        Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", null);
+        try
+        {
+            foreach (var acts in new[] { true, false })
+            {
+                var (engine, _, adb, state) = Start((inputs, _) => Screen(Open, Node("Tap " + inputs, 0, 0, 1080, 100)));
+                Directory.CreateDirectory(state);
+                var last = acts ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 30 : 0;
+                File.WriteAllText(Path.Join(state, "awake.json"), $$"""{"active":true,"original":30000,"raised":{{raised}},"phone":"fixture-hardware","last":{{last}},"poked":{{last}},"pid":1,"serial":"fixture-device"}""");
+                adb.Timeout = now.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (acts)
+                {
+                    Act(engine, """[{"do": "tap", "target": "Open"}]""");
+                    Assert.Equal("300000", adb.Timeout);
+                    engine.Shutdown();
+                }
+                else
+                    Look(engine);
+                Assert.Equal(restored, adb.Timeout);
+                Assert.False(JsonNode.Parse(File.ReadAllText(Path.Join(state, "awake.json")))!["active"]!.GetValue<bool>());
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", keep); }
+    }
+
     [Fact]
     public void AScrollCutByTheLinkIsUnknownNotFailed()
     {
@@ -1039,6 +1073,59 @@ public sealed partial class ActReportTests
         var (aimed, _, sent) = StartGame(_ => "Level 1");
         Act(aimed, """[{"do": "tap", "target": "Play"}, {"do": "tap", "target": "Level 1"}]""");
         Assert.Equal("input tap 550 950", sent.Sent.Last());
+    }
+
+    [Fact]
+    public void AnImageIsReadOnce()
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var (engine, _, _, _) = Start((_, _) => Screen(Page) with { Image = picture });
+        var read = new List<byte[]>();
+        engine.OcrReader = image =>
+        {
+            read.Add(image);
+            return [new("Level 1", 400, 900, 700, 1000)];
+        };
+        engine.Execute("look", new JsonObject { ["show"] = "both" });
+        Assert.NotEmpty(read);
+        Assert.Equal(read.Count, read.Distinct().Count());
+    }
+
+    [Fact]
+    public void ARoutineFindsAWordReadOnTheImageByItsText()
+    {
+        // Its rank was kept: one line more, and the routine pressed another one.
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var (engine, _, adb, _) = Start((_, _) => Screen(Page) with { Image = picture });
+        List<OcrLine> lines = [new("Play", 400, 900, 700, 1000)];
+        engine.OcrReader = _ => [.. adb.Sent.Count() % 2 == 0 ? lines : [new("Level 1", 400, 300, 700, 400)]];
+        Look(engine);
+        Assert.Contains("Routine saved", Text(engine.Execute("act", new JsonObject { ["steps"] = JsonNode.Parse("""[{"do": "tap", "target": "Play"}, {"do": "wait", "text": "Level 1"}]"""), ["remember"] = "play" })));
+        lines = [new("Gift", 400, 600, 700, 700), new("Play", 400, 1200, 700, 1300)];
+        // Back on the first screen.
+        adb.Commands.Clear();
+        engine.Execute("act", new JsonObject { ["routine"] = "play" });
+        Assert.Equal("input tap 550 1250", adb.Sent.Last());
+    }
+
+    [Theory]
+    // Towards the end of a slider, between two points of one element, in a large area: its centre is another gesture.
+    [InlineData("""{"do": "tap", "target": "970,250"}""", false)]
+    [InlineData("""{"do": "swipe", "target": "200,650", "to": "900,650"}""", false)]
+    [InlineData("""{"do": "tap", "target": "100,1150"}""", false)]
+    [InlineData("""{"do": "tap", "target": "120,1520"}""", true)]
+    [InlineData("""{"do": "tap", "target": "60,1420"}""", true)]
+    [InlineData("""{"do": "tap", "target": "id:volume"}""", true)]
+    [InlineData("""{"do": "scroll", "target": "200,1100"}""", true)]
+    public void ARoutineKeepsAPointOnlyWhereTheCentreDoesTheSame(string step, bool saved)
+    {
+        var (engine, _, _, state) = Start((inputs, _) => Screen(Page, Node("", 0, 200, 1080, 300, "android.widget.SeekBar", "volume", desc: "Volume"), Node("Row", 0, 600, 1080, 700, id: "row"),
+            Node("Drawing " + inputs, 0, 800, 1080, 1300, "android.view.View", "canvas", ""), Node("", 0, 1400, 1080, 1480, "android.view.View", "card", inside: Node("Files", 40, 1410, 200, 1470, "android.widget.TextView", extra: "")), Open));
+        engine.Execute("look", new JsonObject { ["show"] = "both" });
+        var report = Text(engine.Execute("act", new JsonObject { ["steps"] = new JsonArray(JsonNode.Parse(step)), ["remember"] = "point" }));
+        Assert.Contains("✓", report);
+        Assert.Contains(saved ? "Routine saved" : "Routine not saved", report);
+        Assert.Equal(saved, File.Exists(Path.Join(state, "routine-point.json")));
     }
 
     [Fact]

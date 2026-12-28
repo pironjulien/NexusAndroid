@@ -58,7 +58,9 @@ public sealed partial class NativeEngine
     private static readonly double AwakeIdle = AwakeIdleSeconds(Environment.GetEnvironmentVariable("NEXUS_ANDROID_AWAKE_IDLE"));
     internal static int RaisedTimeoutMs(double idle) => Math.Max(300000, (int)(idle + 60) * 1000);
     private static readonly int RaisedTimeout = RaisedTimeoutMs(AwakeIdle);
-    private static bool OurTimeout(int value) => value == RaisedTimeout || value is 300000 or 1800000;
+    /// <summary>The value on the phone is the one a server put there, whatever its NEXUS_ANDROID_AWAKE_IDLE. A state left by an
+    /// older version does not say which.</summary>
+    private static bool OurTimeout(JsonObject state, int value) => state["raised"]?.GetValue<int>() is { } raised ? value == raised : value == RaisedTimeout || value is 300000 or 1800000;
     private JsonObject ReadAwakeState()
     {
         try
@@ -231,10 +233,11 @@ public sealed partial class NativeEngine
             }
             // A raised value is ours only while a saved one is waiting to be put back (this process or one that died);
             // otherwise the user chose it.
-            var original = active && OurTimeout(current) ? state["original"]?.GetValue<int>() ?? current : current;
+            var original = active && OurTimeout(state, current) ? state["original"]?.GetValue<int>() ?? current : current;
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
             state["active"] = true;
             state["original"] = original;
+            state["raised"] = RaisedTimeout;
             state[nameof(last)] = now;
             state["poked"] = now;
             state["pid"] = Environment.ProcessId;
@@ -369,12 +372,13 @@ public sealed partial class NativeEngine
         if (!AwakeMatches(state))
             return false;
         var current = Shell("settings", "get", "system", "screen_off_timeout").Trim();
-        if (int.TryParse(current, out var raised) && OurTimeout(raised))
+        if (int.TryParse(current, out var raised) && OurTimeout(state, raised))
         {
             Shell("settings", "put", "system", "screen_off_timeout", state["original"]!.ToString());
         }
         state["active"] = false;
         state.Remove("original");
+        state.Remove("raised");
         timeoutRead.Clear();
         WriteAwakeState(state);
         AwakeRetries = 0;

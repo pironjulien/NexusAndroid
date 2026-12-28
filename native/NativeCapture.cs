@@ -273,13 +273,21 @@ public sealed partial class NativeEngine
     }
     /// <summary>Reads the text drawn on an image: Windows OCR, replaced in tests (a build machine may have no OCR language).</summary>
     internal Func<byte[], List<OcrLine>> OcrReader { get; set; } = NativeOcr.Read;
+    private (byte[] Image, List<OcrLine> Lines)? wordsRead;
+    /// <summary>The words of an image, read once: one screen is asked for them by its list, its masking and the wait on it.</summary>
+    private List<OcrLine> WordsOf(byte[] image)
+    {
+        if (wordsRead is not { } read || !ReferenceEquals(read.Image, image))
+            wordsRead = read = (image, OcrReader(image));
+        return read.Lines;
+    }
     /// <summary>The one rule for every image that leaves the engine (screens, saved captures, message photos): the lines
     /// read on it, and the box of each one that shows a card, an IBAN, a token or a security code.</summary>
     /// <param name="shown">The elements of the same screen. A line alone has lost the rest of its sentence and does not know
     /// what the page asks: where the image speaks of a code, only what the list shows in clear at that place is left.</param>
     private (List<OcrLine> Lines, List<(int, int, int, int)> Boxes) DrawnSecrets(byte[] image, List<UiElement>? shown = null)
     {
-        var lines = OcrReader(image);
+        var lines = WordsOf(image);
         var all = string.Join(' ', lines.Select(l => l.Text));
         var (context, named, asked) = (NativeSafety.HasCodeKeyword(all), NativeSafety.NamesCode(all), ScreenParser.AsksCode(shown ?? []));
         // As in the list, a window over the app may bring a code.
