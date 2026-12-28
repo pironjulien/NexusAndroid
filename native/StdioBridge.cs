@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -192,7 +193,11 @@ public sealed class StdioBridge : IDisposable
             var root = e;
             while (root.InnerException is not null)
                 root = root.InnerException;
-            Fail(message, $"{product} is not reachable on this PC ({root.Message}). Install or start it: ask the agent to follow the {product} skill.");
+            // Only a refused connection proves that nothing was received: a call cut later may have acted.
+            var refused = e is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError } || root is SocketException { SocketErrorCode: SocketError.ConnectionRefused };
+            Fail(message, !refused && message.Contains("\"tools/call\"", StringComparison.Ordinal)
+                ? $"{product} stopped during this call ({root.Message}): its effect is unknown. Look at the current state before doing it again, never repeat it blindly."
+                : $"{product} is not reachable on this PC ({root.Message}). Install or start it: ask the agent to follow the {product} skill.");
         }
     }
 

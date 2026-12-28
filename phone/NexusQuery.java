@@ -1201,6 +1201,9 @@ public final class NexusQuery {
     private static String dump(String service, String[] wanted, String... args) throws Exception {
         Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
                 .invoke(null, service);
+        if (binder == null) {
+            return "";  // device_state n'existe pas sur les anciens Android ; power ou window absent garde la commande
+        }
         ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
         StringBuilder kept = new StringBuilder();
         try (BufferedReader in = new BufferedReader(new InputStreamReader(
@@ -1429,8 +1432,9 @@ public final class NexusQuery {
         StringBuilder out = new StringBuilder(cs.length());
         for (int i = 0; i < cs.length(); i++) {
             char ch = cs.charAt(i);
-            boolean bad = (ch >= 0x1 && ch <= 0x8) || (ch >= 0xB && ch <= 0xC) || (ch >= 0xE && ch <= 0x1F)
-                    || (ch >= 0x7F && ch <= 0x84) || (ch >= 0x86 && ch <= 0x9F) || (ch >= 0xFDD0 && ch <= 0xFDDF);
+            boolean bad = ch <= 0x8 || (ch >= 0xB && ch <= 0xC) || (ch >= 0xE && ch <= 0x1F)
+                    || (ch >= 0x7F && ch <= 0x84) || (ch >= 0x86 && ch <= 0x9F) || (ch >= 0xFDD0 && ch <= 0xFDDF)
+                    || ch >= 0xFFFE;
             out.append(bad ? '.' : ch);
         }
         return out.toString();

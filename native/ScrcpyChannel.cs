@@ -38,44 +38,60 @@ public sealed class ScrcpyChannel : IDisposable
     private readonly TcpClient client;
     private readonly NetworkStream stream;
     private readonly string port;
-    public ScrcpyChannel(AdbClient adb)
+    public ScrcpyChannel(AdbClient adb) : this(adb, Push(adb)) { }
+    private static string Push(AdbClient adb)
     {
-        this.adb = adb;
         NativeSafety.StopGuard();
         var jar = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "nexus-android", "tools", "scrcpy-server-v5.0.1");
         if (!File.Exists(jar) || Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(jar))) != "764EB6F79811D5211FE9DF341120882BA9994C7A61B897D7BF3FB662E53BC536")
             throw new IOException("Verified scrcpy-server v5.0.1 missing; run native install.ps1 to install the pinned dependency");
         adb.PickDevice();
-        adb.RunAdb($"push \"{jar}\" /data/local/tmp/nexus-scrcpy.jar");
+        const string remote = "/data/local/tmp/nexus-scrcpy.jar";
+        adb.RunAdb($"push \"{jar}\" {remote}");
+        return remote;
+    }
+    /// <param name="jar">The server, already on the phone.</param>
+    internal ScrcpyChannel(AdbClient adb, string jar)
+    {
+        this.adb = adb;
         var scid = RandomNumberGenerator.GetInt32(1, int.MaxValue).ToString("x8", CultureInfo.InvariantCulture);
         port = adb.RunAdb("forward tcp:0 localabstract:scrcpy_" + scid).Stdout.Trim();
-        server = adb.StartShell($"CLASSPATH=/data/local/tmp/nexus-scrcpy.jar app_process / com.genymobile.scrcpy.Server 5.0.1 scid={scid} log_level=warn tunnel_forward=true video=false audio=false control=true send_device_meta=false send_dummy_byte=true clipboard_autosync=false cleanup=false");
         client = new TcpClient();
-        var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (true)
+        try
         {
-            try
+            server = adb.StartShell($"CLASSPATH={jar} app_process / com.genymobile.scrcpy.Server 5.0.1 scid={scid} log_level=warn tunnel_forward=true video=false audio=false control=true send_device_meta=false send_dummy_byte=true clipboard_autosync=false cleanup=false");
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (true)
             {
-                client.Connect("127.0.0.1", int.Parse(port, CultureInfo.InvariantCulture));
-                client.ReceiveTimeout = 3000;
-                client.SendTimeout = 5000;
-                stream = client.GetStream();
-                if (stream.ReadByte() != 0)
-                    throw new IOException("Wrong scrcpy handshake");
-                break;
-            }
-            catch (Exception e) when (e is SocketException or IOException)
-            {
-                client.Dispose();
-                client = new TcpClient();
-                if (server.HasExited || DateTime.UtcNow > deadline)
+                try
                 {
-                    server.Kill(true);
-                    throw new IOException("scrcpy channel unavailable before input", e);
+                    client.Connect("127.0.0.1", int.Parse(port, CultureInfo.InvariantCulture));
+                    client.ReceiveTimeout = 3000;
+                    client.SendTimeout = 5000;
+                    stream = client.GetStream();
+                    if (stream.ReadByte() != 0)
+                        throw new IOException("Wrong scrcpy handshake");
+                    break;
                 }
+                catch (Exception e) when (e is SocketException or IOException)
+                {
+                    client.Dispose();
+                    client = new TcpClient();
+                    if (server.HasExited || DateTime.UtcNow > deadline)
+                        throw new IOException("scrcpy channel unavailable before input", e);
 
-                Thread.Sleep(80);
+                    Thread.Sleep(80);
+                }
             }
+        }
+        catch
+        {
+            // Nobody disposes a channel that never opened.
+            client.Dispose();
+            server?.Kill(true);
+            server?.Dispose();
+            RemoveForward();
+            throw;
         }
     }
     private void Touch(byte action, long pointer, int x, int y, int w, int h)
@@ -151,11 +167,16 @@ public sealed class ScrcpyChannel : IDisposable
         }
 
         server.Dispose();
+        RemoveForward();
+    }
+    private void RemoveForward()
+    {
         try
         {
             adb.RunAdb("forward --remove tcp:" + port);
         }
         catch (IOException) {/* best-effort: forward already gone */}
+        catch (TimeoutException) {/* best-effort: adb does not answer */}
         catch (InvalidOperationException) {/* best-effort: device already gone */}
     }
 }

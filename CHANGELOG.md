@@ -34,6 +34,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   come back.
 - `info`: an all-day event has its own date at midnight. West of Greenwich it was given for the day before.
 - `info`: a list of events or contacts cut short says how many are left out, and from which day for events.
+- `messages`: a text of the user that failed or is still waiting to leave is given as `me (NOT SENT)` or `me (sending)`, a draft as
+  `me (draft)`. It was given as written by the contact.
+- `messages`: photos and RCS messages of the same second are no longer lost between two pages.
+- `logs`: an app that freezes twice within a minute, started again in between, has both freezes listed, and `query` finds words at the
+  end of a long reason.
+- `look` and `act`: a text holding a character XML refuses (such as U+FFFF) no longer makes the whole screen unreadable.
+- Android 11 and earlier: the phone's state is read directly, without falling back to the slower command each time.
+- `act`: a `zoom` that cannot start no longer leaves an adb port forward behind.
+- `setup`: a download of adb that fails or stops half-way says what to do instead of crashing or waiting forever, and an adb slow to
+  answer the first time is asked again.
+- `setup`: Codex settings written after our entry as `[[...]]`, or under a name holding brackets, are kept. They were removed with an old
+  entry of ours.
+- Antigravity Marketplace plugin: when the service stops during a call, the answer says that its effect is unknown and to look first. It
+  said to start the service, and the gestures could be done twice.
 - Screens whose words are read on the image: each image is read once, so `look` and `act` answer sooner.
 
 ## [1.5.4] - 2026-12-28

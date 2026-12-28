@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using NexusAndroid.Tests.Engine;
@@ -118,5 +120,83 @@ public sealed class PhoneHelperTests : IDisposable
         Assert.Equal(3, adb.Launches);
         Assert.Equal(2, adb.Commands.Count(c => c.StartsWith("forward --remove", StringComparison.Ordinal)));
         Assert.Single(adb.Listing.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>A zoom whose scrcpy server does not start left its forward and a port open, one more at each try.</summary>
+    [Fact]
+    public void AZoomChannelThatNeverOpensLeavesNoForward()
+    {
+        using var phone = new EndedAdb();
+        Assert.Contains("scrcpy channel unavailable", Assert.Throws<IOException>(() => new ScrcpyChannel(phone, "fixture.jar")).Message);
+        Assert.Equal(["forward tcp:0", "forward --remove tcp:" + phone.Port], phone.Commands);
+    }
+
+    /// <summary>The adb given ends at once, as with a server the phone refuses to start.</summary>
+    private sealed class EndedAdb : AdbClient, IDisposable
+    {
+        // Bound, never listening: the connection is refused and no other program takes the port.
+        private readonly Socket held = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        public readonly List<string> Commands = [];
+        public int Port => ((IPEndPoint)held.LocalEndPoint!).Port;
+        public EndedAdb() : base(Path.Join(Environment.SystemDirectory, "where.exe"), ConnectionFixtureState.New())
+        {
+            held.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            SelectedSerial = "PHONE-A";
+        }
+        public override (string Stdout, string Stderr) RunAdb(string arguments, int timeoutMs = 15000)
+        {
+            var opening = arguments.StartsWith("forward tcp:0 ", StringComparison.Ordinal);
+            Commands.Add(opening ? "forward tcp:0" : arguments);
+            return (opening ? Port.ToString(CultureInfo.InvariantCulture) : "", "");
+        }
+        public void Dispose() => held.Dispose();
+    }
+
+    /// <summary>The helper's own code, compiled with its stubs and run on the PC: a character XML refuses made every look
+    /// fail while it was shown, and a phone without the device_state service (Android 11 and earlier) lost the direct
+    /// read of its state.</summary>
+    [Fact]
+    public void TheHelperReplacesWhatXmlRefusesAndDoesWithoutAMissingService()
+    {
+        const string check = """
+            import java.lang.reflect.Method;
+            public class Check {
+                public static void main(String[] args) throws Exception {
+                    Method safe = NexusQuery.class.getDeclaredMethod("xmlSafe", CharSequence.class);
+                    safe.setAccessible(true);
+                    System.out.println(safe.invoke(null, "a\0b\uFFFEc\uFFFFd\u0001e\uFFFDf\tg").equals("a.b.c.d.e\uFFFDf\tg"));
+                    Method dump = NexusQuery.class.getDeclaredMethod("dump", String.class, String[].class, String[].class);
+                    dump.setAccessible(true);
+                    System.out.println(dump.invoke(null, "device_state", new String[] {"x"}, new String[0]).equals(""));
+                }
+            }
+            """;
+        var folder = Path.Join(TestPaths.Root, "phone-java-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Join(folder, "Check.java"), check);
+        File.WriteAllText(Path.Join(folder, "ServiceManager.java"), "package android.os; public class ServiceManager { public static Object getService(String name) { return null; } }");
+        var sources = Directory.EnumerateFiles(Path.Join(PhoneSources(), "stubs"), "*.java", SearchOption.AllDirectories).Append(Path.Join(PhoneSources(), "NexusQuery.java")).Concat(Directory.EnumerateFiles(folder, "*.java"));
+        Jdk("javac.exe", ["-nowarn", "-encoding", "UTF-8", "-d", folder, .. sources]);
+        Assert.Equal(["true", "true"], Jdk("java.exe", ["-cp", folder, "Check"]).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static string PhoneSources([CallerFilePath] string source = "") => Path.GetFullPath(Path.Join(Path.GetDirectoryName(source)!, "..", "phone"));
+
+    /// <summary>A tool of the JDK the build needs, found as phone/build.ps1 finds it.</summary>
+    private static string Jdk(string tool, string[] arguments)
+    {
+        var home = Environment.GetEnvironmentVariable("JAVA_HOME");
+        if (string.IsNullOrEmpty(home) || !File.Exists(Path.Join(home, "bin", "javac.exe")))
+            home = new[] { @"C:\Program Files\Microsoft", @"C:\Program Files\Eclipse Adoptium", @"C:\Program Files\Java" }.Where(Directory.Exists)
+                .SelectMany(folder => Directory.EnumerateDirectories(folder, "jdk-*")).OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase).First();
+        var start = new ProcessStartInfo(Path.Join(home, "bin", tool)) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, errors.GetAwaiter().GetResult());
+        return output;
     }
 }

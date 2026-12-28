@@ -73,7 +73,10 @@ public static class Tools
         throw new InvalidDataException("No stable Windows Platform Tools archive in the SDK repository manifest");
     }
 
-    private static byte[] Get(HttpClient http, string url, long limit)
+    /// <summary>How long a download may bring nothing: the client's own timeout ends with the headers (settable for tests).</summary>
+    internal static TimeSpan Stall { get; set; } = TimeSpan.FromSeconds(30);
+
+    internal static byte[] Get(HttpClient http, string url, long limit)
     {
         using var response = http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
         response.EnsureSuccessStatusCode();
@@ -82,14 +85,24 @@ public static class Tools
         using var stream = response.Content.ReadAsStream();
         using var copy = new MemoryStream();
         var chunk = new byte[81920];
-        int read;
-        while ((read = stream.Read(chunk)) > 0)
+        using var stalled = new CancellationTokenSource();
+        try
         {
-            copy.Write(chunk, 0, read);
-            if (copy.Length > limit)
-                throw new InvalidDataException($"{url}: larger than expected");
+            while (true)
+            {
+                stalled.CancelAfter(Stall);
+                var read = stream.ReadAsync(chunk, stalled.Token).AsTask().GetAwaiter().GetResult();
+                if (read == 0)
+                    return copy.ToArray();
+                copy.Write(chunk, 0, read);
+                if (copy.Length > limit)
+                    throw new InvalidDataException($"{url}: larger than expected");
+            }
         }
-        return copy.ToArray();
+        catch (OperationCanceledException)
+        {
+            throw new IOException($"{url}: no data for {Stall.TotalSeconds:0} s");
+        }
     }
 
     private static HttpClient Client() => new(new SocketsHttpHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromSeconds(120), DefaultRequestHeaders = { { "User-Agent", "NexusAndroid/" + Program.Version } } };
@@ -106,16 +119,25 @@ public static class Tools
         if (Environment.GetEnvironmentVariable("NEXUS_ANDROID_ADB_DOWNLOAD")?.Trim().ToLowerInvariant() is "0" or "off" or "false" or "no")
             throw new IOException("adb not found and NEXUS_ANDROID_ADB_DOWNLOAD=0: install Google's Platform Tools (winget install Google.PlatformTools), then run setup again.");
         using var http = Client();
-        string url, sha1, version;
-        long size;
+        return FetchAdb(http, say);
+    }
+
+    /// <summary>Every failure of the download (manifest, archive, extraction) is an IOException that says what to do.</summary>
+    internal static string FetchAdb(HttpClient http, Action<string> say)
+    {
         try
         {
-            (url, sha1, size, version) = Latest(Encoding.UTF8.GetString(Get(http, Manifest, ManifestMax)));
+            return Download(http, say);
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or System.Xml.XmlException or TaskCanceledException)
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException or System.Xml.XmlException or TaskCanceledException or UnauthorizedAccessException)
         {
-            throw new IOException($"adb not found and the automatic download failed ({e.Message}): install Google's Platform Tools (winget install Google.PlatformTools), then run setup again.");
+            throw new IOException($"adb not found and the automatic download failed ({e.Message}): install Google's Platform Tools (winget install Google.PlatformTools), then run setup again.", e);
         }
+    }
+
+    private static string Download(HttpClient http, Action<string> say)
+    {
+        var (url, sha1, size, version) = Latest(Encoding.UTF8.GetString(Get(http, Manifest, ManifestMax)));
         var target = Path.Join(Folder, "platform-tools-" + version);
         if (File.Exists(Path.Join(target, "adb.exe")))
             return Path.Join(target, "adb.exe");
@@ -125,7 +147,7 @@ public static class Tools
 #pragma warning disable CA5350
         if (data.LongLength != size || Convert.ToHexStringLower(SHA1.HashData(data)) != sha1)
 #pragma warning restore CA5350
-            throw new IOException("The downloaded Platform Tools archive does not match the size and SHA-1 published by Google; it was rejected.");
+            throw new IOException("archive rejected: it does not match the size and SHA-1 published by Google");
         var part = Path.Join(Folder, $"platform-tools.{Environment.ProcessId}.part");
         try
         {
@@ -499,7 +521,8 @@ public static class Register
         return CodePlugin + " (our own entry removed)";
     }
 
-    private static readonly Regex TableHeader = new(@"^\s*\[(?<name>[^\[\]]+)\]\s*(#.*)?$", RegexOptions.Multiline);
+    // [table] and [[table]] alike, a quoted key holding brackets included: each ends the table before it.
+    private static readonly Regex TableHeader = new(@"^\s*\[{1,2}(?<name>(?:""(?:[^""\\\n]|\\.)*""|'[^'\n]*'|[^\[\]""'\n])+)\]{1,2}[ \t]*(#.*)?$", RegexOptions.Multiline);
 
     private static string Unquote(string key)
     {
@@ -537,10 +560,9 @@ public static class Register
     private static List<(string? Name, string Text)> Tables(string text)
     {
         var parts = new List<(string?, string)>();
-        var matches = TableHeader.Matches(text).Where(m => !m.Value.TrimStart().StartsWith("[[", StringComparison.Ordinal)).ToList();
         var position = 0;
         string? current = null;
-        foreach (var match in matches)
+        foreach (Match match in TableHeader.Matches(text))
         {
             parts.Add((current, text[position..match.Index]));
             current = match.Groups["name"].Value;
@@ -837,7 +859,6 @@ public static class Setup
             return appsCode;
         }
         var adb = new AdbClient(adbPath);
-        var shown = "";
         var deadline = DateTime.UtcNow + (wait ?? TimeSpan.FromMinutes(15));
         using var stop = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
@@ -845,36 +866,17 @@ public static class Setup
             e.Cancel = true;
             stop.Cancel();
         };
-        DeviceInfo device;
-        while (true)
+        if (WaitForPhone(adb, deadline, Console.WriteLine, stop.Token) is not { } device)
         {
-            try
-            {
-                device = adb.ConnectRemembered(scan: false);
-                break;
-            }
-            catch (IOException e)
-            {
-                var states = adb.GetDevices().Select(d => d.State).ToHashSet();
-                var message = states.Contains("unauthorized") ? Unauthorized : states.Count == 0 ? "Waiting for the phone. Steps, once per PC:\n" + string.Join('\n', FirstPlug.Split('\n').Select(l => "  " + l)) : e.Message;
-                if (message != shown)
-                {
-                    Console.WriteLine(message + "\n");
-                    shown = message;
-                }
-            }
-            if (DateTime.UtcNow > deadline)
+            if (stop.IsCancellationRequested)
+                Console.WriteLine("\nStopped: phone NOT connected." + (failed.Count > 0 ? " " + appsLine : ""));
+            else
             {
                 Console.WriteLine("Phone NOT connected after 15 minutes: run `NexusAndroid.exe setup` again when it is plugged in.");
                 if (failed.Count > 0)
                     Console.WriteLine(appsLine);
-                return PhoneFailed | appsCode;
             }
-            if (stop.Token.WaitHandle.WaitOne(2000))
-            {
-                Console.WriteLine("\nStopped: phone NOT connected." + (failed.Count > 0 ? " " + appsLine : ""));
-                return PhoneFailed | appsCode;
-            }
+            return PhoneFailed | appsCode;
         }
         Console.WriteLine($"Phone connected: {(device.Model.Length > 0 ? device.Model : device.Serial)} ({(device.IsUsb ? "USB" : "WI-FI")}), registered on this PC.");
         if (device.IsUsb)
@@ -886,5 +888,44 @@ public static class Setup
         }
         Console.WriteLine("Ready. Now ask your AI: \"Look at my phone and tell me what is on the screen.\"");
         return 0;
+    }
+
+    /// <summary>The phone once it is connected, asked for every 2 s; null at the deadline or when stopped. adb itself may
+    /// fail meanwhile (its server starts slowly the first time): said, then asked again.</summary>
+    internal static DeviceInfo? WaitForPhone(AdbClient adb, DateTime deadline, Action<string> say, CancellationToken stop)
+    {
+        static bool Expected(Exception e) => e is IOException or InvalidOperationException or TimeoutException;
+        var shown = "";
+        while (true)
+        {
+            string message;
+            try
+            {
+                return adb.ConnectRemembered(scan: false);
+            }
+            catch (Exception e) when (Expected(e))
+            {
+                message = e.Message;
+            }
+            try
+            {
+                var states = adb.GetDevices().Select(d => d.State).ToHashSet();
+                if (states.Contains("unauthorized"))
+                    message = Unauthorized;
+                else if (states.Count == 0)
+                    message = "Waiting for the phone. Steps, once per PC:\n" + string.Join('\n', FirstPlug.Split('\n').Select(l => "  " + l));
+            }
+            catch (Exception e) when (Expected(e))
+            {
+                message = e.Message;
+            }
+            if (message != shown)
+            {
+                say(message + "\n");
+                shown = message;
+            }
+            if (DateTime.UtcNow > deadline || stop.WaitHandle.WaitOne(2000))
+                return null;
+        }
     }
 }

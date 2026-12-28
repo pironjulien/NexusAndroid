@@ -222,6 +222,53 @@ public sealed class NativeUtilitiesTests
         Assert.DoesNotContain("message0:", body);
     }
 
+    /// <summary>An SMS or MMS/RCS that failed or is still waiting was given as written by the contact.</summary>
+    [Theory]
+    [InlineData("1", " them : ")]
+    [InlineData("", " them : ")]
+    [InlineData("2", " me : ")]
+    [InlineData("3", " me (draft) : ")]
+    [InlineData("4", " me (sending) : ")]
+    [InlineData("5", " me (NOT SENT) : ")]
+    [InlineData("6", " me (sending) : ")]
+    public void AMessageOfTheUserThatDidNotLeaveIsNeverTheContacts(string box, string who)
+    {
+        var fixture = Conversations();
+        Queries(fixture)["content://sms"] = new JsonArray(new JsonObject { ["_id"] = "1", ["thread_id"] = "7", ["date"] = "1001", ["body"] = "text one", ["type"] = box, ["read"] = "1" });
+        Queries(fixture)["content://mms"] = new JsonArray(new JsonObject { ["_id"] = "4", ["thread_id"] = "7", ["date"] = "2", ["msg_box"] = box, ["read"] = "1" });
+        Queries(fixture)["content://mms/part"] = JsonNode.Parse("""[{"_id": "30", "mid": "4", "ct": "text/plain", "text": "text two"}]""");
+        var body = Success(Call("messages", Json("""{"conversation": 7, "images": 0}"""), fixture));
+        Assert.Contains(who + "text one", body);
+        Assert.Contains(who + "text two", body);
+    }
+
+    private static JsonObject SameSecond(params int[] dates)
+    {
+        var fixture = Conversations();
+        Queries(fixture)["content://mms"] = new JsonArray(dates.Select((date, id) => (JsonNode?)new JsonObject { ["_id"] = $"{id + 1}", ["thread_id"] = "7", ["date"] = $"{date}", ["msg_box"] = "1", ["read"] = "1" }).ToArray());
+        Queries(fixture)["content://mms/part"] = new JsonArray(dates.Select((_, id) => (JsonNode?)new JsonObject { ["_id"] = $"{id + 30}", ["mid"] = $"{id + 1}", ["ct"] = "text/plain", ["text"] = $"photo{id + 1}." }).ToArray());
+        return fixture;
+    }
+
+    /// <summary>MMS/RCS are dated to the second and the next page starts strictly before a date: the rest of a second cut
+    /// by the page was on no page.</summary>
+    [Fact]
+    public void MessagesOfOneSecondAreNeverSplitBetweenTwoPages()
+    {
+        var body = Success(Call("messages", Json("""{"conversation": 7, "limit": 3, "images": 0}"""), SameSecond(9, 8, 5, 5, 5)));
+        Assert.Contains("photo1.", body);
+        Assert.Contains("photo2.", body);
+        Assert.DoesNotContain("photo3.", body);
+        var next = Regex.Match(body, "before=\"([^\"]+)\"").Groups[1].Value;
+        body = Success(Call("messages", new JsonObject { ["conversation"] = 7, ["limit"] = 3, ["images"] = 0, ["before"] = next }, SameSecond(9, 8, 5, 5, 5)));
+        Assert.All(new[] { "photo3.", "photo4.", "photo5." }, photo => Assert.Contains(photo, body));
+        Assert.DoesNotContain("same date", body);
+        // More of them than the page holds: said, never lost in silence.
+        body = Success(Call("messages", Json("""{"conversation": 7, "limit": 2, "images": 0}"""), SameSecond(5, 5, 5)));
+        Assert.Contains("photo2.", body);
+        Assert.Contains("a larger limit shows them", body);
+    }
+
     private static JsonObject ImageFixture(byte[] data)
     {
         var fixture = Conversations();
@@ -823,6 +870,29 @@ public sealed class NativeUtilitiesTests
         Assert.Equal(1, Count(body, "com.revolut.revolut"));
         Assert.DoesNotContain("SyntheticAccountBalance", body);
         Assert.Contains("reason not shown", body);
+    }
+
+    /// <summary>An app started again that freezes again within the minute: two ANRs, the first was the only one told.</summary>
+    [Fact]
+    public void AnrsOfTwoProcessesOfOneAppAreBothGiven()
+    {
+        var events = LogLine("[0,321,com.example.app,1,first freeze]", tag: "am_anr", time: "13:00:00.000") + LogLine("[0,654,com.example.app,1,second freeze]", tag: "am_anr", time: "13:00:40.000");
+        const string drop = "2026-10-29 13:00:00 data_app_anr (text, 123 bytes)\nProcess: com.example.app\nPID: 321\nSubject: first freeze\n";
+        foreach (var dropped in new[] { "", drop })
+        {
+            var body = Success(Call("logs", Json("""{"kind": "anr"}"""), new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = dropped, ["logcat"] = events } }));
+            Assert.Equal(1, Count(body, "first freeze"));
+            Assert.Equal(1, Count(body, "second freeze"));
+        }
+    }
+
+    [Fact]
+    public void AnrsFindWordsAnywhereInALongReason()
+    {
+        var anrEvent = LogLine("[0,321,com.example.app,1," + new string('x', 1500) + " slow disk quota]", tag: "am_anr");
+        var body = Success(Call("logs", Json("""{"kind": "anr", "query": "Disk Quota"}"""), new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = "", ["logcat"] = anrEvent } }));
+        Assert.Contains("disk quota", body);
+        Assert.InRange(body.Length, 1, 1400);
     }
 
     [Fact]

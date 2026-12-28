@@ -246,6 +246,23 @@ public sealed class RegisterTests : IDisposable
         Assert.Equal(executable, data["mcp_servers.nexus-android"]["command"]);
     }
 
+    /// <summary>[[tables]] and quoted keys holding brackets end the table before them: they were taken for a part of our
+    /// entry, and removed with it.</summary>
+    [Fact]
+    public void CodexSettingsAfterOurOldEntryAreKept()
+    {
+        const string others = "[[skills.config]]\nname = \"mine\"\nenabled = false\n\n[hooks.state.\"plugin.json#hooks[0]:stop:0:0\"]\ntrusted = true\n";
+        WriteText(At(".codex", "config.toml"), "[mcp_servers.nexus-android]\ncommand = \"uvx\"\nargs = [\"nexus-android\"]\n\n" + others);
+        Assert.Equal("declared", Register.Codex());
+        var text = ReadText(At(".codex", "config.toml"));
+        Assert.Contains(others, text);
+        Assert.DoesNotContain("uvx", text);
+        Assert.Equal("already declared", Register.Codex());
+        // The `enabled = false` of the next table is not the plugin's.
+        WriteText(At(".codex", "config.toml"), "[plugins.\"nexus-android@personal\"]\nenabled = true\n\n" + others);
+        Assert.Equal(Register.Plugin, Register.Codex());
+    }
+
     /// <summary>Claude Desktop entry already present: an old `uvx nexus-android` entry (or ours) is replaced by the
     /// executable entry, a foreign one is kept untouched.</summary>
     [Theory]
@@ -409,6 +426,75 @@ public sealed class RegisterTests : IDisposable
         Assert.Equal(Setup.PhoneFailed, Setup.Run(["setup", "--no-wait", "--no-register"]));
         Assert.Equal(At(".nexus", "nexus-android", "NexusAndroid.exe"), Register.Launcher);
         Assert.Equal(Register.Launcher, Register.Entry()["command"]!.ToString());
+    }
+
+    private sealed class Download(Func<string, HttpContent?> file) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(file(request.RequestUri!.AbsolutePath) is { } content ? new HttpResponseMessage { Content = content } : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+
+    /// <summary>A body that starts, then brings nothing more.</summary>
+    private sealed class Stalled : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
+
+    /// <summary>setup expects an IOException: any other failure of the archive ended it on an unhandled error.</summary>
+    [Theory]
+    [InlineData("missing", "404")]
+    [InlineData("stalled", "no data for")]
+    [InlineData("not a zip", "winget install Google.PlatformTools")]
+    [InlineData("other file", "does not match")]
+    public void AFailedAdbDownloadSaysWhatToDo(string archive, string expected)
+    {
+        Set("USERPROFILE", home);
+        var data = "not a zip"u8.ToArray();
+#pragma warning disable CA5350 // the checksum Google publishes
+        var sha1 = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(data));
+#pragma warning restore CA5350
+        var manifest = $"<r><remotePackage path=\"platform-tools\"><revision><major>1</major></revision><archives><archive><host-os>windows</host-os><complete><size>{data.Length}</size><checksum>{sha1}</checksum><url>tools.zip</url></complete></archive></archives></remotePackage></r>";
+        var stall = Tools.Stall;
+        try
+        {
+            Tools.Stall = TimeSpan.FromMilliseconds(200);
+            using var http = new HttpClient(new Download(path => !path.EndsWith("tools.zip", StringComparison.Ordinal) ? new StringContent(manifest) : archive switch
+            {
+                "missing" => null,
+                "stalled" => new StreamContent(new Stalled()),
+                "not a zip" => new ByteArrayContent(data),
+                _ => new StringContent("something else"),
+            }));
+            var error = Assert.Throws<IOException>(() => Tools.FetchAdb(http, _ => { }));
+            Assert.Contains(expected, error.Message);
+            Assert.Contains("winget install Google.PlatformTools", error.Message);
+        }
+        finally
+        {
+            Tools.Stall = stall;
+        }
+    }
+
+    private sealed class SlowAdb(params Exception[] failures) : AdbClient("fixture-adb.exe", Engine.ConnectionFixtureState.New())
+    {
+        private readonly Queue<Exception> left = new(failures);
+        protected override string? ForcedDeviceSerial => "PHONE-A";
+        public override List<DeviceInfo> GetDevices() => left.TryDequeue(out var failure) ? throw failure : [new("PHONE-A", "device", "Fixture", true)];
+    }
+
+    /// <summary>The first `adb devices` starts adb's server: slow or refused, setup says so and asks again.</summary>
+    [Fact]
+    public void SetupWaitsForAnAdbThatFailsToAnswer()
+    {
+        var said = new List<string>();
+        var adb = new SlowAdb(new TimeoutException("adb devices took too long"), new AdbFailure(1, "cannot connect to daemon"));
+        var phone = Setup.WaitForPhone(adb, DateTime.UtcNow.AddMinutes(1), said.Add, TestContext.Current.CancellationToken);
+        Assert.Equal("PHONE-A", phone?.Serial);
+        Assert.Contains("cannot connect to daemon", Assert.Single(said));
     }
 
     [Fact]

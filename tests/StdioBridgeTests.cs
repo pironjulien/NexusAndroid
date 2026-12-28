@@ -119,6 +119,40 @@ public sealed class StdioBridgeTests
             Assert.EndsWith("). Install or start it: ask the agent to follow the NexusAndroid skill.", message, StringComparison.Ordinal);
         }
         Assert.Equal(4, errors.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);  // every failure on stderr
+        (lines, _) = await Relay(service, "t", "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\"}");
+        Assert.Contains("not reachable", Assert.Single(lines));  // refused before anything was sent: nothing ran
+    }
+
+    /// <summary>A service that ends during a call may have done its gestures: "not reachable, start it" had them played
+    /// again. A real socket: the request is read whole, then the connection closed.</summary>
+    [Fact]
+    public async Task AServiceThatStopsDuringACallSaysItsEffectIsUnknown()
+    {
+        var cancel = TestContext.Current.CancellationToken;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                using var client = await listener.AcceptTcpClientAsync(cancel);
+                using var stream = client.GetStream();
+                var read = new StringBuilder();
+                var chunk = new byte[4096];
+                while (!read.ToString().Contains("\"method\"", StringComparison.Ordinal) && await stream.ReadAsync(chunk, cancel) is var count and > 0)
+                    read.Append(Encoding.ASCII.GetString(chunk, 0, count));
+            }
+        }, cancel);
+        using var output = new MemoryStream();
+        using var errors = new StringWriter(CultureInfo.InvariantCulture);
+        var service = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/mcp");
+        using (var bridge = new StdioBridge(service, "NexusAndroid", null, output, errors))
+            await bridge.RunAsync(new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n"));
+        await server;
+        var replies = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).ToDictionary(r => (int)r["id"]!, r => (string)r["error"]!["message"]!);
+        Assert.Contains("its effect is unknown", replies[1]);
+        Assert.DoesNotContain("not reachable", replies[1]);
+        Assert.Contains("not reachable", replies[2]);  // nothing to undo in a list
     }
 
     [Fact]
