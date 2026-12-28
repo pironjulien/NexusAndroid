@@ -1253,7 +1253,7 @@ public sealed partial class NativeEngine
     /// <summary>kind=tool: this server's own journal on the PC, so an AI finds its failed calls without the user. The
     /// common journal (~\.nexus\journal\android\&lt;agent&gt;\&lt;YYYY-MM&gt;.jsonl, every agent) one line per call or step,
     /// then the tail of engine.log. since in PC time; failures keeps every line but ✓ and =; bounded like the others.</summary>
-    private static JsonObject ToolLogs(JsonObject args)
+    internal static JsonObject ToolLogs(JsonObject args)
     {
         var count = Math.Clamp(Num(args, "lines", 200), 1, 2000);
         var wanted = Str(args, "query");
@@ -1337,10 +1337,13 @@ public sealed partial class NativeEngine
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { engine.Add("[engine.log unreadable: " + e.GetType().Name + "]"); }
         }
         var tail = engine.TakeLast(Math.Min(count, 100)).ToList();
-        var header = $"Server journal, {journal.Count} line(s) (newest last; one line per call or step: time, agent, call id shared by an act and its steps, action, outcome ✓ = ~ ✗ refus différé arrêt, app, technique, duration, version, cause (exception: start of message)). No screen text, typed text or message is ever recorded.";
-        var body = journal.Count == 0 ? "[no journal line" + (since is null ? "" : " since " + since.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)) + "]" : string.Join('\n', journal);
+        var shown = 0;
+        var told = journal.Count == 0 ? "" : LogBudget(journal, 24000, out shown);
+        var ended = LogBudget(tail, 6000, out var shownTail);
+        var header = $"Server journal, {shown} line(s) (newest last; one line per call or step: time, agent, call id shared by an act and its steps, action, outcome ✓ = ~ ✗ refus différé arrêt, app, technique, duration, version, cause (exception: start of message)). No screen text, typed text or message is ever recorded.";
+        var body = journal.Count == 0 ? "[no journal line" + (since is null ? "" : " since " + since.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)) + "]" : told;
         // Already masked when written: no code masking here, which would hide durations next to a "code" word.
-        return Text(header + "\n" + LogBudget(body.Split('\n'), 24000) + "\nEngine log, " + tail.Count + " line(s):\n" + (tail.Count == 0 ? "[empty]" : LogBudget(tail, 6000)), codes: false);
+        return Text(header + "\n" + body + "\nEngine log, " + shownTail + " line(s):\n" + (tail.Count == 0 ? "[empty]" : ended), codes: false);
     }
     private JsonObject Logs(JsonObject args)
     {

@@ -252,6 +252,11 @@ public sealed partial class ActReportTests
         var report = Act(engine, """[{"do": "key", "keys": "ctrl+a"}, {"do": "wait", "text": "Next"}]""");
         Assert.Contains(outcome + " key", report);
         Assert.Equal(outcome == "✓", report.Contains("✓ wait", StringComparison.Ordinal));
+        // Something else on the screen is no selection: the text typed next would be added, not replace it. An empty field has none to make.
+        (engine, _, _, _) = Start((inputs, _) => Screen(Node("bid.txt", 0, 200, 1080, 300, Edit, "name", "clickable='true' focused='true' " + (inputs > 0 ? selection : "")), Node("Next", 0, 900, 1080, 1000), inputs > 0 ? Node("Suggestion", 0, 400, 1080, 500) : ""));
+        Assert.Contains(outcome + " key", Act(engine, """[{"do": "key", "keys": "ctrl+a"}]"""));
+        (engine, _, _, _) = Start((_, _) => Screen(Node("", 0, 200, 1080, 300, Edit, "name", "clickable='true' focused='true' ")));
+        Assert.Contains("✓ key", Act(engine, """[{"do": "key", "keys": "ctrl+a"}]"""));
         // A selection says nothing of another key.
         (engine, _, _, _) = Start((_, _) => Screen(Node("bid.txt", 0, 200, 1080, 300, Edit, "name", "clickable='true' focused='true' all-selected='true'")));
         Assert.Contains("~ key", Act(engine, """[{"do": "key", "keys": "left"}]"""));

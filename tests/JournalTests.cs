@@ -422,6 +422,22 @@ public sealed class JournalTests
         Assert.Contains("Engine log", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void LogsToolCountsTheLinesItGives()
+    {
+        // The count was taken before the older lines were left out for the budget.
+        var text = "";
+        WithJournal(_ =>
+        {
+            for (var i = 0; i < 100; i++)
+                NativeJournal.Engine($"engine line {i} " + new string('x', 180));
+            text = NativeEngine.ToolLogs(new JsonObject { ["kind"] = "tool" })["content"]![0]!["text"]!.GetValue<string>();
+        });
+        var given = text.Split('\n').Count(line => line.Contains("engine line ", StringComparison.Ordinal));
+        Assert.InRange(given, 1, 99);
+        Assert.Contains($"Engine log, {given} line(s)", text, StringComparison.Ordinal);
+    }
+
     /// <summary>An adb that ends with an error: cmd.exe in its place, printing what adb would and leaving with its code.</summary>
     private static InvalidOperationException AdbError(string script) =>
         Assert.ThrowsAny<InvalidOperationException>(() => new AdbClient(Path.Join(Environment.SystemDirectory, "cmd.exe"), ConnectionFixtureState.New()).RunAdbArgs(["/c", script]));

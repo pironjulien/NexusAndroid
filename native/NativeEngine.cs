@@ -1405,6 +1405,9 @@ public sealed partial class NativeEngine
         var remember = Str(args, "remember");
         if (remember.Length > 0 && Str(args, "routine").Length == 0 && args["steps"] is JsonArray { Count: 0 })
             return ForgetRoutine(remember);
+        // Before any gesture: refused after them, a name with a space lost the report of what had been done.
+        if (remember.Length > 0)
+            RoutinePath(remember);
         var (steps, templates) = ActSteps(args);
         var run = new ActRun();
         edited = null;
@@ -2007,17 +2010,41 @@ public sealed partial class NativeEngine
         if (step["accord"] is not null && amount > 1)
             throw new InvalidOperationException("An accord authorizes one scroll only; amount must be 1");
         var original = (screen, elements);
+        var package = Foreground(screen);
         for (var n = 0; n < amount; n++)
         {
             if (n > 0)
             {
+                NativeSafety.StopGuard();
+                // Read at once, nothing but our own swipe could be seen: a finger must have had the time to come after it.
+                if (lastInput.AddMilliseconds(3 * Tuning.OwnInputMs) - DateTimeOffset.UtcNow is { Ticks: > 0 } early)
+                    Thread.Sleep(early);
                 screen = Read();
+                try
+                {
+                    StillOurs(screen, package);
+                }
+                catch (Exception e) when (e is NativeSafety.UserActive or InvalidOperationException)
+                {
+                    var done = $" after {n} of {amount} notches {direction}";
+                    throw e is NativeSafety.UserActive ? new NativeSafety.UserActive(e.Message + done) : new InvalidOperationException(e.Message + done);
+                }
                 elements = Elements(screen);
             }
             ScrollOnce(step, from, to, screen, elements);
+            lastInput = DateTimeOffset.UtcNow;
         }
         // Verification compares with the screen before the first swipe, whatever the amount.
         return amount > 1 ? original : (screen, elements);
+    }
+    /// <summary>Between two notches of the same step: the phone is still left to us, and the same app is in front.</summary>
+    private void StillOurs(NativeScreen now, string package)
+    {
+        // The user's finger since our last one, whatever the pace: a loop leaves no pause in which they would be seen.
+        if (now.Idle is { } idle && now.ReadAt.AddSeconds(-idle) > lastInput.AddMilliseconds(Tuning.OwnInputMs))
+            throw new NativeSafety.UserActive("The user touched the phone meanwhile: scrolling stopped");
+        if (Foreground(now) != package)
+            throw new InvalidOperationException("another app came to the front: scrolling stopped");
     }
     /// <summary>Scrolls until an element shows, and says which. Every notch is a gesture of its own: screen read again, user's
     /// touch, emergency stop and guard checked. Fails (✗) at the end of the list, at the limits, or when another app comes.</summary>
@@ -2077,11 +2104,7 @@ public sealed partial class NativeEngine
                 var next = SettleWords(screen, now => ScrolledContent(now, Elements(now), within) != before);
                 var moved = Unread(screen, next) || ListMoved(ScrolledRows(screen, elements, within), ref next, within, vertical);
                 run.Sent = false;
-                // The user's finger since our last one, whatever the pace: a loop leaves no pause in which they would be seen.
-                if (next.Idle is { } idle && next.ReadAt.AddSeconds(-idle) > lastInput.AddMilliseconds(Tuning.OwnInputMs))
-                    throw new NativeSafety.UserActive("The user touched the phone meanwhile: scrolling stopped");
-                if (Foreground(next) != run.Package)
-                    throw new InvalidOperationException("another app came to the front: scrolling stopped");
+                StillOurs(next, run.Package);
                 if (!moved)
                     return found is not null ? Found() : throw new InvalidOperationException($"{shown} not found: {(notches == 1 ? "nothing moved, already at the end or not a list" : "end of the list")} ({direction})");
                 (screen, elements) = (next, Elements(next));
@@ -2339,20 +2362,28 @@ public sealed partial class NativeEngine
         NativeJournal.Via("scrcpy");
         channel.Zoom(aim.X, aim.Y, screen.Width, screen.Height, direction == "in", Num(step, "amount", 1));
     }
+    /// <summary>Ctrl+A in a field: proved by the selection alone.</summary>
+    private static bool SelectsAll(JsonObject step, string action, Aim aim) => action == "key" && aim.Element is { Editable: true } && Keys(Str(step, "keys").ToLowerInvariant()).SequenceEqual(SelectAllKeys);
     private static bool Verified(JsonObject step, string action, Aim aim, NativeScreen screen, List<UiElement> elements, NativeScreen after, List<UiElement> afterElements)
     {
         var same = aim.Element is null ? null : action is "type" or "clear" ? FollowField(aim.Element, afterElements) : FollowTarget(aim.Element, afterElements);
         // An empty tree in place of a readable one is an app redrawing: it proves nothing, except that another app came.
         if (Unread(screen, after))
-            return action is not ("type" or "clear" or "scroll") && Foreground(after).Length > 0 && Foreground(after) != Foreground(screen);
+            return action is not ("type" or "clear" or "scroll") && !SelectsAll(step, action, aim) && Foreground(after).Length > 0 && Foreground(after) != Foreground(screen);
         // What was asked of a cleared field is that it is empty, which it may already have been.
         if (action == "clear")
             return same is { Focused: true, Editable: true, RawText.Length: 0 };
         if (action == "type")
             return same is { Focused: true, Editable: true } && same.RawText != aim.Element!.RawText && same.RawText.Contains(Str(step, "text"), StringComparison.Ordinal);
         // A selection changes nothing else on the screen; what was asked is that all of it is selected, which it may already be.
-        if (action == "key" && same is { Focused: true, AllSelected: true } && Keys(Str(step, "keys").ToLowerInvariant()).SequenceEqual(SelectAllKeys))
-            return true;
+        // In a field, nothing else proves it: a suggestion that shows meanwhile let the next text be added instead of replacing.
+        if (action == "key" && (same ?? aim.Element) is { } held && Keys(Str(step, "keys").ToLowerInvariant()).SequenceEqual(SelectAllKeys))
+        {
+            if (same is { Focused: true, AllSelected: true })
+                return true;
+            if (held.Editable || SelectsAll(step, action, aim))
+                return same is { Focused: true, RawText.Length: 0 };
+        }
         if (action == "scroll")
             return ScrolledContent(after, afterElements) != ScrolledContent(screen, elements);
         if (Foreground(after).Length > 0 && Foreground(after) != Foreground(screen))
@@ -2388,7 +2419,17 @@ public sealed partial class NativeEngine
             saved.Remove("confirm");
             saved.Remove("accord");
         }
-        File.WriteAllText(RoutinePath(name), new JsonObject { ["package"] = package, ["saved"] = DateTimeOffset.Now.ToString("O"), ["steps"] = run.SavedSteps }.ToJsonString());
+        try
+        {
+            File.WriteAllText(RoutinePath(name), new JsonObject { ["package"] = package, ["saved"] = DateTimeOffset.Now.ToString("O"), ["steps"] = run.SavedSteps }.ToJsonString());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The gestures went through: said above, never lost to a file.
+            NativeJournal.Engine("routine not saved", e);
+            run.Reports.Add("Routine not saved (" + e.GetType().Name + "): the steps above were done, do not repeat them");
+            return;
+        }
         run.Reports.Add("Routine saved using stable targets; no authorizations stored");
     }
     private JsonObject ForgetRoutine(string name)
@@ -2486,7 +2527,7 @@ public sealed partial class NativeEngine
     }
     private string RoutinePath(string name)
     {
-        if (!Regex.IsMatch(name, @"^[\w-]{1,80}$"))
+        if (!Regex.IsMatch(name, @"^[\w-]{1,80}\z"))
             throw new ArgumentException("Invalid routine name");
         return Path.Join(stateRoot, "routine-" + name + ".json");
     }

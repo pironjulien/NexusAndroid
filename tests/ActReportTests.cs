@@ -389,6 +389,22 @@ public sealed partial class ActReportTests
     }
 
     [Fact]
+    public void ARoutineThatCannotBeSavedNeverHidesWhatWasDone()
+    {
+        var (engine, _, adb, state) = Start((inputs, _) => inputs % 2 == 0 ? Screen(Open) : Screen(Open, Node("Shown", 0, 0, 1080, 100)));
+        JsonObject Tap(string name) => new() { ["steps"] = JsonNode.Parse("""[{"do": "tap", "target": "Open"}]"""), ["remember"] = name };
+        // Its name is refused before the first gesture, not after the last one.
+        Assert.Throws<ArgumentException>(() => engine.Execute("act", Tap("open it")));
+        Assert.Throws<ArgumentException>(() => engine.Execute("act", Tap("open-it\n")));
+        Assert.Empty(adb.Sent);
+        Directory.CreateDirectory(Path.Join(state, "routine-open-it.json"));  // a file that cannot be written
+        var report = Text(engine.Execute("act", Tap("open-it")));
+        Assert.Contains("✓ tap", report);
+        Assert.Contains("Routine not saved", report);
+        Assert.Single(adb.Sent);
+    }
+
+    [Fact]
     public void RoutinesAreListedInTheirAppAndForgotten()
     {
         var (engine, _, _, _) = Start((inputs, _) => inputs % 2 == 0 ? Screen(Open) : Screen(Open, Node("Shown", 0, 0, 1080, 100)));

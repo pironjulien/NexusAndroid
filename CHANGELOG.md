@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-28
+
+### Fixed
+- `act`: `scroll` with an `amount` stops as soon as the user touches the phone or another app comes to the front, like `scroll until`: the
+  notches left went on in the app the user had just opened. It says how many were done.
+- `act`: a `remember` name that is not valid (a space in it) is refused before the first gesture. It was refused after the last one, and the
+  answer, an error, said nothing of the gestures done. A routine file that cannot be written is said in the report, which stays.
+- `act`: ctrl+a in a field is `✓` only when all its text is selected. Anything that changed on the screen meanwhile, such as a suggestion,
+  was enough, and the text typed next was added instead of replacing.
+- `logs` (`kind=tool`) says how many lines it really gives, as `kind=recent` does since 1.5.3.
+
 ## [1.5.3] - 2026-12-28
 
 ### Fixed
@@ -2387,7 +2398,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.4...HEAD
+[1.5.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.0...v1.5.1

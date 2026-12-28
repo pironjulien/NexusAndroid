@@ -262,4 +262,20 @@ public sealed partial class ActReportTests
         engine.Execute("act", new JsonObject { ["steps"] = JsonNode.Parse("""[{"do": "scroll", "until": "Row 14"}]"""), ["remember"] = "to-14" });
         Assert.Equal("Row 14", JsonNode.Parse(File.ReadAllText(Path.Join(state, "routine-to-14.json")))!["steps"]![0]!["until"]!.ToString());
     }
+
+    [Fact]
+    public void AScrollOfSeveralNotchesStopsWhenTheUserOrAnotherAppComes()
+    {
+        // The same limits as with "until": the notches left went on in the app the user had just opened (28/12/2026).
+        var (engine, _, adb, _) = Start((inputs, ms) => Screen(Page, Rows(inputs * 900)) with { ReadAt = DateTimeOffset.UtcNow, Idle = inputs == 0 ? 60 : inputs == 1 ? ms / 1000.0 + 0.05 : 0 }); // a finger on the screen now
+        Assert.Contains("✗ scroll: The user touched the phone meanwhile: scrolling stopped after 2 of 5 notches down", Act(engine, """[{"do": "scroll", "amount": 5}, {"do": "tap", "target": "Row 3"}]"""));
+        Assert.Equal(2, adb.Sent.Count());
+        var (other, _, sent, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900)) is var page && inputs < 1 ? page
+            : page with { State = page.State.Replace(App, "com.example.other", StringComparison.Ordinal), Xml = page.Xml.Replace(App, "com.example.other", StringComparison.Ordinal) });
+        Assert.Contains("✗ scroll: another app came to the front: scrolling stopped after 1 of 3 notches down", Act(other, """[{"do": "scroll", "amount": 3}]"""));
+        Assert.Single(sent.Sent);
+        var (whole, _, all, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900)));
+        Assert.Contains("✓ scroll", Act(whole, """[{"do": "scroll", "amount": 3}]"""));
+        Assert.Equal(3, all.Sent.Count());
+    }
 }
