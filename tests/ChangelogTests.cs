@@ -31,6 +31,7 @@ public sealed partial class ChangelogTests
         Assert.Matches($@"(\.\.\.|/tag/)v{Regex.Escape(newest)}$", links[newest]);
         Assert.Equal<string>([], headings.Where(h => !links.ContainsKey(h)));  // headings without a link
         Assert.Equal<string>([], links.Keys.Where(k => !headings.Contains(k) && k.Contains('.', StringComparison.Ordinal)));  // links without a heading
-        Assert.All(headings, h => Assert.Matches($@"^{Regex.Escape(Repository)}(compare/v\d+\.\d+\.\d+\.\.\.(v\d+\.\d+\.\d+|HEAD)|releases/tag/v\d+\.\d+\.\d+)$", links[h]));
+        // 0.25.1 was never tagged: its commit stands for it, as a tag that does not exist gives a dead link.
+        Assert.All(headings, h => Assert.Matches($@"^{Regex.Escape(Repository)}(compare/(v\d+\.\d+\.\d+|d4ef999)\.\.\.(v\d+\.\d+\.\d+|d4ef999|HEAD)|releases/tag/v\d+\.\d+\.\d+)$", links[h]));
     }
 }

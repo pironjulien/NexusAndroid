@@ -15,8 +15,8 @@ public static class Tools
 {
     public const string Repository = "https://dl.google.com/android/repository/";
     public const string Manifest = Repository + "repository2-3.xml";  // read by sdkmanager: version, size, SHA-1
-    public const string ScrcpyVersion = "5.0.1";
-    public const string ScrcpySha256 = "764EB6F79811D5211FE9DF341120882BA9994C7A61B897D7BF3FB662E53BC536";
+    public const string ScrcpyVersion = "5.1";
+    public const string ScrcpySha256 = "7ADB82C9634E015DF3B34D7EEF44A2A0FDE4CD2A5D302A886E438E47F15C1739";
     private const long ManifestMax = 8L * 1024 * 1024, ArchiveMax = 64L * 1024 * 1024;
 
     public static string Home => Environment.GetEnvironmentVariable("USERPROFILE") is { Length: > 0 } home ? home : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

@@ -1,54 +1,54 @@
-// Serveur de lectures gardé en vie sur le téléphone : chaque `content query` lancé par adb shell démarre sa propre
-// machine Java (environ 1 s) ; ici une seule machine, démarrée par app_process sous l'identité shell (comme le serveur
-// de scrcpy), exécute les requêtes en parallèle par le même chemin que la commande `content` (fournisseur obtenu de
-// l'ActivityManager, appel query) et sérialise elle-même les lignes du curseur : aucun texte d'un SMS ne peut imiter
-// une ligne (« Row: 1 … » dans un message). Rien à installer, aucune permission en plus de celles d'adb.
+// Read server kept alive on the phone: each `content query` started by adb shell boots its own Java VM
+// (about 1 s); here a single VM, started by app_process under the shell identity (like the scrcpy
+// server), runs the queries in parallel by the same path as the `content` command (provider obtained from the
+// ActivityManager, query call) and serializes the rows of the cursor itself: no text of an SMS can pass for
+// a row ("Row: 1 ..." in a message). Nothing to install, no permission beyond those of adb.
 //
-// Lancement : CLASSPATH=<ce dex> app_process / NexusQuery <socket> <secondes d'inactivité> <jeton>
-// Joint par adb forward tcp:0 localabstract:<socket>. Le socket porte le jeton aléatoire tiré par le PC à chaque
-// lancement (nom imprévisible) et le serveur le renvoie en tête de chaque réponse : le PC refuse tout autre serveur.
-// Garde-fous : seules les connexions de l'utilisateur shell (adbd) ou root sont servies (identité donnée par le noyau,
-// SO_PEERCRED : une application du téléphone ne peut pas l'avoir) ; seule la lecture (`query`) est acceptée, plus le
-// presse-papiers (`clip`) ; arrêt après le délai d'inactivité.
+// Start: CLASSPATH=<this dex> app_process / NexusQuery <socket> <seconds of inactivity> <token>
+// Reached through adb forward tcp:0 localabstract:<socket>. The socket carries the random token drawn by the PC at
+// each start (unpredictable name) and the server sends it back at the head of every answer: the PC refuses any other.
+// Safeguards: only connections of the shell user (adbd) or root are served (identity given by the kernel,
+// SO_PEERCRED: an app of the phone cannot have it); content providers are only read (`query`), the only writes are the
+// clipboard (`clip`) and the text of a field (`type`); stops after the period of inactivity.
 //
-// Presse-papiers (`clip get`, `clip set <texte>`) : posé sous l'identité shell avec l'extra que SystemUI reconnaît pour
-// cette source (SUPPRESS_CLIPBOARD_OVERLAY) : ni aperçu flottant (Android 13+) ni toast « Copié » (One UI) quand le PC
-// colle un texte puis rend l'ancien. Le geste de collage reste au PC (KEYCODE_PASTE), comme ses autres gestes.
+// Clipboard (`clip get`, `clip set <text>`): set under the shell identity with the extra that SystemUI recognizes for
+// this source (SUPPRESS_CLIPBOARD_OVERLAY): no floating preview (Android 13+) nor "Copied" toast (One UI) when the PC
+// pastes a text then gives the former one back. The paste gesture stays with the PC (KEYCODE_PASTE), like the others.
 //
-// Lecteur d'écran (requête `screen`) : une seule connexion UiAutomation, ouverte à la première lecture et gardée
-// (`uiautomator dump` en ouvre une à chaque commande, puis attend une seconde de calme ; screencap s'y ajoute). Android
-// n'accepte qu'un client UiAutomation à la fois : ce serveur est unique par téléphone (même jeton, même reprise par les
-// autres processus), il la rend sur demande (`release`, avant tout repli vers `uiautomator dump`) et seul après
-// UI_IDLE_MS sans lecture d'écran, pour laisser la place aux autres outils. Lecture seule : ni geste, ni action
-// globale, ni saisie ; les services d'accessibilité de l'utilisateur ne sont pas suspendus
-// (FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES). Tant qu'elle est ouverte, les toasts annoncés par Android sont gardés
-// (TOAST_KEEP derniers, TOAST_KEEP_MS au plus) : `toasts [--after n]` rend ceux venus après le numéro n.
+// Screen reader (`screen` request): a single UiAutomation connection, opened at the first read and kept
+// (`uiautomator dump` opens one per command, then waits for a second of calm; screencap comes on top). Android
+// accepts only one UiAutomation client at a time: this server is unique per phone (same token, same takeover by the
+// other processes), it gives the connection up on request (`release`, before any fallback to `uiautomator dump`) and by
+// itself after UI_IDLE_MS without a screen read, to leave room for other tools. Read only: no gesture, no global
+// action, no typing; the user's accessibility services are not suspended
+// (FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES). While it is open, the toasts announced by Android are kept
+// (the last TOAST_KEEP, for TOAST_KEEP_MS at most): `toasts [--after n]` gives those that came after number n.
 //
-// Protocole (entiers sur 4 octets, gros-boutiens ; textes en UTF-8 précédés de leur longueur, -1 pour NULL) :
-//   PC → téléphone : "NXQ2", nombre de requêtes, puis pour chacune : nombre d'arguments, arguments
-//   téléphone → PC : "NXQ2", jeton, puis pour chaque requête dans l'ordre :
-//     0, nombre de colonnes, noms des colonnes, nombre de lignes, valeurs (ligne par ligne)   lecture réussie
-//     1, message                                                                             erreur
-//     2, taille, octets                                                                      lecture d'écran
-//   `clip get` rend la colonne text (aucune ligne : vide ou pas du texte) ; `toasts` les colonnes seq, package, text,
-//   age_ms (âge en millisecondes à l'horloge du téléphone).
-//   `clip keep` rend text, sensitive (1 : l'application qui a copié l'a marqué, Android 13+), plain (1 : texte brut
-//   seul), linked (1 : image ou fichier prêté par son application, qu'Android ne laisse pas reposer) et garde le contenu
-//   ici ; `clip restore <texte>` le repose avec sa mise en forme, le texte ne servant que si rien n'est gardé, et dit
-//   quand Android l'a refusé.
-//   `type <paquet> <contenu attendu> <texte>` : écrit dans le champ qui a le focus (voir type) ; seule écriture servie.
-//   `apps` : package, label (nom sous l'icône, dans la langue du téléphone) (vide sans icône), launcher (1 : a une icône)
-//   et activity (celle que l'icône ouvre) ; une ligne par icône, une par paquet sans icône.
-//   Lecture d'écran (screen [--image none|full]), dans les octets :
-//     état (sortie de STATUS_SH), rotation, largeur, hauteur de l'affichage 0,
-//     arbre : 0, nombre de nœuds, puis par nœud (ordre du document de `uiautomator dump`) texte, resource-id, classe,
-//             paquet, content-desc, état (stateDescription, sinon position d'un curseur), drapeaux (bits dans l'ordre de walk), limites visibles x1 y1 x2 y2, profondeur
-//             (0 pour la racine), ordre de dessin parmi ses frères (getDrawingOrder) ; ou 1, message
-//     image : 0, largeur et hauteur de la capture, taille, octets (PNG) ; 1, message ; 2 (non demandée) ; 3 (l'écran a
-//             changé pendant chaque essai : aucune image, les zones à masquer pourraient être périmées)
-//     toasts : leur nombre, puis pour chacun seq, package, text, age_ms (comme `toasts`)
-//     dessus : nombre de nœuds, puis les nœuds (même écriture) de ce qui est posé sur la fenêtre active sans l'être :
-//             fenêtres surgissantes de l'application, bannières de notification, fenêtres d'autres applications
+// Protocol (4-byte integers, big-endian; texts in UTF-8 preceded by their length, -1 for NULL):
+//   PC → phone: "NXQ2", number of requests, then for each: number of arguments, arguments
+//   phone → PC: "NXQ2", token, then for each request in order:
+//     0, number of columns, column names, number of rows, values (row by row)   successful read
+//     1, message                                                                error
+//     2, size, bytes                                                            screen read
+//   `clip get` gives the column text (no row: empty or not text); `toasts` the columns seq, package, text,
+//   age_ms (age in milliseconds by the phone's clock).
+//   `clip keep` gives text, sensitive (1: marked so by the app that copied it, Android 13+), plain (1: plain text
+//   only), linked (1: image or file lent by its app, which Android does not let anyone put back) and keeps the content
+//   here; `clip restore <text>` puts it back with its formatting, the text being used only if nothing is kept, and says
+//   when Android refused it.
+//   `type <package> <expected content> <text>`: writes in the field that has the focus (see type).
+//   `apps`: package, label (name under the icon, in the phone's language) (empty without an icon), launcher (1: has an
+//   icon) and activity (the one the icon opens); one row per icon, one per package without an icon.
+//   Screen read (screen [--image none|full]), in the bytes:
+//     state (output of STATUS_SH), rotation, width, height of display 0,
+//     tree: 0, number of nodes, then per node (document order of `uiautomator dump`) text, resource-id, class,
+//             package, content-desc, state (stateDescription, else position of a slider), flags (bits in the order of walk), visible bounds x1 y1 x2 y2, depth
+//             (0 for the root), drawing order among its siblings (getDrawingOrder); or 1, message
+//     image: 0, width and height of the capture, size, bytes (PNG); 1, message; 2 (not requested); 3 (the screen
+//             changed during every try: no image, the areas to mask could be out of date)
+//     toasts: their number, then for each seq, package, text, age_ms (like `toasts`)
+//     over: number of nodes, then the nodes (same format) of what lies over the active window without being it:
+//             popup windows of the app, notification banners, windows of other apps
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
@@ -98,25 +98,25 @@ public final class NexusQuery {
     private static final byte[] MAGIC = "NXQ2".getBytes(StandardCharsets.US_ASCII);
     private static final int MAX_QUERIES = 512;
     private static final int MAX_ARGS = 32;
-    private static final int MAX_ARG_BYTES = 256 * 1024;  // texte du presse-papiers compris
-    private static final long QUERY_WAIT_MS = 8_000;  // sous les 10 s du PC : un fournisseur figé rend une erreur, pas une coupure
+    private static final int MAX_ARG_BYTES = 256 * 1024;  // clipboard text included
+    private static final long QUERY_WAIT_MS = 8_000;  // below the PC's 10 s: a frozen provider gives an error, not a cut
     private static final int SHELL_UID = 2000;
     private static final int USER_SYSTEM = 0;
 
     private static volatile long lastUse = System.currentTimeMillis();
 
-    // Lecteur d'écran.
-    private static final long UI_IDLE_MS = 45_000;  // sans lecture d'écran : UiAutomation rendue aux autres outils
-    private static final int IMAGE_TRIES = 3;  // écran qui bouge pendant la capture : nouvel essai, puis pas d'image
+    // Screen reader.
+    private static final long UI_IDLE_MS = 45_000;  // without a screen read: UiAutomation given back to other tools
+    private static final int IMAGE_TRIES = 3;  // screen moving during the capture: another try, then no image
     private static final long STATUS_WAIT_MS = 3_000;
     private static final long WINDOWS_WAIT_MS = 1_000;
     private static final int MAX_NODES = 20_000;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;  // UiAutomation
-    private static final int FLAG_RETRIEVE_INTERACTIVE_WINDOWS = 0x40;  // AccessibilityServiceInfo : getWindows()
-    private static final int FLAG_INCLUDE_NOT_IMPORTANT_VIEWS = 2;  // AccessibilityServiceInfo, comme dump (non compressé)
-    // État lu dans le même échange : la commande STATE_SH de screen.py (mot pour mot, vérifié par les tests), puis le
-    // pliage. Texte fixe : la requête n'y met rien. La ligne InsetsSource du clavier (type=ime, ITYPE_IME avant
-    // Android 14) dit s'il est affiché et quelle zone il couvre : il n'est pas dans l'arbre (autre fenêtre).
+    private static final int FLAG_RETRIEVE_INTERACTIVE_WINDOWS = 0x40;  // AccessibilityServiceInfo: getWindows()
+    private static final int FLAG_INCLUDE_NOT_IMPORTANT_VIEWS = 2;  // AccessibilityServiceInfo, like dump (not compressed)
+    // State read in the same exchange: the command below, then the fold posture. Fixed text: the request puts nothing in
+    // it. The InsetsSource line of the keyboard (type=ime, ITYPE_IME before Android 14) says whether it is shown and which
+    // area it covers: it is not in the tree (another window).
     static final String STATE_SH = "dumpsys power | grep -E 'mWakefulness=|lastUserActivityTime='; { dumpsys window displays; dumpsys window "
             + "policy; } | grep -E 'mCurrentFocus=|mFocusedApp=|isKeyguardShowing=|mShowingLockscreen=|"
             + "KeyguardShowing=|mIsShowing=|InsetsSource .*type=(ITYPE_IME|ime) '; true";
@@ -128,23 +128,23 @@ public final class NexusQuery {
     private static volatile UiAutomation automation;
     private static volatile long lastScreen;
 
-    // Toasts vus par la connexion UiAutomation : numéro, heure, paquet, texte.
+    // Toasts seen by the UiAutomation connection: number, time, package, text.
     private static final int TOAST_KEEP = 32;
     private static final long TOAST_KEEP_MS = 120_000;
     private static final ArrayDeque<Object[]> TOASTS = new ArrayDeque<>();
     private static long toastSeq;
 
-    // Presse-papiers (IClipboard, comme le serveur de scrcpy) ; extra lu par SystemUI pour une source shell.
+    // Clipboard (IClipboard, like the scrcpy server); extra read by SystemUI for a shell source.
     private static final String SUPPRESS_OVERLAY = "com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY";
     private static Object clipboard;
 
-    // API cachées, résolues une fois au démarrage (mêmes appels que com.android.commands.content.Content).
+    // Hidden APIs, resolved once at start (same calls as com.android.commands.content.Content).
     private static Object activityManager;
     private static Method getProvider;
     private static Method removeProvider;
     private static boolean removeAsUser;
     private static Method providerQuery;
-    private static int queryShape; // 31+ : AttributionSource ; 30 : paquet + attribution ; 26-29 : paquet
+    private static int queryShape; // 31+: AttributionSource; 30: package + attribution; 26-29: package
     private static Object attribution;
     private static String callingPackage;
     private static Method uriParse;
@@ -161,11 +161,11 @@ public final class NexusQuery {
         }
         prepare();
         try {
-            Looper.prepareMainLooper();  // attendu par le client d'accessibilité d'UiAutomation (comme uiautomator)
+            Looper.prepareMainLooper();  // expected by UiAutomation's accessibility client (like uiautomator)
         } catch (Throwable e) {
-            // déjà prêt
+            // already prepared
         }
-        // Nom déjà pris : quelqu'un d'autre l'occupe. Exception, arrêt : le PC relance avec un nouveau jeton.
+        // Name already taken: someone else holds it. Exception, exit: the PC starts again with a new token.
         LocalServerSocket server = new LocalServerSocket(name);
         ExecutorService pool = Executors.newFixedThreadPool(8);
 
@@ -307,8 +307,8 @@ public final class NexusQuery {
             out.write(MAGIC);
             out.writeInt(token.length);
             out.write(token);
-            // Fournisseur figé : la lecture rend une erreur au bout de QUERY_WAIT_MS (toutes lectures du lot comprises)
-            // et sa tâche est annulée, au lieu de bloquer pour toujours un fil du pool.
+            // Frozen provider: the read gives an error after QUERY_WAIT_MS (all the reads of the batch included)
+            // and its task is cancelled, instead of blocking a thread of the pool forever.
             long deadline = System.currentTimeMillis() + QUERY_WAIT_MS;
             for (Future<byte[]> result : results) {
                 byte[] answer;
@@ -323,7 +323,7 @@ public final class NexusQuery {
             out.flush();
             lastUse = System.currentTimeMillis();
         } catch (Exception e) {
-            // client parti ou requête mal formée : connexion fermée, le serveur continue
+            // client gone or malformed request: connection closed, the server goes on
         }
     }
 
@@ -343,12 +343,12 @@ public final class NexusQuery {
             out.writeInt(1);
             text(out, message);
         } catch (IOException e) {
-            // tampon en mémoire : n'arrive pas
+            // in-memory buffer: does not happen
         }
         return buffer.toByteArray();
     }
 
-    /** Une lecture, arguments de la commande `content` : query --uri U [--projection a:b] [--where W] [--sort S]. */
+    /** A read, arguments of the `content` command: query --uri U [--projection a:b] [--where W] [--sort S]. */
     private static byte[] run(String[] argv) {
         if ("screen".equals(argv[0])) {
             return screen(argv);
@@ -369,7 +369,7 @@ public final class NexusQuery {
         if ("type".equals(argv[0]) && argv.length == 4) {
             return type(argv[1], argv[2], argv[3]);
         }
-        if (!"query".equals(argv[0])) { // lecture seule : ni insert, ni update, ni delete, ni call
+        if (!"query".equals(argv[0])) { // providers are read only: no insert, update, delete or call
             return failure("Error: only `query`, `screen`, `toasts`, `clip`, `apps`, `type` and `release` are served");
         }
         String uri = null, where = null, sort = null;
@@ -423,18 +423,18 @@ public final class NexusQuery {
                         removeProvider.invoke(activityManager, authority, token);
                     }
                 } catch (Throwable e) {
-                    // fournisseur déjà relâché
+                    // provider already released
                 }
             }
         }
     }
 
-    /** Lignes du curseur, valeurs écrites comme les imprime `content` (NULL, BLOB, nombres en texte). */
+    /** Rows of the cursor, values written as `content` prints them (NULL, BLOB, numbers as text). */
     private static byte[] rows(Object cursor) throws Exception {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(buffer);
         out.writeInt(0);
-        if (cursor == null) { // « No result found. »
+        if (cursor == null) { // "No result found."
             out.writeInt(0);
             out.writeInt(0);
             return buffer.toByteArray();
@@ -475,20 +475,20 @@ public final class NexusQuery {
             out.writeInt(0);
             out.writeInt(0);
         } catch (IOException e) {
-            // tampon en mémoire : n'arrive pas
+            // in-memory buffer: does not happen
         }
         return buffer.toByteArray();
     }
 
-    // ---------------------------------------------------------------- lecteur d'écran
+    // ---------------------------------------------------------------- screen reader
 
     private static final int FOCUS_INPUT = 1, ACTION_SET_SELECTION = 0x20000, ACTION_SET_TEXT = 0x200000;
 
     /**
-     * Écrit dans le champ vide qui a le focus, sans passer par le presse-papiers : seulement quand l'utilisateur y a
-     * copié une image ou un fichier, que personne d'autre que son application ne peut y remettre. Le champ doit être
-     * celui que le PC a jugé (même application, même contenu), modifiable, et jamais un mot de passe ; sinon rien n'est
-     * écrit et l'erreur le dit.
+     * Writes in the empty field that has the focus, without the clipboard: only when the user has copied an image or a
+     * file there, which nobody but its app can put back. The field must be the one the PC judged (same app, same
+     * content), editable, and never a password; otherwise nothing is written and the error
+     * says so.
      */
     private static byte[] type(String pkg, String before, String text) {
         synchronized (SCREEN_LOCK) {
@@ -496,7 +496,7 @@ public final class NexusQuery {
             try {
                 AccessibilityNodeInfo field = connect().findFocus(FOCUS_INPUT);
                 if (field == null || !field.isEditable() && !field.isPassword()) {
-                    return failure("unsupported: no field here to write in");  // page web : le PC colle
+                    return failure("unsupported: no field here to write in");  // web page: the PC pastes
                 }
                 CharSequence shown = field.getText();
                 String now = hint(field) || shown == null ? "" : shown.toString();
@@ -504,8 +504,8 @@ public final class NexusQuery {
                         || !xmlSafe(now).equals(before)) {
                     return failure("changed: another field has the focus, or its content changed");
                 }
-                // Le contenu est remplacé en entier : jamais quand il porterait une mise en forme, des mentions ou une
-                // suite que l'accessibilité ne dit pas, ni quand rien ne distingue l'indication du contenu (Android 7).
+                // The content is replaced as a whole: never when it could carry formatting, mentions or a continuation that
+                // accessibility does not tell, nor when nothing tells the hint from the content (Android 7).
                 if (!now.isEmpty()) {
                     return failure("unsupported: the field already holds something");
                 }
@@ -516,8 +516,8 @@ public final class NexusQuery {
                 whole.putCharSequence("ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE", text);
                 long asked = System.currentTimeMillis();
                 if (!field.performAction(ACTION_SET_TEXT, whole)) {
-                    // Refus immédiat d'un champ resté vide : rien n'est écrit. Une application qui n'a pas répondu à
-                    // temps peut encore l'écrire : l'effet est inconnu, le PC ne recommence pas.
+                    // Immediate refusal by a field still empty: nothing is written. An app that did not answer in time
+                    // may still write it: the effect is unknown, the PC does not start again.
                     boolean prompt = System.currentTimeMillis() - asked < 1500 && field.refresh()
                             && (hint(field) || field.getText() == null || field.getText().length() == 0);
                     return failure(prompt ? "unsupported: the field takes no text this way" : "unknown: the app did not answer in time");
@@ -541,7 +541,7 @@ public final class NexusQuery {
         }
     }
 
-    /** Tout le texte du champ qui a le focus est sélectionné : le seul effet de ctrl+a, qu'aucune autre valeur ne montre. */
+    /** All the text of the focused field is selected: the only effect of ctrl+a, which no other value shows. */
     private static boolean allSelected(AccessibilityNodeInfo node) {
         CharSequence text = node.isFocused() && node.isEditable() ? node.getText() : null;
         return text != null && text.length() > 0
@@ -549,7 +549,7 @@ public final class NexusQuery {
                 && Math.max(node.getTextSelectionStart(), node.getTextSelectionEnd()) == text.length();
     }
 
-    /** Connexion UiAutomation gardée ; ouverte ici au besoin (comme UiAutomationShellWrapper de `uiautomator`). */
+    /** UiAutomation connection kept; opened here when needed (like UiAutomationShellWrapper of `uiautomator`). */
     private static UiAutomation connect() throws Exception {
         if (automation != null) {
             return automation;
@@ -562,8 +562,8 @@ public final class NexusQuery {
         try {
             automation = open();
         } catch (IllegalStateException e) {
-            // Un autre exemplaire de ce serveur la tient encore : l'engine vient d'être mis à jour, ou la liaison est
-            // tombée et le PC a perdu le sien. Il ne sert plus à personne ; un autre outil, lui, n'est jamais arrêté.
+            // Another copy of this server still holds it: the engine has just been updated, or the link dropped and
+            // the PC lost its own. It is of no use to anyone any more; another tool is never stopped.
             if (!stopOthers()) {
                 throw e;
             }
@@ -572,7 +572,7 @@ public final class NexusQuery {
         return automation;
     }
 
-    /** Arrête les autres exemplaires de ce serveur ; faux s'il n'y en avait pas. */
+    /** Stops the other copies of this server; false if there were none. */
     private static boolean stopOthers() {
         try {
             int self = (int) Class.forName("android.os.Process").getMethod("myPid").invoke(null);
@@ -591,7 +591,7 @@ public final class NexusQuery {
         try {
             UiAutomation.class.getMethod("connect", int.class).invoke(ua, FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
         } catch (InvocationTargetException e) {
-            // Déjà prise (autre outil : Appium, uiautomator2, `uiautomator dump` en cours) : message d'Android.
+            // Already taken (another tool: Appium, uiautomator2, a running `uiautomator dump`): Android's message.
             throw new IllegalStateException(String.valueOf(e.getCause()));
         }
         ua.setOnAccessibilityEventListener(NexusQuery::observe);
@@ -600,7 +600,7 @@ public final class NexusQuery {
             info.flags |= FLAG_INCLUDE_NOT_IMPORTANT_VIEWS | FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             ua.setServiceInfo(info);
         }
-        // Android ne donne les fenêtres qu'un instant après la connexion : lu tout de suite, l'écran paraît vide.
+        // Android gives the windows only a moment after the connection: read at once, the screen looks empty.
         for (long end = System.currentTimeMillis() + WINDOWS_WAIT_MS; System.currentTimeMillis() < end; Thread.sleep(20)) {
             if (ua.getRootInActiveWindow() != null
                     && !((List<?>) UiAutomation.class.getMethod("getWindows").invoke(ua)).isEmpty()) {
@@ -610,7 +610,7 @@ public final class NexusQuery {
         return ua;
     }
 
-    /** Rend la connexion UiAutomation (avant un `uiautomator dump`, ou après UI_IDLE_MS sans lecture d'écran). */
+    /** Gives the UiAutomation connection up (before a `uiautomator dump`, or after UI_IDLE_MS without a screen read). */
     private static void release() {
         synchronized (SCREEN_LOCK) {
             if (automation == null) {
@@ -619,22 +619,22 @@ public final class NexusQuery {
             try {
                 UiAutomation.class.getMethod("disconnect").invoke(automation);
             } catch (Throwable e) {
-                // déjà rompue
+                // already broken
             }
             automation = null;
         }
     }
 
-    /** Écouteur du fil d'accessibilité : une erreur ici arrêterait le serveur, elle ne fait que perdre ce toast. */
+    /** Listener on the accessibility thread: an error here would stop the server, so it only loses this toast. */
     private static void observe(AccessibilityEvent event) {
         try {
             keepToast(event);
         } catch (Throwable e) {
-            // événement illisible : ignoré
+            // unreadable event: ignored
         }
     }
 
-    /** Un toast annoncé (TYPE_NOTIFICATION_STATE_CHANGED sans Notification attachée), gardé pour `toasts`. */
+    /** An announced toast (TYPE_NOTIFICATION_STATE_CHANGED without a Notification attached), kept for `toasts`. */
     private static void keepToast(AccessibilityEvent event) {
         if (event.getEventType() != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
                 || event.getParcelableData() instanceof Notification) {
@@ -659,7 +659,7 @@ public final class NexusQuery {
         }
     }
 
-    /** Toasts venus après --after (tous sans) ; ouvre la connexion au besoin pour écouter les suivants. */
+    /** Toasts that came after --after (all without it); opens the connection when needed to listen for the next ones. */
     private static byte[] toasts(String[] argv) {
         long after = 0;
         if (argv.length == 3 && "--after".equals(argv[1])) {
@@ -712,17 +712,17 @@ public final class NexusQuery {
                 }
             }
         } catch (IOException e) {
-            // tampon en mémoire : n'arrive pas
+            // in-memory buffer: does not happen
         }
         return buffer.toByteArray();
     }
 
-    // ---------------------------------------------------------------- applications du lanceur
+    // ---------------------------------------------------------------- launcher apps
 
     private static Object packageManager;
 
-    /** Le gestionnaire de paquets avec les ressources des applications (leurs noms affichés) : il faut un contexte, que
-     *  scrcpy obtient de la même façon (ActivityThread du système). Créé une fois, sur un fil qui a son Looper. */
+    /** The package manager with the resources of the apps (their displayed names): it takes a context, which
+     *  scrcpy obtains the same way (the system's ActivityThread). Created once, on a thread that has its Looper. */
     private static synchronized Object packages() throws Exception {
         if (packageManager != null) {
             return packageManager;
@@ -766,8 +766,8 @@ public final class NexusQuery {
                 rows.add(new String[] {name, String.valueOf(label.invoke(item, manager)), "1",
                         (String) activity.getClass().getField("name").get(activity)});
             }
-            // Les autres paquets (services, bibliothèques) n'ont pas de nom sous une icône : label vide, sans le coût de
-            // charger les ressources de chacun.
+            // The other packages (services, libraries) have no name under an icon: empty label, without the cost of
+            // loading the resources of each one.
             for (Object item : (List<?>) managerType.getMethod("getInstalledPackages", int.class).invoke(manager, 0)) {
                 String name = (String) item.getClass().getField("packageName").get(item);
                 if (rows.stream().noneMatch(row -> row[0].equals(name))) {
@@ -782,18 +782,18 @@ public final class NexusQuery {
         }
     }
 
-    // ---------------------------------------------------------------- presse-papiers
+    // ---------------------------------------------------------------- clipboard
 
-    /** Contenu entier du presse-papiers le temps d'un collage : une image ou un fichier copié n'est pas du texte. */
+    /** Whole content of the clipboard for the time of a paste: a copied image or file is not text. */
     private static volatile ClipData keptClip;
 
-    /** ClipDescription.EXTRA_IS_SENSITIVE : posé par les gestionnaires de mots de passe (Android 13+). */
+    /** ClipDescription.EXTRA_IS_SENSITIVE: set by password managers (Android 13+). */
     private static boolean sensitive(ClipData clip) {
         PersistableBundle extras = clip.getDescription().getExtras();
         return extras != null && extras.getBoolean("android.content.extra.IS_SENSITIVE");
     }
 
-    /** Un élément au moins est un fichier prêté par son application (image, document) : le shell ne peut pas le reposer. */
+    /** At least one item is a file lent by its app (image, document): the shell cannot put it back. */
     private static boolean linked(ClipData clip) {
         for (int i = 0; i < clip.getItemCount(); i++) {
             if (clip.getItemAt(i).getUri() != null) {
@@ -829,7 +829,7 @@ public final class NexusQuery {
                 return table(new String[] {"text", "sensitive", "plain", "linked"}, rows);
             }
             if (argv.length == 3 && ("set".equals(argv[1]) || "restore".equals(argv[1]))) {
-                // `set` colle un texte pendant que le contenu gardé attend : seul `restore` le rend, puis l'oublie.
+                // `set` pastes a text while the kept content waits: only `restore` gives it back, then forgets it.
                 boolean restore = "restore".equals(argv[1]);
                 ClipData clip = restore ? keptClip : null;
                 if (clip == null) {
@@ -844,8 +844,8 @@ public final class NexusQuery {
                 clipboardCall("setPrimaryClip", clip);
                 if (restore) {
                     keptClip = null;
-                    // Android accepte puis vide le presse-papiers quand le contenu tient à un fichier que seule son
-                    // application peut prêter : aucune erreur, il faut relire.
+                    // Android accepts then empties the clipboard when the content depends on a file that only its app can
+                    // lend: no error, it has to be read again.
                     if (clipboardCall("getPrimaryClip", null) == null) {
                         return failure("Error: Android emptied the clipboard instead of taking the clip back");
                     }
@@ -861,8 +861,8 @@ public final class NexusQuery {
     }
 
     /**
-     * Appel d'IClipboard quelle que soit sa forme (selon la version : paquet, attribution, utilisateur, écran) : le
-     * presse-papiers, puis le paquet appelant, null pour l'attribution, 0 pour l'utilisateur et l'écran par défaut.
+     * IClipboard call whatever its shape (by version: package, attribution, user, display): the
+     * clip, then the calling package, null for the attribution, 0 for the default user and display.
      */
     private static synchronized Object clipboardCall(String name, ClipData clip) throws Exception {
         if (clipboard == null) {
@@ -921,14 +921,14 @@ public final class NexusQuery {
         }
     }
 
-    /** Une lecture de l'écran : état, taille de l'affichage 0 et arbre. */
+    /** One read of the screen: state, size of display 0 and tree. */
     private static final class View {
         String state;
         int rotation, width, height, count, overCount;
         byte[] nodes, over = new byte[0];
         String error;
 
-        /** Même écran, à l'heure du dernier toucher près (elle avance toute seule). */
+        /** Same screen, except for the time of the last touch (it moves on by itself). */
         boolean same(View other) {
             return error == null && other.error == null && rotation == other.rotation && width == other.width
                     && height == other.height && Arrays.equals(nodes, other.nodes) && Arrays.equals(over, other.over)
@@ -940,7 +940,7 @@ public final class NexusQuery {
         }
     }
 
-    /** all : l'arbre de toutes les fenêtres de l'affichage 0, pas seulement celle qui a le focus (écran partagé). */
+    /** all: the tree of every window of display 0, not only the one that has the focus (split screen). */
     private static View view(boolean all) {
         View view = new View();
         Future<String> status = DUMPS.submit(NexusQuery::status);
@@ -954,7 +954,7 @@ public final class NexusQuery {
             view.width = size.x;
             view.height = size.y;
         } catch (Throwable e) {
-            // taille inconnue : le PC repasse par uiautomator (limites non rognables)
+            // unknown size: the PC falls back to uiautomator (bounds that cannot be clipped)
         }
         ByteArrayOutputStream tree = new ByteArrayOutputStream();
         int[] count = {0};
@@ -968,7 +968,7 @@ public final class NexusQuery {
             } else {
                 DataOutputStream out = new DataOutputStream(tree);
                 List<AccessibilityNodeInfo> roots = all ? windowRoots() : new ArrayList<>();
-                // La fenêtre active, déjà lue, même si Android ne l'a pas rendue avec les autres.
+                // The active window, already read, even if Android did not give it with the others.
                 boolean listed = false;
                 for (AccessibilityNodeInfo window : roots) {
                     listed |= window.getWindowId() == root.getWindowId();
@@ -985,14 +985,14 @@ public final class NexusQuery {
             }
         } catch (Throwable e) {
             view.error = "UI tree unavailable (" + e + ")";
-            release();  // connexion douteuse : rouverte à la prochaine lecture, ou laissée à `uiautomator dump`
+            release();  // doubtful connection: reopened at the next read, or left to `uiautomator dump`
         }
         view.nodes = tree.toByteArray();
         view.count = count[0];
         try {
             view.state = status.get(STATUS_WAIT_MS, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
-            status.cancel(true);  // état absent : le PC refuse tout geste sur un écran dont il ignore le verrou
+            status.cancel(true);  // no state: the PC refuses any gesture on a screen whose lock it does not know
         }
         return view;
     }
@@ -1001,10 +1001,10 @@ public final class NexusQuery {
     private static final String SYSTEM_UI = "com.android.systemui";
 
     /**
-     * Ce qui est posé sur la fenêtre active sans avoir le focus, de bas en haut : un menu ou des suggestions de
-     * l'application, une bannière de notification, une bulle ou une vidéo flottante d'une autre application. Le clavier
-     * n'y est pas (l'état dit sa zone), ni les barres du système, ni l'autre moitié d'un écran partagé. Sans ces fenêtres
-     * plutôt que sans l'écran quand Android ne les donne pas.
+     * What lies over the active window without having the focus, from bottom to top: a menu or suggestions of the
+     * app, a notification banner, a bubble or a floating video of another app. The keyboard
+     * is not in it (the state gives its area), nor the system bars, nor the other half of a split screen. Without these
+     * windows rather than without the screen when Android does not give them.
      */
     private static void over(AccessibilityNodeInfo active, View view) {
         ByteArrayOutputStream tree = new ByteArrayOutputStream();
@@ -1033,7 +1033,7 @@ public final class NexusQuery {
                 boolean wide = frame.left <= 0 && frame.right >= view.width;
                 boolean bar = type == TYPE_SYSTEM && wide && (frame.top <= 0 || frame.bottom >= view.height)
                         && (frame.bottom - frame.top) * 8 <= view.height;
-                // Du volet, les bannières seules : le reste n'est pas posé sur l'application.
+                // Of the shade, the banners only: the rest does not lie over the app.
                 boolean banner = false;
                 if (SYSTEM_UI.equals(owner) && !SYSTEM_UI.equals(String.valueOf(active.getPackageName()))) {
                     for (AccessibilityNodeInfo row : root.findAccessibilityNodeInfosByViewId(
@@ -1072,7 +1072,7 @@ public final class NexusQuery {
         return frame;
     }
 
-    /** Racines des fenêtres affichées ; vide si Android ne les donne pas. */
+    /** Roots of the displayed windows; empty if Android does not give them. */
     private static List<AccessibilityNodeInfo> windowRoots() throws Exception {
         List<AccessibilityNodeInfo> roots = new ArrayList<>();
         List<?> windows = (List<?>) UiAutomation.class.getMethod("getWindows").invoke(connect());
@@ -1086,8 +1086,8 @@ public final class NexusQuery {
     }
 
     /**
-     * L'écran et, à la demande, sa capture : l'arbre et l'état sont relus juste après la capture, avant la compression
-     * (la partie longue), et l'image n'est rendue que si rien n'a bougé entre les deux.
+     * The screen and, on request, its capture: the tree and the state are read again right after the capture, before the
+     * compression (the long part), and the image is given only if nothing moved in between.
      */
     private static byte[] snapshot(boolean image, boolean all) throws Exception {
         View view = view(all);
@@ -1132,7 +1132,7 @@ public final class NexusQuery {
         } else if (shot != null) {
             Bitmap pixels = shot.getConfig() == Bitmap.Config.HARDWARE
                     ? shot.copy(Bitmap.Config.ARGB_8888, false) : shot;
-            // Sans perte : le PC noircit les codes, dessine les numéros puis réencode en WebP.
+            // Lossless: the PC blacks out the codes, draws the numbers then encodes again in WebP.
             byte[] encoded = png(pixels);
             body.writeInt(0);
             body.writeInt(shot.getWidth());
@@ -1145,7 +1145,7 @@ public final class NexusQuery {
             body.writeInt(1);
             text(body, imageError);
         }
-        // Les toasts vus jusqu'à cette lecture : le PC n'a pas à les redemander avant et après chaque geste.
+        // The toasts seen up to this read: the PC does not have to ask for them before and after each gesture.
         List<String[]> seen = toastRows(0);
         body.writeInt(seen.size());
         for (String[] row : seen) {
@@ -1164,15 +1164,15 @@ public final class NexusQuery {
         return answer.toByteArray();
     }
 
-    // Fils des lectures d'état : à part du pool des requêtes, qu'une lecture en attente d'une autre pourrait remplir.
+    // Threads of the state reads: apart from the request pool, which reads waiting for one another could fill.
     private static final ExecutorService DUMPS = Executors.newCachedThreadPool(task -> {
         Thread thread = new Thread(task);
         thread.setDaemon(true);
         return thread;
     });
 
-    /** Les lignes utiles de l'état, demandées aux services eux-mêmes et en même temps (30 ms au lieu de 90 par `dumpsys`
-     *  et grep, un processus chacun) ; la commande d'origine si un service ne répond pas ainsi. */
+    /** The useful lines of the state, asked from the services themselves and at the same time (30 ms instead of 90 with
+     *  `dumpsys` and grep, one process each); the original command if a service does not answer this way. */
     private static String status() throws Exception {
         List<Future<String>> parts = new ArrayList<>();
         parts.add(DUMPS.submit(() -> dump("power", POWER_LINES)));
@@ -1185,7 +1185,7 @@ public final class NexusQuery {
                 return power + displays + parts.get(2).get() + POSTURE_MARK + "\n" + parts.get(3).get();
             }
         } catch (Exception e) {
-            // service sans dump direct : la commande, plus lente, dit la même chose
+            // service without a direct dump: the command, slower, says the same thing
         }
         Process process = new ProcessBuilder("sh", "-c", STATUS_SH).redirectErrorStream(true).start();
         process.getOutputStream().close();
@@ -1197,12 +1197,12 @@ public final class NexusQuery {
             "mShowingLockscreen=", "KeyguardShowing=", "mIsShowing=", "InsetsSource "};
     private static final String[] POSTURE_LINES = {"mCommittedState="};
 
-    /** `dumpsys service args`, sans processus : le service écrit dans un tube, seules les lignes voulues sont gardées. */
+    /** `dumpsys service args`, without a process: the service writes into a pipe, only the wanted lines are kept. */
     private static String dump(String service, String[] wanted, String... args) throws Exception {
         Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
                 .invoke(null, service);
         if (binder == null) {
-            return "";  // device_state n'existe pas sur les anciens Android ; power ou window absent garde la commande
+            return "";  // device_state does not exist on old Android versions; power or window missing keeps the command
         }
         ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
         StringBuilder kept = new StringBuilder();
@@ -1228,8 +1228,8 @@ public final class NexusQuery {
     }
 
     /**
-     * La capture en PNG sans perte, comprimée par bandes sur plusieurs cœurs : Bitmap.compress n'en prend qu'un et visait
-     * une taille que la liaison ne demande pas. Un seul flux zlib : chaque bande finit sur un octet entier (SYNC_FLUSH).
+     * The capture as a lossless PNG, compressed in bands on several cores: Bitmap.compress uses only one and aimed at a
+     * size that the link does not need. A single zlib stream: each band ends on a whole byte (SYNC_FLUSH).
      */
     private static final long HIGH = 0x8080808080808080L;
 
@@ -1255,11 +1255,11 @@ public final class NexusQuery {
                 for (int y = first; y < last; y++) {
                     int row = y * stride;
                     if (y == 0) {
-                        at++;  // première ligne telle quelle
+                        at++;  // first row as it is
                         System.arraycopy(rgba, row, rows, at, stride);
                     } else {
-                        rows[at++] = 2;  // différence avec la ligne du dessus : presque tout devient zéro
-                        // Huit octets à la fois, sans retenue de l'un à l'autre : ce code tourne interprété au premier appel.
+                        rows[at++] = 2;  // difference with the row above: almost everything becomes zero
+                        // Eight bytes at a time, without carry from one to the next: this code runs interpreted at the first call.
                         int x = 0;
                         for (; x + 8 <= stride; x += 8) {
                             long a = in.getLong(row + x), b = in.getLong(row - stride + x);
@@ -1341,7 +1341,7 @@ public final class NexusQuery {
         }
     }
 
-    /** Nœud puis enfants visibles, dans l'ordre et avec les valeurs d'AccessibilityNodeInfoDumper (`uiautomator dump`). */
+    /** Node then visible children, in the order and with the values of AccessibilityNodeInfoDumper (`uiautomator dump`). */
     private static void walk(AccessibilityNodeInfo node, DataOutputStream out, int[] count, int width, int height,
                              int depth) throws IOException {
         if (count[0] >= MAX_NODES) {
@@ -1369,20 +1369,20 @@ public final class NexusQuery {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         if (!bounds.intersect(new Rect(0, 0, width, height))) {
-            bounds = new Rect();  // hors de l'affichage : [0,0][0,0], comme getVisibleBoundsInScreen
+            bounds = new Rect();  // outside the display: [0,0][0,0], like getVisibleBoundsInScreen
         }
         out.writeInt(bounds.left);
         out.writeInt(bounds.top);
         out.writeInt(bounds.right);
         out.writeInt(bounds.bottom);
-        // Profondeur et ordre de dessin : le PC sait quel élément est devant (il reçoit le toucher) et lequel est
-        // derrière (une bannière sous la barre du bas n'est pas ce que l'appui touche).
+        // Depth and drawing order: the PC knows which element is in front (it receives the touch) and which is
+        // behind (a banner under the bottom bar is not what the tap touches).
         out.writeInt(depth);
         out.writeInt(node.getDrawingOrder());
         int children = node.getChildCount();
         for (int i = 0; i < children; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            // Compose marque parfois « non visible » le support d'une vue Android dont le contenu, lui, est affiché.
+            // Compose sometimes marks "not visible" the host of an Android view whose content is in fact displayed.
             if (child != null && (child.isVisibleToUser() || String.valueOf(child.getClassName())
                     .startsWith("androidx.compose.ui.viewinterop"))) {
                 walk(child, out, count, width, height, depth + 1);
@@ -1400,7 +1400,7 @@ public final class NexusQuery {
         }
     }
 
-    /** État dit par l'application (« 50 % », « Lecture en cours »), sinon la position d'un curseur ou d'une jauge. */
+    /** State told by the app ("50 %", "Playing"), else the position of a slider or a gauge. */
     private static CharSequence state(AccessibilityNodeInfo node) {
         if (STATE_DESCRIPTION != null) {
             try {
@@ -1409,7 +1409,7 @@ public final class NexusQuery {
                     return said;
                 }
             } catch (ReflectiveOperationException e) {
-                // état illisible : la position suffit
+                // unreadable state: the position is enough
             }
         }
         AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
@@ -1424,7 +1424,7 @@ public final class NexusQuery {
         return value == Math.rint(value) ? String.valueOf((long) value) : String.valueOf(Math.round(value * 100) / 100f);
     }
 
-    /** Texte comme l'écrit `uiautomator dump` : vide pour null, caractères interdits en XML remplacés par un point. */
+    /** Text as `uiautomator dump` writes it: empty for null, characters forbidden in XML replaced by a dot. */
     private static String xmlSafe(CharSequence cs) {
         if (cs == null) {
             return "";

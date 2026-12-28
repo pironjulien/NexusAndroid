@@ -50,6 +50,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   said to start the service, and the gestures could be done twice.
 - Screens whose words are read on the image: each image is read once, so `look` and `act` answer sooner.
 
+### Changed
+- Pinch zoom uses the scrcpy server 5.1 instead of 5.0.1, downloaded once by `setup` or when the server starts.
+
 ## [1.5.4] - 2026-12-28
 
 ### Fixed
@@ -2485,8 +2488,8 @@ Everything goes through ADB, with no app on the phone.
 [0.25.5]: https://github.com/pironjulien/NexusAndroid/compare/v0.25.4...v0.25.5
 [0.25.4]: https://github.com/pironjulien/NexusAndroid/compare/v0.25.3...v0.25.4
 [0.25.3]: https://github.com/pironjulien/NexusAndroid/compare/v0.25.2...v0.25.3
-[0.25.2]: https://github.com/pironjulien/NexusAndroid/compare/v0.25.1...v0.25.2
-[0.25.1]: https://github.com/pironjulien/NexusAndroid/compare/v0.25.0...v0.25.1
+[0.25.2]: https://github.com/pironjulien/NexusAndroid/compare/d4ef999...v0.25.2
+[0.25.1]: https://github.com/pironjulien/NexusAndroid/compare/v0.25.0...d4ef999
 [0.25.0]: https://github.com/pironjulien/NexusAndroid/compare/v0.24.2...v0.25.0
 [0.24.2]: https://github.com/pironjulien/NexusAndroid/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/pironjulien/NexusAndroid/compare/v0.24.0...v0.24.1

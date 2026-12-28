@@ -137,4 +137,4 @@ jobs:
       # Promoted only once these workflows and every other check of the build's commit are green.
       required-workflows: tests.yml security.yml codeql.yml vendored.yml scorecard.yml
       registry-only: ${{ inputs.registry }}
-      mcp-package: nexus-android.mcpb
+      mcp-registry: true

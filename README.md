@@ -180,9 +180,9 @@ Google's SDK repository (`dl.google.com`, the manifest `sdkmanager` reads), chec
 for the archive and unpacks it there; by using it you accept the
 [Android SDK terms](https://developer.android.com/studio/terms). `NEXUS_ANDROID_ADB_DOWNLOAD=0` turns this off.
 
-Pinch zoom needs the scrcpy server (Genymobile, Apache 2.0, version 5.0.1 pinned): `setup` (or the
+Pinch zoom needs the scrcpy server (Genymobile, Apache 2.0, version 5.1 pinned): `setup` (or the
 server at start) downloads it from the
-[official scrcpy release](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1) on GitHub, checks its SHA-256
+[official scrcpy release](https://github.com/Genymobile/scrcpy/releases/tag/v5.1) on GitHub, checks its SHA-256
 against the value written in the code and keeps it in `~/.nexus/nexus-android/tools`. If the download is impossible
 (offline, proxy), only pinch zoom is unavailable; typing, accents and emoji included, works without it.
 

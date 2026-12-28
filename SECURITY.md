@@ -15,10 +15,12 @@ within a few days.
   session from driving the phone through the daemon. It is not a defence against malicious software running on the
   same PC under your account: such software can read the token file, and it can talk to the phone directly through
   the local ADB server (port 5037), which has no authentication.
-- **Phone-side read helper** (`nexus-query.dex`, started under the shell identity): it is read-only, accepts
-  connections only from the shell or root identity (peer credentials checked by the kernel, which no app on the
-  phone can have), and each launch draws a random token that is part of its socket name and must come back in every
-  answer, so the PC never trusts another server listening on that name. The repository holds its source only
+- **Phone helper** (`nexus-query.dex`, started under the shell identity): it reads the screen and the content
+  providers (SMS, contacts...) and never changes a provider. It writes in two places only: the clipboard, and the text
+  of an empty field that has the focus, never a password field. It accepts connections only from the shell or root
+  identity (peer credentials checked by the kernel, which no app on the phone can have), and each launch draws a random
+  token that is part of its socket name and must come back in every answer, so the PC never trusts another server
+  listening on that name. The repository holds its source only
   (`phone/NexusQuery.java`): every engine build runs `phone/build.ps1`, which compiles it with Google's d8, pinned
   by SHA-256, and embeds the result, so users still need no Java toolchain.
 - **Hotspot / `adb tcpip 5555` mode**: classic ADB over TCP is not encrypted (only Android's wireless debugging

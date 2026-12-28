@@ -42,9 +42,9 @@ public sealed class ScrcpyChannel : IDisposable
     private static string Push(AdbClient adb)
     {
         NativeSafety.StopGuard();
-        var jar = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "nexus-android", "tools", "scrcpy-server-v5.0.1");
-        if (!File.Exists(jar) || Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(jar))) != "764EB6F79811D5211FE9DF341120882BA9994C7A61B897D7BF3FB662E53BC536")
-            throw new IOException("Verified scrcpy-server v5.0.1 missing; run native install.ps1 to install the pinned dependency");
+        var jar = Tools.Scrcpy;
+        if (!File.Exists(jar) || Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(jar))) != Tools.ScrcpySha256)
+            throw new IOException($"Verified scrcpy-server v{Tools.ScrcpyVersion} missing; run native install.ps1 to install the pinned dependency");
         adb.PickDevice();
         const string remote = "/data/local/tmp/nexus-scrcpy.jar";
         adb.RunAdb($"push \"{jar}\" {remote}");
@@ -59,7 +59,7 @@ public sealed class ScrcpyChannel : IDisposable
         client = new TcpClient();
         try
         {
-            server = adb.StartShell($"CLASSPATH={jar} app_process / com.genymobile.scrcpy.Server 5.0.1 scid={scid} log_level=warn tunnel_forward=true video=false audio=false control=true send_device_meta=false send_dummy_byte=true clipboard_autosync=false cleanup=false");
+            server = adb.StartShell($"CLASSPATH={jar} app_process / com.genymobile.scrcpy.Server {Tools.ScrcpyVersion} scid={scid} log_level=warn tunnel_forward=true video=false audio=false control=true send_device_meta=false send_dummy_byte=true clipboard_autosync=false cleanup=false");
             var deadline = DateTime.UtcNow.AddSeconds(8);
             while (true)
             {
