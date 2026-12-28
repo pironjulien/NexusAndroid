@@ -297,6 +297,10 @@ function Get-SharedToken([bool]$Workstation) {
     return $file
 }
 
+function Get-DaemonProcess([int]$Port) {
+    Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess
+}
+
 function Install-Daemon([string]$Exe) {
     # Shared MCP daemon (127.0.0.1:16180): one nexus-android process for every session of Claude, Codex and Antigravity,
     # MCP Streamable HTTP with a bearer token. On a Nexus workstation, declared to the daemon supervisor (spec with key
@@ -334,8 +338,12 @@ function Install-Daemon([string]$Exe) {
     $existing = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
     if ($existing -and ($existing.Actions | Select-Object -First 1).Arguments -ne $action.Arguments) {
         # New build: the running daemon (0.22.0 and later) stops itself once no call runs; the task is replaced.
-        New-Item -ItemType Directory -Force $state | Out-Null
-        [IO.File]::WriteAllText($request, 'force get.ps1', $utf8)
+        # The request names that process, so that the new daemon never takes it for its own.
+        $running = Get-DaemonProcess $port
+        if ($running) {
+            New-Item -ItemType Directory -Force $state | Out-Null
+            [IO.File]::WriteAllText($request, "force get.ps1 pid:$running", $utf8)
+        }
         Unregister-ScheduledTask -TaskName $task -Confirm:$false
         $existing = $null
     }
@@ -343,7 +351,16 @@ function Install-Daemon([string]$Exe) {
         Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
             -Description "NexusAndroid MCP daemon (127.0.0.1:$port) shared by the AI apps, bearer token NEXUS_MCP_TOKEN." | Out-Null
     }
-    if ((Get-ScheduledTask -TaskName $task).State -ne 'Running') { Start-ScheduledTask -TaskName $task }
+    if ((Get-ScheduledTask -TaskName $task).State -ne 'Running') {
+        # The new daemon cannot start while the port is held: the former one finishes its call first, and is never killed.
+        for ($i = 0; $i -lt 60 -and (Get-DaemonProcess $port); $i++) { Start-Sleep -Milliseconds 500 }
+        if (Get-DaemonProcess $port) {
+            $Results['Daemon'] = 'waiting'
+            Write-Warning "Port $port is still in use (a call or a video in progress): the new shared daemon starts at the next logon, or once the port is free with: Start-ScheduledTask -TaskName '$task'"
+            return
+        }
+        Start-ScheduledTask -TaskName $task
+    }
     $Results['Daemon'] = 'task'
     Say "Shared daemon: http://127.0.0.1:$port/mcp (task '$task', token in NEXUS_MCP_TOKEN)."
 }

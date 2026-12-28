@@ -287,6 +287,15 @@ public sealed class ToolAnswerTests
     }
 
     [Fact]
+    public void APageThatDoesNotAnswerSaysSoAndWhatToDo()
+    {
+        using var page = new DevToolsFixture("https://example.org/article", "https://example.org/article", "Ligne une") { Frozen = true };
+        var chrome = Engine(WebAdb(page.Port), new Phone { Front = "com.android.chrome" });
+        chrome.PageAnswer = TimeSpan.FromSeconds(1);
+        Assert.Contains("did not answer in 1 s (Android may have frozen this tab): bring it to the front", Assert.Throws<TimeoutException>(() => chrome.Execute("web", new())).Message);
+    }
+
+    [Fact]
     public void ALongPageIsCutAndSaysSo()
     {
         using var page = new DevToolsFixture("https://example.org/article", "https://example.org/article", string.Concat(Enumerable.Repeat("une ligne \"citée\"\n", 9000)));

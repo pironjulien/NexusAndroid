@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Several phones: after a failed start of the phone helper on one phone, or with serial numbers that end alike, a read could show the
+  other phone's screen or messages.
+- `device`: naming the registered phone reaches it even when `NEXUS_ANDROID_SERIAL` is set to another one.
+- `capture`: a `stop` sent just as the video ends by itself saves the video. It could erase it.
+- `capture`: an update of the shared server waits for a video in progress, and for the time its client has to collect it. The video
+  was lost.
+- `web`: a page that does not answer within 20 s says so, with what to do, instead of "The operation was canceled".
+- `map`: `diff` gives the date of the snapshot it compares with, and says when none is as old as `since`.
+- `map`: paths start with the name of the Settings app in the phone's language, instead of always "Paramètres".
+- Installer: an update of the shared server waits for the former one to leave its port before starting the new one, and says so when it
+  is still busy after 30 s.
+- The adb port forwards of phone helpers that have ended are removed instead of adding up.
+
 ## [1.5.4] - 2026-12-28
 
 ### Fixed

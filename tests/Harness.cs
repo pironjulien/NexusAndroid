@@ -1,12 +1,15 @@
 global using Xunit;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+
+[assembly: AssemblyFixture(typeof(NexusAndroid.Tests.TestDataCleanup))]
 
 namespace NexusAndroid.Tests;
 
 /// <summary>Test data of this run: ~\.nexus\build\nexus-android\test-data\&lt;pid&gt; (never OneDrive or AppData), removed
-/// at exit. Files the engine must accept as ordinary PC files (transfers, recordings) cannot live under .nexus, which it
-/// refuses as agent configuration: those go to a temporary folder of this run, removed at exit as well.</summary>
+/// after the last test. Files the engine must accept as ordinary PC files (transfers, recordings) cannot live under .nexus, which it
+/// refuses as agent configuration: those go to a temporary folder of this run, removed as well.</summary>
 internal static class TestPaths
 {
     public static readonly string Root = Path.Join(
@@ -17,21 +20,49 @@ internal static class TestPaths
     [ModuleInitializer]
     internal static void Offline()
     {
+        if (Environment.GetCommandLineArgs().Contains("--argv-fixture", StringComparer.Ordinal))
+            return;  // the argv-echo child (Entry.cs) runs no test
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", "0");
         Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "0");
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_ADB_DOWNLOAD", "0");
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_ADB_SOCKET", "0");  // the adb server of this PC is never spoken to
         Directory.CreateDirectory(Root);
         Directory.CreateDirectory(Transfers);
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+    }
+}
+
+/// <summary>Removes the test data of this run once its last test has ended, and first what runs that no longer exist left.
+/// Never at process exit: xUnit ends a process still there 11 s after its tests with code 1, although all of them passed
+/// (GitHub, 24/12/2026).</summary>
+public sealed class TestDataCleanup : IDisposable
+{
+    public TestDataCleanup()
+    {
+        foreach (var run in new[] { TestPaths.Root, TestPaths.Transfers }.SelectMany(own => Directory.GetDirectories(Path.GetDirectoryName(own)!)))
+            if (int.TryParse(Path.GetFileName(run), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && !Running(pid))
+                Remove(run);
+    }
+    public void Dispose()
+    {
+        Remove(TestPaths.Root);
+        Remove(TestPaths.Transfers);
+    }
+    private static bool Running(int pid)
+    {
+        try
         {
-            foreach (var folder in new[] { Root, Transfers })
-                try
-                {
-                    Directory.Delete(folder, true);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* best-effort cleanup at process exit */ }
-        };
+            using var process = Process.GetProcessById(pid);
+            return true;
+        }
+        catch (ArgumentException) { return false; }
+    }
+    private static void Remove(string folder)
+    {
+        try
+        {
+            Directory.Delete(folder, true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* a file still held: the next run removes it */ }
     }
 }
 

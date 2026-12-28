@@ -653,7 +653,8 @@ public partial class AdbClient
 
     /// <summary>The phone a call's `device` argument names: its exact ADB serial, else a name it reports (whole name,
     /// then part of it, case and spaces ignored). Null when nothing is named or the name is the registered phone's,
-    /// which then keeps its usual route (USB first, its Wi-Fi otherwise). Several phones matching, or none: refused,
+    /// which then keeps its usual route (USB first, its Wi-Fi otherwise), unless NEXUS_ANDROID_SERIAL sends that route
+    /// to another phone. Several phones matching, or none: refused,
     /// with the phones connected, never a guess.</summary>
     public PhoneEntry? ResolveDevice(string? wanted)
     {
@@ -676,7 +677,7 @@ public partial class AdbClient
         if (matches.Select(PhoneKey).Distinct(StringComparer.Ordinal).Count() > 1)
             throw new IOException($"Several phones match device \"{wanted}\"; nothing done. Name one by its serial: {Describe(matches)}");
         var chosen = matches.OrderBy(m => !m.IsUsb).First();
-        if (chosen.Registered)
+        if (chosen.Registered && (ForcedDeviceSerial is not { } forced || matches.Any(m => m.Serial == forced)))
             return null;
         // Its screen state, last input, video and accords follow the phone by its identity: without it, the same phone
         // could count as another one at the next call.

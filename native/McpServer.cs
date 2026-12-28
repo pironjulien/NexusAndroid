@@ -419,7 +419,8 @@ public sealed class McpServer
 
     /// <summary>Restart request of the daemon spec (restart_request, written by an installer after a new build): taken at
     /// once, then the daemon stops as soon as no call is in progress and the supervisor starts the new binary. A request
-    /// naming another process (pid:N) is left alone. Never interrupts a running tool call.</summary>
+    /// naming another process (pid:N) is left alone. Never interrupts a running tool call, nor drops a video its client can
+    /// still come for: only this process knows of it (same time as StaleSessions).</summary>
     public static string RestartRequestPath => Environment.GetEnvironmentVariable("NEXUS_ANDROID_RESTART_REQUEST") is { Length: > 0 } path ? path : Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "nexus-android", "daemon-restart.request");
 
     /// <summary>Antigravity's MCP client never initializes again after a 404 ("session not found" until the app restarts):
@@ -446,7 +447,7 @@ public sealed class McpServer
                         NativeJournal.Notice("restart requested, stopping once idle");
                     }
                 }
-                if (wanted && Volatile.Read(ref activeConnections) == 0)
+                if (wanted && Volatile.Read(ref activeConnections) == 0 && DateTimeOffset.UtcNow - _engine.VideoEnds(null) > SessionIdle)
                 {
                     stop.Cancel();
                     return;

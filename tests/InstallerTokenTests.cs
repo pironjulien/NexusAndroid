@@ -103,6 +103,59 @@ public sealed class InstallerTokenTests
         Assert.Equal(!removed, Directory.Exists(Path.Join(state, "releases", "1.0.0")));
     }
 
+    /// <summary>An update started the new daemon while the former one still held the port: it ended at once. The scheduled
+    /// tasks, the port and the waits are fixtures.</summary>
+    [Theory]
+    [InlineData(3, "request=force get.ps1 pid:4242 waits=3 started=1 result=task")]
+    [InlineData(0, "request= waits=0 started=1 result=task")]
+    [InlineData(1000, "request=force get.ps1 pid:4242 waits=60 started=0 result=waiting")]
+    public async Task ANewDaemonStartsOnceTheFormerOneHasLeftThePort(int held, string expected)
+    {
+        var installer = InstallerSource();
+        var start = installer.IndexOf("function Get-SharedToken(", StringComparison.Ordinal);
+        var functions = installer[start..installer.IndexOf("$Results = [ordered]@{}", start, StringComparison.Ordinal)];
+        var home = Path.Join(TestPaths.Root, "install-daemon-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(home);
+        var script = Path.Join(home, "daemon-fixture.ps1");
+        File.WriteAllText(script, "$held = " + held + "\n" + """
+            $ErrorActionPreference = 'Stop'
+            $Sandbox = $true
+            $UserHome = $env:NEXUS_TEST_HOME
+            $Results = @{}
+            $script:registered = $true; $script:started = 0; $script:waits = 0
+            function Say([string]$Text) { }
+            """ + "\n" + functions + "\n" + """
+            function Get-ScheduledTask($TaskName, $ErrorAction) {
+                if ($TaskName -eq 'NexusAndroid MCP Daemon' -and $script:registered) { [pscustomobject]@{ State = 'Ready'; Actions = @([pscustomobject]@{ Arguments = $script:arguments }) } }
+            }
+            function New-ScheduledTaskAction($Execute, $Argument, $WorkingDirectory) { [pscustomobject]@{ Arguments = $Argument } }
+            function New-ScheduledTaskSettingsSet { }
+            function New-ScheduledTaskPrincipal { }
+            function New-ScheduledTaskTrigger { }
+            function Unregister-ScheduledTask { $script:registered = $false }
+            function Register-ScheduledTask { $script:registered = $true }
+            function Start-ScheduledTask { $script:started++ }
+            function Start-Sleep { $script:waits++ }
+            function Get-NetTCPConnection { if ($script:waits -lt $held) { [pscustomobject]@{ OwningProcess = 4242 } } }
+            $script:arguments = 'the former build'
+            Install-Daemon 'C:\fixture\NexusAndroid.exe' 3>$null
+            $request = Join-Path $UserHome '.nexus\nexus-android\daemon-restart.request'
+            $text = if (Test-Path -LiteralPath $request) { [IO.File]::ReadAllText($request) } else { '' }
+            [IO.File]::WriteAllText($env:NEXUS_TEST_RESULT, "request=$text waits=$script:waits started=$script:started result=$($Results['Daemon'])")
+            """);
+        var result = Path.Join(home, "result.txt");
+        using var process = Start(script, home, "", "", result);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        finally { if (!process.HasExited) process.Kill(true); }
+        Assert.True(process.ExitCode == 0, await process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(expected, File.ReadAllText(result));
+    }
+
     private static Process Start(string script, string home, string ready, string go, string result)
     {
         var executable = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");

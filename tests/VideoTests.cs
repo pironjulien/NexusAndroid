@@ -148,6 +148,56 @@ public sealed class VideoTests
         }
     }
 
+    /// <summary>The recorder ended between the list of processes and its signal: the video, whole, was erased.</summary>
+    [Fact]
+    public void AStopThatFindsTheRecorderJustGoneSavesTheVideo()
+    {
+        var (engine, adb, _) = Start();
+        adb.OnPhone = true;
+        Capture(engine, "start", 30);
+        adb.Sent = command =>
+        {
+            if (command != "kill -2 4242")
+                return;
+            adb.OnPhone = false;
+            throw new AdbFailure(1, "/system/bin/sh: kill: 4242: No such process");
+        };
+        Assert.Contains("Video saved", Capture(engine, "stop"));
+    }
+
+    /// <summary>An update stopped the shared server as soon as no call ran: a video being recorded was lost to its client.</summary>
+    [Fact]
+    public async Task ARestartRequestWaitsForTheVideo()
+    {
+        string[] variables = ["NEXUS_MCP_TOKEN_FILE", "NEXUS_ANDROID_RESTART_REQUEST"];
+        var saved = variables.Select(Environment.GetEnvironmentVariable).ToArray();
+        var folder = Path.Join(TestPaths.Root, "video-restart-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var (token, request) = (Path.Join(folder, "token.txt"), Path.Join(folder, "restart.request"));
+        File.WriteAllText(token, "synthetic-video-token");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        try
+        {
+            Environment.SetEnvironmentVariable(variables[0], token);
+            Environment.SetEnvironmentVariable(variables[1], request);
+            var (engine, _, _) = Start();
+            Capture(engine, "start", 600);
+            File.WriteAllText(request, "force");
+            var running = new McpServer(engine).RunHttpAsync(0, stop.Token);
+            await Task.Delay(3000, stop.Token);
+            Assert.False(File.Exists(request));
+            Assert.False(running.IsCompleted, "server stopped under a video");
+            Assert.Contains("Video saved", Capture(engine, "stop"));
+            await running.WaitAsync(TimeSpan.FromSeconds(10), stop.Token);
+        }
+        finally
+        {
+            stop.Cancel();
+            for (var i = 0; i < variables.Length; i++)
+                Environment.SetEnvironmentVariable(variables[i], saved[i]);
+        }
+    }
+
     [Fact]
     public void ALongVideoIsRefusedByAnOlderAndroidOrAFullPhone()
     {

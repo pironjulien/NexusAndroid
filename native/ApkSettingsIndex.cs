@@ -291,8 +291,10 @@ public sealed class ApkSettingsIndex
         // Preference fragment references provide exact parent paths where available; all other preference XML remains searchable.
         var paths = new Dictionary<string, (string Path, string Component, string Action)>();
         var root = xmls.Keys.FirstOrDefault(x => x.EndsWith("sec_top_level_settings.xml", StringComparison.Ordinal)) ?? xmls.Keys.FirstOrDefault(x => x.EndsWith("top_level_settings.xml", StringComparison.Ordinal));
+        var settings = byName.GetValueOrDefault("com.android.settings.Settings").Label is { Length: > 0 } label ? label
+            : manifest.All().FirstOrDefault(e => e.Tag == "application")?.Get("label") is { Length: > 0 } app ? app : "Settings";
         if (root is not null)
-            paths[root] = ("Paramètres", "com.android.settings/.Settings", "android.settings.SETTINGS");
+            paths[root] = (settings, "com.android.settings/.Settings", "android.settings.SETTINGS");
         var parents = new Dictionary<string, (string Xml, string Title)>();
         var queue = new Queue<string>();
         void Expand()

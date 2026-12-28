@@ -102,8 +102,8 @@ public sealed partial class NativeEngine
     }
     // Read without the engine's lock by the HTTP server, which must not wait for a call in progress.
     private volatile VideoHold? videoHold;
-    /// <summary>When the video of this session ends by itself at the latest; the distant past without one.</summary>
-    internal DateTimeOffset VideoEnds(string session) => videoHold is { } hold && hold.Owner == session ? hold.Ends : DateTimeOffset.MinValue;
+    /// <summary>When the video of this session (of any session: null) ends by itself at the latest; the distant past without one.</summary>
+    internal DateTimeOffset VideoEnds(string? session) => videoHold is { } hold && (session is null || hold.Owner == session) ? hold.Ends : DateTimeOffset.MinValue;
     private IVideoRecorder? video;
     private string videoRemote = "", videoTarget = "";
     // Ends the foreground watch of the current recording (StopVideo): a signal, so the engine owns nothing disposable.
@@ -727,7 +727,11 @@ public sealed partial class NativeEngine
         {
             List<string> Owned() => adb.Shell("ps -A -o PID,ARGS", 2000).Split('\n').Select(line => Regex.Match(line, @"^\s*(\d+)\s+(.+)$")).Where(match => match.Success && match.Groups[2].Value.StartsWith("screenrecord ", StringComparison.Ordinal) && match.Groups[2].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains(remote, StringComparer.Ordinal)).Select(match => match.Groups[1].Value).ToList();
             foreach (var pid in Owned())
-                adb.Shell("kill -2 " + pid, 3000);
+                try
+                {
+                    adb.Shell("kill -2 " + pid, 3000);
+                }
+                catch (AdbFailure e) when (!AdbClient.LinkLost(e.Message)) {/* It may have just ended by itself: the wait below judges. */}
             var stopped = Clock.GetTimestamp();
             var until = DateTime.UtcNow.AddSeconds(15);
             while (Owned().Count > 0)

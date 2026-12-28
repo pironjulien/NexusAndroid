@@ -52,6 +52,19 @@ public sealed class MultiDeviceTests
         Assert.Throws<ArgumentException>(() => adb.ResolveDevice("   "));
     }
 
+    /// <summary>NEXUS_ANDROID_SERIAL took the call to its own phone although the registered one was named.</summary>
+    [Fact]
+    public void NamingTheRegisteredPhoneWinsOverTheForcedSerial()
+    {
+        var adb = TwoPhones();
+        adb.Forced = "OTHER-USB";
+        adb.RequestedSerial = adb.ResolveDevice("Main Phone")?.Serial;
+        Assert.True(adb.EnsureDevice());
+        Assert.Equal("MY-USB", adb.SelectedSerial);
+        adb.Forced = "MY-USB";
+        Assert.Null(adb.ResolveDevice("Main Phone"));
+    }
+
     [Fact]
     public void NamesMatchWithoutAccentsCaseOrSpaces()
     {

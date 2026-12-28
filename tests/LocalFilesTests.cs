@@ -22,7 +22,7 @@ public sealed class LocalFilesTests
         var state = Path.Join(TestPaths.Root, "local-files-" + Guid.NewGuid().ToString("N"));
         var root = Path.Join(state, "map", Hash(adb.Identity)[..12].ToLowerInvariant());
         Directory.CreateDirectory(root);
-        var current = Path.Join(root, "settings-" + Hash("native-index-5|fr-FRversionCode=7lastUpdateTime=fixture|/fixture/settings.apk|12345:fixture|fixture/build")[..16] + ".json");
+        var current = Path.Join(root, "settings-" + Hash("native-index-6|fr-FRversionCode=7lastUpdateTime=fixture|/fixture/settings.apk|12345:fixture|fixture/build")[..16] + ".json");
         var old = Path.Join(root, "settings-0123456789ABCDEF.json");
         if (indexed)
             File.WriteAllText(current, """[{"title": "Notifications", "path": "Settings > Notifications", "key": "notification_badging", "component": "com.android.settings/.Settings", "orphan": false}]""");

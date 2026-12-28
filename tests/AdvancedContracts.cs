@@ -41,7 +41,7 @@ internal static class AdvancedContracts
         void SeedIndex(JsonArray? rows = null)
         {
             Directory.CreateDirectory(DeviceRoot());
-            File.WriteAllText(Path.Join(DeviceRoot(), "settings-" + Hash("native-index-5|fr-FRversionCode=7lastUpdateTime=fixture|/fixture/settings.apk|12345:fixture|fixture/build")[..16] + ".json"), (rows ?? new JsonArray(new JsonObject { ["title"] = "Notifications", ["path"] = "Paramètres > Notifications", ["key"] = "notification_badging", ["component"] = "com.android.settings/.Settings", ["orphan"] = false })).ToJsonString());
+            File.WriteAllText(Path.Join(DeviceRoot(), "settings-" + Hash("native-index-6|fr-FRversionCode=7lastUpdateTime=fixture|/fixture/settings.apk|12345:fixture|fixture/build")[..16] + ".json"), (rows ?? new JsonArray(new JsonObject { ["title"] = "Notifications", ["path"] = "Paramètres > Notifications", ["key"] = "notification_badging", ["component"] = "com.android.settings/.Settings", ["orphan"] = false })).ToJsonString());
         }
         void SetFunction(string schema, string method, bool enabled = true)
         {
@@ -312,7 +312,10 @@ internal static class AdvancedContracts
                 File.WriteAllText(Path.Join(folder, $"fixture-{i:D2}.json"), new JsonObject { ["at"] = now.AddHours(-32 + i).ToString("O"), ["settings"] = new JsonObject { ["system"] = new JsonObject { ["screen_brightness"] = i.ToString(CultureInfo.InvariantCulture) } } }.ToJsonString());
             var result = Text(engine.Execute("map", new JsonObject { ["action"] = "diff", ["since"] = "2h" }));
             Check(result.Contains("screen_brightness: 30 → 130"), "wrong since boundary");
+            Check(result.Contains($"Compared with the snapshot of {now.AddHours(-2):yyyy-MM-dd HH:mm:ss}:"), "snapshot compared not dated");
             Check(Directory.GetFiles(folder, "*.json").Length == 30, "retention unbounded");
+            result = Text(engine.Execute("map", new JsonObject { ["action"] = "diff", ["since"] = "3d" }));
+            Check(result.Contains($"Compared with the snapshot of {now.AddHours(-29):yyyy-MM-dd HH:mm:ss} (none is older than since: oldest one used):"), "shorter period than asked not told: " + result);
             Check((DateTimeOffset)Private("MapCutoff", "13:05", new DateTimeOffset(2026, 10, 29, 14, 0, 0, TimeSpan.FromHours(1)))! == new DateTimeOffset(2026, 10, 29, 13, 5, 0, TimeSpan.FromHours(1)), "time-of-day since broken");
         });
     }
@@ -400,7 +403,7 @@ sealed class DevToolsFixture : IDisposable
     private readonly Task server;
     public int Port { get; }
     public int Evaluations;
-    public bool Exception;
+    public bool Exception, Frozen;
     public DevToolsFixture(string catalogUrl, string actualUrl, string text)
     {
         using var ephemeral = new TcpListener(IPAddress.Loopback, 0);
@@ -433,7 +436,8 @@ sealed class DevToolsFixture : IDisposable
                 Interlocked.Increment(ref Evaluations);
                 var value = new JsonObject { ["title"] = "Fixture article", ["url"] = actualUrl, ["text"] = text, ["links"] = new JsonArray(new JsonArray("Next", "https://example.org/next"), new JsonArray("Unsafe", "javascript:alert(1)")) };
                 var result = Exception ? new JsonObject { ["id"] = 1, ["result"] = new JsonObject { ["exceptionDetails"] = new JsonObject { ["text"] = "refused" } } } : new JsonObject { ["id"] = 1, ["result"] = new JsonObject { ["result"] = new JsonObject { ["value"] = value } } };
-                await socket.SendAsync(Encoding.UTF8.GetBytes(result.ToJsonString()), WebSocketMessageType.Text, true, stop.Token);
+                if (!Frozen)
+                    await socket.SendAsync(Encoding.UTF8.GetBytes(result.ToJsonString()), WebSocketMessageType.Text, true, stop.Token);
                 // Like Chrome, the page keeps the connection until the reader ends it. Aborting right after the reply (the
                 // former `using` disposal) reset the TCP connection, and Windows then discards a reply the engine had not
                 // read yet: on a slow runner the engine saw "connection closed" instead of the page's answer (CI, 30/10).

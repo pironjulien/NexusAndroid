@@ -88,6 +88,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
     private string token = "";
     private string serial = "";
     private readonly byte[] dex = ReadDex();
+    internal string HelperFolder { get; init; } = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusAndroid", "tools");
     private static byte[] ReadDex()
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("nexus-query.dex")!;
@@ -156,9 +157,11 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         var device = adb.PickDevice();
         if (device?.State != "device")
             throw new IOException("No authorized Android device connected");
+        // A failure below must not leave the previous phone's helper under this serial.
+        port = 0;
         serial = device.Serial;
         var listing = adb.RunAdb("forward --list").Stdout;
-        var forwards = Regex.Matches(listing, Regex.Escape(serial) + @" tcp:(\d+) localabstract:" + Prefix + @"-([0-9a-f]{32})").Reverse();
+        var forwards = Regex.Matches(listing, "(?m)^" + Regex.Escape(serial) + @" tcp:(\d+) localabstract:" + Prefix + @"-([0-9a-f]{32})").Reverse();
         foreach (var found in forwards)
         {
             port = int.Parse(found.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -168,10 +171,20 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
                 Request();
                 return;
             }
+            catch (HelperUnreachableException)
+            {
+                // Its helper has ended, and none takes that name again. A slow answer (any other IOException) proves nothing.
+                try
+                {
+                    adb.RunAdb("forward --remove tcp:" + port);
+                }
+                catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException) {/* already gone, or tried again next time */}
+            }
             catch (IOException) {/* stale forward: try the next one */}
             catch (SocketException) {/* stale forward: try the next one */}
         }
-        var local = LocalHelper(Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusAndroid", "tools"));
+        port = 0;
+        var local = LocalHelper(HelperFolder);
         var remote = "/data/local/tmp/" + Prefix + ".dex";
         adb.RunAdb($"push \"{local}\" {remote}");
         token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();

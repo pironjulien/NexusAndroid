@@ -219,7 +219,7 @@ public sealed partial class NativeEngine
             var uri = new UriBuilder(wsAddress) { Host = "127.0.0.1", Port = forward }.Uri;
             using var socket = new ClientWebSocket();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(NativeSafety.Cancellation.Value);
-            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            timeout.CancelAfter(PageAnswer);
             socket.ConnectAsync(uri, timeout.Token).GetAwaiter().GetResult();
             const string script = "(() => ({title:document.title,url:location.href,text:document.body?document.body.innerText:'',links:[...document.querySelectorAll('a[href]')].filter(a=>(a.innerText||'').trim()).slice(0,60).map(a=>[a.innerText.trim().slice(0,80),a.href])}))()";
             var request = new JsonObject { ["id"] = 1, ["method"] = "Runtime.evaluate", ["params"] = new JsonObject { ["expression"] = script, ["returnByValue"] = true } };
@@ -281,8 +281,13 @@ public sealed partial class NativeEngine
                 return Text(page.ToJsonString(Readable));
             }
         }
+        catch (OperationCanceledException) when (!NativeSafety.Cancellation.Value.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The page did not answer in {PageAnswer.TotalSeconds:0} s (Android may have frozen this tab): bring it to the front, then read again");
+        }
         finally { WebRemoveForward(forward); }
     }
+    internal TimeSpan PageAnswer = TimeSpan.FromSeconds(20);
     private int WebForward(string name)
     {
         var output = adb.RunAdb("forward tcp:0 localabstract:" + name).Stdout.Trim();
@@ -514,7 +519,10 @@ public sealed partial class NativeEngine
         var head = $"Masked snapshot saved: {path} · {state["packages"]!.AsObject().Count} apps · {state["permissions"]!.AsObject().Count} sensitive permissions · settings map {index.Count} lines";
         if (Str(args, "action") == "snapshot")
             return Text(head);
-        return Text(head + "\n" + (old.State is null ? "First snapshot of this phone: nothing to compare yet." : MapDiff(old.State, state)));
+        if (old.State is null)
+            return Text(head + "\nFirst snapshot of this phone: nothing to compare yet.");
+        var at = DateTimeOffset.Parse(Str(old.State, "at"), CultureInfo.InvariantCulture);
+        return Text($"{head}\nCompared with the snapshot of {at.ToLocalTime():yyyy-MM-dd HH:mm:ss}{(at > cutoff ? " (none is older than since: oldest one used)" : "")}:\n{MapDiff(old.State, state)}");
     }
     private static string MapDiff(JsonObject before, JsonObject after)
     {
@@ -685,7 +693,7 @@ public sealed partial class NativeEngine
         if (locale.Length == 0)
             locale = "fr-FR";
         var remote = Shell("pm", "path", "com.android.settings").Split('\n').FirstOrDefault(l => l.StartsWith("package:", StringComparison.Ordinal))?.Trim()[8..] ?? throw new IOException("Settings APK not found");
-        var stamp = Hash("native-index-5|" + locale + Regex.Match(version, @"versionCode=\d+").Value + Regex.Match(version, @"lastUpdateTime=[^\r\n]+").Value + "|" + remote + "|" + Shell("stat", "-c", "%s:%Y", remote).Trim() + "|" + Shell("getprop", "ro.build.fingerprint").Trim())[..16];
+        var stamp = Hash("native-index-6|" + locale + Regex.Match(version, @"versionCode=\d+").Value + Regex.Match(version, @"lastUpdateTime=[^\r\n]+").Value + "|" + remote + "|" + Shell("stat", "-c", "%s:%Y", remote).Trim() + "|" + Shell("getprop", "ro.build.fingerprint").Trim())[..16];
         var cached = Path.Join(root, "settings-" + stamp + ".json");
         var apk = Path.Join(root, "settings.apk");
         List<JsonObject> index;
