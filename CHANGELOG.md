@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- `logs` (`kind=recent`): `query` finds words at the end of a line longer than 1,000 characters. They were searched after the cut, so an
+  error could be answered as absent from the log. The line given shows its start, then the words found.
+- `logs` says how many lines it really gives, and how many older ones its 30,000 characters leave out: it announced 40 lines and gave 29.
+
 ## [1.5.2] - 2026-12-27
 
 ### Fixed

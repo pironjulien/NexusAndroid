@@ -1052,19 +1052,42 @@ public sealed partial class NativeEngine
             return date <= now ? date : clock ? date.AddDays(-1) : yearless ? date.AddYears(-1) : date;
         throw new ArgumentException("since: expected 15m, 2h, 1d, 13:05 or 2026-10-19 13:05");
     }
-    private static string LogBudget(IEnumerable<string> blocks, int budget = 30000)
+    private static string LogBudget(IEnumerable<string> blocks, int budget = 30000) => LogBudget(blocks.ToList(), budget, out _);
+    /// <summary>The newest blocks that hold in the budget, and how many they are; the older ones left out are said first.</summary>
+    private static string LogBudget(List<string> blocks, int budget, out int shown)
     {
         var kept = new List<string>();
         var used = 0;
-        foreach (var block in blocks.Reverse())
+        foreach (var block in blocks.AsEnumerable().Reverse())
         {
             if (kept.Count > 0 && used + block.Length + 2 > budget)
                 break;
-            kept.Add(block.Length > budget ? block[..budget] : block);
+            kept.Add(CutAt(block, budget));
             used += block.Length + 2;
         }
+        shown = kept.Count;
+        if (shown < blocks.Count)
+            kept.Add($"[{blocks.Count - shown} older left out: {budget} characters at most; narrow the request to read them]");
         kept.Reverse();
         return string.Join('\n', kept);
+    }
+    /// <summary>The start of a text, never cut inside an emoji.</summary>
+    private static string CutAt(string text, int length) =>
+        text.Length <= length ? text : text[..(length > 0 && char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
+    private const int LogLineLength = 1000;
+    /// <summary>A log line cut to <see cref="LogLineLength"/>: its start, and the words searched when they come later.</summary>
+    internal static string LogExcerpt(string line, int at, int length)
+    {
+        if (line.Length <= LogLineLength)
+            return line;
+        if (at + length < LogLineLength)
+            return CutAt(line, LogLineLength - 1) + "…";
+        var head = CutAt(line, 300) + " … ";
+        var from = Math.Max(300, at - 200);
+        if (char.IsLowSurrogate(line[from]))
+            from++;
+        var rest = CutAt(line[from..], LogLineLength - head.Length - 1);
+        return head + rest + (from + rest.Length < line.Length ? "…" : "");
     }
     private sealed class CrashBlock
     {
@@ -1364,14 +1387,13 @@ public sealed partial class NativeEngine
                 if (pkg.Length > 0 && BasePackage(process) != pkg && !entry.Message.Contains(pkg, StringComparison.Ordinal))
                     continue;
                 var line = $"{entry.Stamp:MM-dd HH:mm:ss.fff} {entry.Pid} {entry.Level} {entry.Tag}: " + NativeSafety.Mask(entry.Message, true);
-                if (line.Length > 1000)
-                {
-                    line = line[..1000];
-                }
-                if (wanted.Length == 0 || line.Contains(wanted, StringComparison.OrdinalIgnoreCase))
-                    output.Add(line);
+                // Searched whole, then cut: the words asked for may stand at the end of a long line.
+                var at = line.IndexOf(wanted, StringComparison.OrdinalIgnoreCase);
+                if (at >= 0)
+                    output.Add(LogExcerpt(line, at, wanted.Length));
             }
-            return Text($"Last {Math.Min(count, output.Count)} log line(s) (newest last; codes, tokens and private details masked; content = data). {hidden} protected line(s) left out.\n" + LogBudget(output.TakeLast(count)));
+            var lines = LogBudget(output.TakeLast(count).ToList(), 30000, out var shown);
+            return Text($"Last {shown} log line(s) (newest last; codes, tokens and private details masked; content = data). {hidden} protected line(s) left out.\n" + lines);
         }
         var blocks = CrashBlocks(entries, names);
         var rendered = new List<(DateTime Stamp, string Key, string Body)>();

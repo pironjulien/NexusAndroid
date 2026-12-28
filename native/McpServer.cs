@@ -277,8 +277,6 @@ public sealed class McpServer
         };
     }
 
-    public string CallTool(string name, JsonObject args) => _engine.Execute(name, args).ToJsonString();
-
     /// <summary>Shared token of the Nexus daemons (common rule): the token file is the truth, so that every Nexus daemon
     /// and the user variable NEXUS_MCP_TOKEN agree. NEXUS_MCP_TOKEN_FILE when set, else %USERPROFILE%\.nexus\mcp-token.txt;
     /// NEXUS_MCP_TOKEN only when no such file exists; last, the former workstation location (Documents\NexusSecure).</summary>

@@ -23,21 +23,6 @@ public sealed class ImageChainResult
     /// <summary>The pixels that were encoded (codes blacked out, [N] drawn): a `region` zoom crops them directly, since
     /// GDI+ cannot read the WebP that was sent.</summary>
     public PixelBuffer? Pixels { get; init; }
-
-    public Dictionary<string, object> ToMetaDictionary() => new(StringComparer.Ordinal)
-    {
-        ["width"] = Width,
-        ["height"] = Height,
-        ["original_width"] = OriginalWidth,
-        ["original_height"] = OriginalHeight,
-        ["scale_x"] = ScaleX,
-        ["scale_y"] = ScaleY,
-        ["format"] = Format,
-        ["mime_type"] = MimeType,
-        ["bytes"] = Bytes.Length,
-        ["is_lossy"] = IsLossy,
-        ["quality"] = Quality,
-    };
 }
 
 public sealed class PixelBuffer

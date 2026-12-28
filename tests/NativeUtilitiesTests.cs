@@ -728,6 +728,53 @@ public sealed class NativeUtilitiesTests
         Assert.DoesNotContain("other app", body);
     }
 
+    /// <summary>The search read the line already cut to 1,000 characters: words further on, or across the cut, were
+    /// answered "0 line", as if the error were not in the log.</summary>
+    [Theory]
+    [InlineData(100)]
+    [InlineData(935)] // across the cut, the time, the pid and the tag included
+    [InlineData(950)]
+    [InlineData(2500)]
+    public void LogsRecentFindsWordsAnywhereInALongLine(int before)
+    {
+        var raw = LogLine("ordinary line") + LogLine(new string('x', before) + " disk quota exceeded " + new string('y', 1500));
+        var body = Success(Call("logs", Json("""{"kind": "recent", "query": "Disk Quota Exceeded"}"""), Logcat(raw)));
+        Assert.Contains("disk quota exceeded", body);
+        Assert.Contains("Last 1 log line(s)", body);
+        Assert.DoesNotContain("ordinary line", body);
+        Assert.InRange(body.Length, 1, 1400);
+    }
+
+    [Fact]
+    public void ALongLogLineIsNeverCutInsideAnEmoji()
+    {
+        for (var before = 0; before < 4; before++)
+        {
+            var line = new string('x', before) + string.Concat(Enumerable.Repeat("😀", 900)) + "needle" + string.Concat(Enumerable.Repeat("😀", 900));
+            foreach (var at in new[] { 0, line.IndexOf("needle", StringComparison.Ordinal) })
+            {
+                var excerpt = NativeEngine.LogExcerpt(line, at, 6);
+                Assert.InRange(excerpt.Length, 900, 1000);
+                Assert.Equal(excerpt, System.Text.Encoding.UTF8.GetString(System.Text.Encoding.UTF8.GetBytes(excerpt)));
+                Assert.Equal(at > 0, excerpt.Contains("needle", StringComparison.Ordinal));
+            }
+        }
+    }
+
+    /// <summary>40 lines were announced and 29 given: the AI took a part of the log for all of it.</summary>
+    [Fact]
+    public void LogsRecentSaysHowManyLinesItReallyGives()
+    {
+        var raw = string.Concat(Enumerable.Range(0, 40).Select(i => LogLine($"entry-{i:D2} " + new string('x', 1500))));
+        var body = Success(Call("logs", Json("""{"kind": "recent", "lines": 40}"""), Logcat(raw)));
+        var given = Count(body, "entry-");
+        Assert.InRange(given, 20, 39);
+        Assert.Contains($"Last {given} log line(s)", body);
+        Assert.Contains($"[{40 - given} older left out", body);
+        Assert.Contains("entry-39", body);
+        Assert.DoesNotContain("entry-00", body);
+    }
+
     [Fact]
     public void AnrsMergeDropboxAndEventsWithoutRevealingProtectedReason()
     {
