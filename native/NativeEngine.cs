@@ -2430,7 +2430,7 @@ public sealed partial class NativeEngine
     {
         if (run.UnstableTarget)
         {
-            run.Reports.Add("Routine not saved: a target has no id, text or description to find it again, or is a point inside a slider or a large area");
+            run.Reports.Add("Routine not saved: a target has no id, text or description to find it again (a masked one is never kept), or is a point inside a slider or a large area");
             return;
         }
         foreach (var saved in run.SavedSteps.OfType<JsonObject>())
@@ -2475,8 +2475,11 @@ public sealed partial class NativeEngine
             catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { NativeJournal.Engine("routine unreadable, not listed", e); }
         return names;
     }
-    // The id of a line read on the image is only its rank. A text such as "3,50" would be replayed as a point.
-    private static string StableTarget(UiElement element) => element.ResourceId.Length > 0 && !element.IsOcr ? "id:" + element.ResourceId : element.RawText.Length > 0 && !IsPoint(element.RawText) ? element.RawText : element.RawDescription.Length > 0 ? "desc:" + element.RawDescription : "";
+    // The id of a line read on the image is only its rank. A text such as "3,50", "[2]" or "id:..." would be replayed as a point,
+    // a rank or an id. A masked text is never written to a file, and would not be found again.
+    private static string StableTarget(UiElement element) => element.ResourceId.Length > 0 && !element.IsOcr ? "id:" + element.ResourceId
+        : element.RawText.Length > 0 && element.Text == element.RawText && !IsPoint(element.RawText) && !Regex.IsMatch(element.RawText, @"^(?:\[\d+\]$|id:|desc:)") ? element.RawText
+        : element.RawDescription.Length > 0 && element.ContentDesc == element.RawDescription ? "desc:" + element.RawDescription : "";
     // After a gesture the app answers within a few frames (dialog, new screen, typed text): read until its effect shows,
     // not merely until something moved (a spinner, a focus ring, the clock came first and the gesture passed for "~").
     // A screen that shows no effect is returned after 600 ms; one that comes back empty is given 1.5 s to redraw.

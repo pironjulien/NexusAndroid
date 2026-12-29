@@ -24,8 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `act`: a routine is not saved when a point aimed inside a slider or a large area, or two points of one element, cannot be found again. It was
   replayed at the centre: another gesture, said done.
 - `act`: a routine finds a word read on the image by its text. It kept the rank of the line, and could press another one.
+- `act`: a routine is not saved when its target is only known by a masked text, which went in clear to its file, or by a text such as `[2]`
+  or `id:...`, replayed as another kind of target.
 - Screen timeout: with several AI apps set to a different `NEXUS_ANDROID_AWAKE_IDLE`, the original value comes back, and 30 minutes
-  chosen by the user meanwhile is kept.
+  chosen by the user meanwhile is kept, even when the link drops while the value is changed.
 - `phone`: with several phones, `kept_awake_until` is given only for the one kept awake.
 - `files`: a phone file whose name holds a character Windows refuses, such as `:`, is copied with `_` in its place. It was refused as a
   sensitive path.
@@ -36,8 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `info`: a list of events or contacts cut short says how many are left out, and from which day for events.
 - `messages`: a text of the user that failed or is still waiting to leave is given as `me (NOT SENT)` or `me (sending)`, a draft as
   `me (draft)`. It was given as written by the contact.
-- `messages`: photos and RCS messages of the same second are no longer lost between two pages.
-- `logs`: an app that freezes twice within a minute, started again in between, has both freezes listed, and `query` finds words at the
+- `messages`: messages of the same second, and conversations of the same date, are no longer lost between two pages: the `before` to give
+  for the next page also names the last one shown.
+- `logs`: an app that freezes twice within a minute has both freezes listed, and `query` finds words at the
   end of a long reason.
 - `look` and `act`: a text holding a character XML refuses (such as U+FFFF) no longer makes the whole screen unreadable.
 - Android 11 and earlier: the phone's state is read directly, without falling back to the slower command each time.

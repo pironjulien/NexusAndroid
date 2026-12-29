@@ -60,7 +60,7 @@ public sealed partial class NativeEngine
     private static readonly int RaisedTimeout = RaisedTimeoutMs(AwakeIdle);
     /// <summary>The value on the phone is the one a server put there, whatever its NEXUS_ANDROID_AWAKE_IDLE. A state left by an
     /// older version does not say which.</summary>
-    private static bool OurTimeout(JsonObject state, int value) => state["raised"]?.GetValue<int>() is { } raised ? value == raised : value == RaisedTimeout || value is 300000 or 1800000;
+    private static bool OurTimeout(JsonObject state, int value) => state["raised"]?.GetValue<int>() is { } raised ? value == raised || value == state["raising"]?.GetValue<int>() : value == RaisedTimeout || value is 300000 or 1800000;
     private JsonObject ReadAwakeState()
     {
         try
@@ -237,7 +237,9 @@ public sealed partial class NativeEngine
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
             state["active"] = true;
             state["original"] = original;
-            state["raised"] = RaisedTimeout;
+            // Until the phone has taken the new value, it may hold either one.
+            state["raised"] = current;
+            state["raising"] = RaisedTimeout;
             state[nameof(last)] = now;
             state["poked"] = now;
             state["pid"] = Environment.ProcessId;
@@ -246,6 +248,9 @@ public sealed partial class NativeEngine
             WriteAwakeState(state);
             if (current != RaisedTimeout)
                 Shell("settings", "put", "system", "screen_off_timeout", RaisedTimeout.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            state["raised"] = RaisedTimeout;
+            state.Remove("raising");
+            WriteAwakeState(state);
             timeoutRead[stateDevice] = DateTime.UtcNow;
             awakeTimer ??= new Timer(_ => RestoreAwake(), null, TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
             awakeTimer.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
@@ -379,6 +384,7 @@ public sealed partial class NativeEngine
         state["active"] = false;
         state.Remove("original");
         state.Remove("raised");
+        state.Remove("raising");
         timeoutRead.Clear();
         WriteAwakeState(state);
         AwakeRetries = 0;

@@ -868,6 +868,40 @@ public sealed partial class ActReportTests
         finally { Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", keep); }
     }
 
+    /// <summary>The value of another server is still on the phone when ours could not be put: it passed for the user's choice, and
+    /// stayed.</summary>
+    [Theory]
+    [InlineData(false, 660000, "30000")]
+    [InlineData(true, 660000, "30000")]
+    [InlineData(false, 30000, "30000")]
+    [InlineData(false, 1800000, "1800000")]
+    public void ATimeoutThatCouldNotBeRaisedStillComesBack(bool arrived, int now, string restored)
+    {
+        var keep = Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE");
+        Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", null);
+        try
+        {
+            var (engine, _, adb, state) = Start((inputs, _) => Screen(Open, Node("Tap " + inputs, 0, 0, 1080, 100)));
+            Directory.CreateDirectory(state);
+            var last = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 30;
+            File.WriteAllText(Path.Join(state, "awake.json"), $$"""{"active":true,"original":30000,"raised":660000,"phone":"fixture-hardware","last":{{last}},"poked":{{last}},"pid":1,"serial":"fixture-device"}""");
+            adb.Timeout = now.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            adb.Answer = command =>
+            {
+                if (command != "settings put system screen_off_timeout 300000")
+                    return null;
+                if (arrived)
+                    adb.Timeout = "300000";
+                throw new IOException("device offline");
+            };
+            Act(engine, """[{"do": "tap", "target": "Open"}]""");
+            Assert.Equal(arrived ? "300000" : now.ToString(System.Globalization.CultureInfo.InvariantCulture), adb.Timeout);
+            engine.Shutdown();
+            Assert.Equal(restored, adb.Timeout);
+        }
+        finally { Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", keep); }
+    }
+
     [Fact]
     public void AScrollCutByTheLinkIsUnknownNotFailed()
     {
@@ -1106,6 +1140,29 @@ public sealed partial class ActReportTests
         adb.Commands.Clear();
         engine.Execute("act", new JsonObject { ["routine"] = "play" });
         Assert.Equal("input tap 550 1250", adb.Sent.Last());
+    }
+
+    [Theory]
+    // A masked text went in clear to the file; the others were replayed as another kind of target.
+    [InlineData("Card 4111 1111 1111 1111", false)]
+    [InlineData("[2]", false)]
+    [InlineData("id:play", false)]
+    [InlineData("desc:Play", false)]
+    [InlineData("3,50", false)]
+    [InlineData("Level [2]", true)]
+    public void ARoutineKeepsATextOnlyWhenItNamesItsTargetAgain(string words, bool saved)
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        foreach (var image in new[] { true, false })
+        {
+            var (engine, _, adb, state) = Start((inputs, _) => image ? Screen(Page) with { Image = picture } : Screen(Page, Node(words, 400, 900, 700, 1000, id: ""), Node("Tap " + inputs, 0, 0, 1080, 100)));
+            if (image)
+                engine.OcrReader = _ => [new(words, 400, 900, 700, 1000), new("Tap " + adb.Sent.Count(), 400, 300, 700, 400)];
+            engine.Execute("look", new JsonObject { ["show"] = "both" });
+            var report = Text(engine.Execute("act", new JsonObject { ["steps"] = JsonNode.Parse("""[{"do": "tap", "target": "550,950"}, {"do": "wait", "text": "Tap 1"}]"""), ["remember"] = "words" }));
+            Assert.Contains(saved ? "Routine saved" : "Routine not saved", report);
+            Assert.Equal(saved, File.Exists(Path.Join(state, "routine-words.json")));
+        }
     }
 
     [Theory]

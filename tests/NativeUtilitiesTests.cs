@@ -78,7 +78,7 @@ public sealed class NativeUtilitiesTests
         Assert.DoesNotContain("[9]", body);
         Assert.Contains("hidden in the app", body);
         // With its offset: without it, the hour that comes twice in autumn was read back an hour too late.
-        Assert.Matches(@"messages\(before=""[\d-]+T[\d:.]+[+-]\d\d:\d\d""\)", body);
+        Assert.Matches(@"messages\(before=""[\d-]+T[\d:.]+[+-]\d\d:\d\d#8""\)", body);
         var query = QueryCalls(result).First(row => row["uri"]!.ToString() == ThreadUri);
         Assert.Equal("message_count>0 AND date<2001", query["where"]!.ToString());
     }
@@ -250,23 +250,69 @@ public sealed class NativeUtilitiesTests
         return fixture;
     }
 
-    /// <summary>MMS/RCS are dated to the second and the next page starts strictly before a date: the rest of a second cut
-    /// by the page was on no page.</summary>
-    [Fact]
-    public void MessagesOfOneSecondAreNeverSplitBetweenTwoPages()
+    private static string AllPages(int limit, JsonObject fixture, JsonObject args)
     {
-        var body = Success(Call("messages", Json("""{"conversation": 7, "limit": 3, "images": 0}"""), SameSecond(9, 8, 5, 5, 5)));
-        Assert.Contains("photo1.", body);
-        Assert.Contains("photo2.", body);
-        Assert.DoesNotContain("photo3.", body);
-        var next = Regex.Match(body, "before=\"([^\"]+)\"").Groups[1].Value;
-        body = Success(Call("messages", new JsonObject { ["conversation"] = 7, ["limit"] = 3, ["images"] = 0, ["before"] = next }, SameSecond(9, 8, 5, 5, 5)));
-        Assert.All(new[] { "photo3.", "photo4.", "photo5." }, photo => Assert.Contains(photo, body));
-        Assert.DoesNotContain("same date", body);
-        // More of them than the page holds: said, never lost in silence.
-        body = Success(Call("messages", Json("""{"conversation": 7, "limit": 2, "images": 0}"""), SameSecond(5, 5, 5)));
-        Assert.Contains("photo2.", body);
-        Assert.Contains("a larger limit shows them", body);
+        var (all, next) = ("", "");
+        for (var page = 0; page < 20; page++)
+        {
+            var asked = args.DeepClone().AsObject();
+            asked["limit"] = limit;
+            if (next.Length > 0)
+                asked["before"] = next;
+            var body = Success(Call("messages", asked, fixture.DeepClone().AsObject()));
+            all = body + "\n" + all;
+            next = Regex.Match(body, "before=\"([^\"]+)\"").Groups[1].Value;
+            if (next.Length == 0)
+                return all;
+        }
+        throw new InvalidOperationException("the pages never end");
+    }
+
+    /// <summary>MMS/RCS are dated to the second and the next page started strictly before a date: the rest of a second cut
+    /// by the page, or by its size whatever the limit, was on no page.</summary>
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 0)]
+    [InlineData(3, 0)]
+    [InlineData(500, 25000)]
+    public void EachMessageOfOneSecondIsOnOnePage(int limit, int length)
+    {
+        var fixture = SameSecond(9, 8, 5, 5, 5, 4);
+        foreach (var part in Queries(fixture)["content://mms/part"]!.AsArray())
+            part!["text"] = part["text"] + string.Concat(Enumerable.Repeat("long text ", length / 10));
+        // An SMS of this very second, and one within it.
+        Queries(fixture)["content://sms"] = JsonNode.Parse("""
+            [{"_id": "3", "thread_id": "7", "date": "5000", "body": "text1.", "type": "1"}, {"_id": "4", "thread_id": "7", "date": "5000", "body": "text2.", "type": "1"},
+             {"_id": "5", "thread_id": "7", "date": "5400", "body": "text3.", "type": "1"}]
+            """);
+        var all = AllPages(limit, fixture, Json("""{"conversation": 7, "images": 0}"""));
+        Assert.All(new[] { "photo1.", "photo2.", "photo3.", "photo4.", "photo5.", "photo6.", "text1.", "text2.", "text3." }, text => Assert.Equal(1, Count(all, text)));
+        // The oldest first, the same order whatever the pages.
+        Assert.Equal(["photo6.", "photo3.", "photo4.", "photo5.", "text1.", "text2.", "text3.", "photo2.", "photo1."], Regex.Matches(all, @"(?:photo|text)\d\.").Select(m => m.Value));
+    }
+
+    /// <summary>The phone itself cuts the page (LIMIT): what it is asked must hold the rest of the second.</summary>
+    [Theory]
+    [InlineData("5000", "date<5000", "date<5")]
+    [InlineData("5000#sms3", "(date<5000 OR date=5000 AND _id<3)", "date<6")]
+    [InlineData("5000#mms3", "date<5000", "(date<5 OR date=5 AND _id<3)")]
+    [InlineData("5400#sms3", "(date<5400 OR date=5400 AND _id<3)", "date<6")]
+    public void TheNextPageAsksThePhoneForTheRestOfItsDate(string before, string sms, string mms)
+    {
+        var calls = QueryCalls(Call("messages", new JsonObject { ["conversation"] = 7, ["images"] = 0, ["before"] = before }, Conversations()));
+        Assert.Equal("thread_id=7 AND " + sms, calls.First(c => c["uri"]!.ToString() == "content://sms")["where"]!.ToString());
+        Assert.Equal("thread_id=7 AND " + mms, calls.First(c => c["uri"]!.ToString() == "content://mms")["where"]!.ToString());
+        Assert.All(calls.Where(c => c["uri"]!.ToString() is "content://sms" or "content://mms"), c => Assert.StartsWith("date DESC, _id DESC LIMIT ", c["sort"]!.ToString()));
+    }
+
+    [Fact]
+    public void EachConversationOfOneDateIsOnOnePage()
+    {
+        var fixture = Conversations();
+        foreach (var row in Queries(fixture)[ThreadUri]!.AsArray())
+            (row!["date"], row["message_count"]) = ("2000", "1");
+        var all = AllPages(1, fixture, []);
+        Assert.All(new[] { "[7]", "[8]", "[9]" }, thread => Assert.Equal(1, Count(all, thread)));
     }
 
     private static JsonObject ImageFixture(byte[] data)
@@ -883,6 +929,24 @@ public sealed class NativeUtilitiesTests
             var body = Success(Call("logs", Json("""{"kind": "anr"}"""), new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = dropped, ["logcat"] = events } }));
             Assert.Equal(1, Count(body, "first freeze"));
             Assert.Equal(1, Count(body, "second freeze"));
+        }
+    }
+
+    /// <summary>One entry of the drop box stood for every freeze within the minute.</summary>
+    [Theory]
+    [InlineData("321", "321", true)]
+    [InlineData("321", "654", false)]
+    [InlineData("321", "654", true)]
+    public void AnEntryOfTheDropBoxStandsForOneFreezeOnly(string first, string second, bool pid)
+    {
+        var events = LogLine($"[0,{first},com.example.app,1,first freeze]", tag: "am_anr", time: "13:00:00.000") + LogLine($"[0,{second},com.example.app,1,second freeze]", tag: "am_anr", time: "13:00:40.000");
+        foreach (var (at, kept, other) in new[] { ("13:00:02", "first freeze", "second freeze"), ("13:00:41", "second freeze", "first freeze") })
+        {
+            var drop = $"2026-10-29 {at} data_app_anr (text, 123 bytes)\nProcess: com.example.app\n" + (pid ? $"PID: {(kept == "first freeze" ? first : second)}\n" : "") + "Subject: from the drop box\n";
+            var body = Success(Call("logs", Json("""{"kind": "anr"}"""), new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = drop, ["logcat"] = events } }));
+            Assert.Equal(1, Count(body, "from the drop box"));
+            Assert.Equal(1, Count(body, other));
+            Assert.DoesNotContain(kept, body);
         }
     }
 
