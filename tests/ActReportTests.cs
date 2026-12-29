@@ -902,6 +902,42 @@ public sealed partial class ActReportTests
         finally { Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", keep); }
     }
 
+    /// <summary>First gesture of the server, the phone took the value and the link dropped before its answer: no timer was running, and
+    /// the timeout stayed raised until another call.</summary>
+    [Fact]
+    public void ATimeoutRaisedByACutCommandComesBackWithoutAnotherCall()
+    {
+        var keep = Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE");
+        Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", null);
+        try
+        {
+            var (engine, _, adb, state) = Start((inputs, _) => Screen(Open, Node("Tap " + inputs, 0, 0, 1080, 100)));
+            var gone = false;
+            adb.Answer = command =>
+            {
+                if (command == "settings put system screen_off_timeout 300000")
+                {
+                    adb.Timeout = "300000";
+                    gone = true;
+                }
+                return gone ? throw new IOException("device offline") : null;
+            };
+            Assert.False(engine.AwakeTimerSet);
+            Act(engine, """[{"do": "tap", "target": "Open"}]""");
+            Assert.Equal("300000", adb.Timeout);
+            Assert.True(engine.AwakeTimerSet);
+            gone = false;
+            // What the timer runs once the idle delay is over.
+            var file = Path.Join(state, "awake.json");
+            var saved = JsonNode.Parse(File.ReadAllText(file))!;
+            saved["last"] = 0;
+            File.WriteAllText(file, saved.ToJsonString());
+            engine.RestoreAwake();
+            Assert.Equal("30000", adb.Timeout);
+        }
+        finally { Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", keep); }
+    }
+
     [Fact]
     public void AScrollCutByTheLinkIsUnknownNotFailed()
     {
@@ -1149,6 +1185,7 @@ public sealed partial class ActReportTests
     [InlineData("id:play", false)]
     [InlineData("desc:Play", false)]
     [InlineData("3,50", false)]
+    [InlineData(" ", false)]
     [InlineData("Level [2]", true)]
     public void ARoutineKeepsATextOnlyWhenItNamesItsTargetAgain(string words, bool saved)
     {

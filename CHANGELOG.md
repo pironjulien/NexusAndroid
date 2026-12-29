@@ -25,9 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   replayed at the centre: another gesture, said done.
 - `act`: a routine finds a word read on the image by its text. It kept the rank of the line, and could press another one.
 - `act`: a routine is not saved when its target is only known by a masked text, which went in clear to its file, or by a text such as `[2]`
-  or `id:...`, replayed as another kind of target.
+  or `id:...`, replayed as another kind of target, or made of spaces only.
 - Screen timeout: with several AI apps set to a different `NEXUS_ANDROID_AWAKE_IDLE`, the original value comes back, and 30 minutes
-  chosen by the user meanwhile is kept, even when the link drops while the value is changed.
+  chosen by the user meanwhile is kept, even when the link drops while the value is changed. In that case too, the server
+  tries to put the original value back after the idle delay, without waiting for another call.
 - `phone`: with several phones, `kept_awake_until` is given only for the one kept awake.
 - `files`: a phone file whose name holds a character Windows refuses, such as `:`, is copied with `_` in its place. It was refused as a
   sensitive path.
@@ -41,7 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `messages`: messages of the same second, and conversations of the same date, are no longer lost between two pages: the `before` to give
   for the next page also names the last one shown.
 - `logs`: an app that freezes twice within a minute has both freezes listed, and `query` finds words at the
-  end of a long reason.
+  end of a long reason. A freeze is left out as a duplicate only when Android's drop box holds a later entry with the same reason; in
+  doubt both are listed.
 - `look` and `act`: a text holding a character XML refuses (such as U+FFFF) no longer makes the whole screen unreadable.
 - Android 11 and earlier: the phone's state is read directly, without falling back to the slower command each time.
 - `act`: a `zoom` that cannot start no longer leaves an adb port forward behind.

@@ -1467,24 +1467,24 @@ public sealed partial class NativeEngine
                 reason = line[9..].Trim();
         }
         Keep();
-        var dropped = records.Count;
+        // Android writes the event when the app freezes, then its entry in the drop box, with the same reason, once the traces are
+        // collected. An event is left out only for an entry of its own that follows it and says the same; in doubt both are given.
+        var entries = records.ToList();
         foreach (var entry in ParseLogs(Shell("logcat", "-d", "-b", "events", "-v", "threadtime", "-v", "year", "-s", "am_anr"), year))
         {
             var m = Regex.Match(entry.Message, @"\[\d+,(\d+),([^,\]]+),[^,\]]*,(.*)\]\s*$");
-            if (m.Success)
-                records.Add(new(entry.Stamp, m.Groups[2].Value, m.Groups[1].Value, m.Groups[3].Value));
+            if (!m.Success)
+                continue;
+            // In whole seconds, like the drop box.
+            var freeze = new AnrRecord(entry.Stamp.AddTicks(-(entry.Stamp.Ticks % TimeSpan.TicksPerSecond)), m.Groups[2].Value, m.Groups[1].Value, m.Groups[3].Value.Trim());
+            var told = entries.FindIndex(r => r.Process == freeze.Process && (r.Pid.Length == 0 || r.Pid == freeze.Pid) && r.Reason == freeze.Reason && r.Stamp >= freeze.Stamp && r.Stamp <= freeze.Stamp.AddSeconds(60));
+            if (told >= 0)
+                entries.RemoveAt(told);
+            else
+                records.Add(freeze);
         }
-        // The same ANR told by both sources, the nearest first: each entry of the drop box stands for one event only, and an app
-        // that freezes again within the minute has another one.
-        var told = new HashSet<int>();
-        foreach (var (entry, freeze) in Enumerable.Range(0, dropped).SelectMany(d => Enumerable.Range(dropped, records.Count - dropped).Select(e => (Drop: d, Event: e)))
-            .Where(p => records[p.Drop].Process == records[p.Event].Process && (records[p.Drop].Pid.Length == 0 || records[p.Drop].Pid == records[p.Event].Pid) && Apart(p) <= 60)
-            .OrderBy(p => records[p.Drop].Pid.Length == 0).ThenBy(Apart).ToList())
-            if (!told.Contains(entry) && !told.Contains(freeze))
-                told.UnionWith([entry, freeze]);
-        double Apart((int Drop, int Event) p) => Math.Abs((records[p.Drop].Stamp - records[p.Event].Stamp).TotalSeconds);
         var lines = new List<string>();
-        foreach (var record in records.Where((_, i) => i < dropped || !told.Contains(i)).OrderBy(r => r.Stamp).Where(r => (pkg.Length == 0 || BasePackage(r.Process) == pkg) && (since is null || r.Stamp >= since)))
+        foreach (var record in records.OrderBy(r => r.Stamp).Where(r => (pkg.Length == 0 || BasePackage(r.Process) == pkg) && (since is null || r.Stamp >= since)))
         {
             var detail = AndroidPolicy.IsProtectedPackage(BasePackage(record.Process)) ? "protected app: reason not shown" : NativeSafety.Mask(record.Reason, true);
             var line = $"{record.Stamp:MM-dd HH:mm:ss} {record.Process} (pid {record.Pid}): {detail}";

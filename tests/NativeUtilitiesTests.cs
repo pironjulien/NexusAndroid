@@ -910,7 +910,7 @@ public sealed class NativeUtilitiesTests
     [Fact]
     public void AnrsMergeDropboxAndEventsWithoutRevealingProtectedReason()
     {
-        const string drop = "2026-10-29 13:00:00 data_app_anr (text, 123 bytes)\nProcess: com.revolut.revolut\nPID: 321\nSubject: SyntheticAccountBalance\n";
+        const string drop = "2026-10-29 13:00:25 data_app_anr (text, 123 bytes)\nProcess: com.revolut.revolut\nPID: 321\nSubject: SyntheticAccountBalance\n";
         var anrEvent = LogLine("[0,321,com.revolut.revolut,1,SyntheticAccountBalance]", tag: "am_anr", time: "13:00:20.000");
         var body = Success(Call("logs", Json("""{"kind": "anr"}"""), new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = drop, ["logcat"] = anrEvent } }));
         Assert.Equal(1, Count(body, "com.revolut.revolut"));
@@ -942,12 +942,33 @@ public sealed class NativeUtilitiesTests
         var events = LogLine($"[0,{first},com.example.app,1,first freeze]", tag: "am_anr", time: "13:00:00.000") + LogLine($"[0,{second},com.example.app,1,second freeze]", tag: "am_anr", time: "13:00:40.000");
         foreach (var (at, kept, other) in new[] { ("13:00:02", "first freeze", "second freeze"), ("13:00:41", "second freeze", "first freeze") })
         {
-            var drop = $"2026-10-29 {at} data_app_anr (text, 123 bytes)\nProcess: com.example.app\n" + (pid ? $"PID: {(kept == "first freeze" ? first : second)}\n" : "") + "Subject: from the drop box\n";
+            var drop = $"2026-10-29 {at} data_app_anr (text, 123 bytes)\nProcess: com.example.app\n" + (pid ? $"PID: {(kept == "first freeze" ? first : second)}\n" : "") + $"Subject: {kept}\n";
             var body = Success(Call("logs", Json("""{"kind": "anr"}"""), new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = drop, ["logcat"] = events } }));
-            Assert.Equal(1, Count(body, "from the drop box"));
+            Assert.Equal(1, Count(body, kept));
+            Assert.Contains($"{at} com.example.app", body);
             Assert.Equal(1, Count(body, other));
-            Assert.DoesNotContain(kept, body);
         }
+    }
+
+    /// <summary>The nearest freeze passed for the one of the drop box, whatever its reason and even when it came later: it was hidden.
+    /// In doubt both are given.</summary>
+    [Theory]
+    [InlineData("reason A", "reason B", "13:00:25", "reason A", "", 1, 1)]
+    [InlineData("reason A", "reason B", "13:00:25", "reason A", "13:00:30", 0, 1)]
+    [InlineData("reason A", "reason B", "13:00:45", "reason A", "", 1, 1)]
+    // The same reason twice: the later one is not in the drop box yet.
+    [InlineData("reason B", "reason B", "13:00:25", "reason B", "13:00:30", 0, 1)]
+    [InlineData("reason B", "reason B", "13:00:25", "reason B", "", 0, 2)]
+    [InlineData("reason A", "reason B", "13:00:40", "reason B", "13:00:40", 0, 1)]
+    // No reason in the drop box: nothing says which freeze it tells.
+    [InlineData("reason A", "reason B", "13:00:41", "", "", 1, 1)]
+    public void AFreezeIsNeverHiddenByTheEntryOfAnother(string first, string second, string at, string subject, string since, int a, int b)
+    {
+        var events = LogLine($"[0,321,com.example.app,1,{first}]", tag: "am_anr", time: "13:00:00.000") + LogLine($"[0,321,com.example.app,1,{second}]", tag: "am_anr", time: "13:00:40.500");
+        var drop = $"2026-10-29 {at} data_app_anr (text, 123 bytes)\nProcess: com.example.app\nPID: 321\n" + (subject.Length > 0 ? $"Subject: {subject}\n" : "");
+        var args = new JsonObject { ["kind"] = "anr", ["since"] = since.Length > 0 ? "2026-10-29 " + since : "" };
+        var body = Success(Call("logs", args, new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = drop, ["logcat"] = events } }));
+        Assert.Equal((a, b), (Count(body, "reason A"), Count(body, "reason B")));
     }
 
     [Fact]

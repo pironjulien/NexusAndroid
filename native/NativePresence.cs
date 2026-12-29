@@ -246,14 +246,15 @@ public sealed partial class NativeEngine
             state["serial"] = adb.SelectedSerial;
             state["phone"] = OperationHardwareIdentity();
             WriteAwakeState(state);
+            // Before the phone is asked: it may take the value although the link drops before its answer.
+            awakeTimer ??= new Timer(_ => RestoreAwake(), null, TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
+            awakeTimer.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
             if (current != RaisedTimeout)
                 Shell("settings", "put", "system", "screen_off_timeout", RaisedTimeout.ToString(System.Globalization.CultureInfo.InvariantCulture));
             state["raised"] = RaisedTimeout;
             state.Remove("raising");
             WriteAwakeState(state);
             timeoutRead[stateDevice] = DateTime.UtcNow;
-            awakeTimer ??= new Timer(_ => RestoreAwake(), null, TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
-            awakeTimer.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException) { presenceWarning += " Could not keep screen awake: " + NativeSafety.Mask(e.Message); }
     }
@@ -315,6 +316,7 @@ public sealed partial class NativeEngine
         awakeTimer?.Change(wait, Timeout.InfiniteTimeSpan);
     }
     internal int AwakeRetries { get; private set; }
+    internal bool AwakeTimerSet => awakeTimer is not null;
     internal static double AwakeRetrySeconds(double idle, int failed) => Math.Max(idle, Math.Min(900, idle * Math.Pow(2, failed)));
     /// <summary>A restore RestoreExpiredAwake would run now: active, expired (or this process's own at shutdown).</summary>
     private static bool AwakeDue(JsonObject state, bool forceOwn) => state["active"]?.GetValue<bool>() == true
