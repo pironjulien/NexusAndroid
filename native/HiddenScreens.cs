@@ -1,0 +1,363 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+
+namespace NexusAndroid;
+
+/// <summary>Work out of sight: an app opened on a hidden screen of the phone (phone/HiddenScreen.java), one per session,
+/// while the user keeps their own. look and act follow the session there until it is closed; every guard, mask and accord
+/// judges that screen exactly as it judges the user's.</summary>
+public sealed partial class NativeEngine
+{
+    /// <summary>The call works on the hidden screen of its session, never on the user's (set under the gate, for one call).</summary>
+    private bool hidden;
+    /// <summary>Which one, for a client without a session of its own (stateless HTTP): the conversations of an AI app share one key there.
+    /// Empty otherwise.</summary>
+    private string hiddenId = "";
+    /// <summary>The control the step was judged on: asleep, the phone takes its accessibility action in place of the touch.</summary>
+    private UiElement? pressing;
+    // The hidden screens opened, by session and phone, and when each was last used. Kept in a file too: the engine is replaced while the
+    // AI apps go on, and a session that lost its hidden screen must not find itself on the user's.
+    private Dictionary<string, DateTimeOffset>? hiddenKept;
+    // Written down for long: an entry only makes a session that comes back hear that its screen is closed.
+    private static readonly TimeSpan HiddenRemembered = TimeSpan.FromDays(7), HiddenRecent = TimeSpan.FromMinutes(30);
+    private readonly Dictionary<string, DateTimeOffset> hiddenWritten = [];
+    // An app started while the phone sleeps takes longer to draw its first page.
+    private const int HiddenArrivalSeconds = 10;
+    private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to look and act" : " · background screen (the user does not see it)";
+    private static bool Stateless => NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) == true;
+    private string HiddenBase => (NativeSafety.Session.Value ?? "stdio") + "\0" + stateDevice;
+    private string HiddenKey => HiddenBase + (hiddenId.Length > 0 ? "\0" + hiddenId : "");
+    // Says nothing of the session to the phone.
+    private string HiddenName => HiddenNameOf(HiddenKey);
+    private static string HiddenNameOf(string key) => Hash(key)[..16];
+    /// <summary>What was last known of the site shown by a browser holds for one screen: the user's bank and the page of an agent are two
+    /// windows of the same app.</summary>
+    private string SiteScope => hidden ? stateDevice + "\0" + HiddenName : stateDevice;
+    private string HiddenFile => Path.Join(stateRoot, "hidden-screens.json");
+    private Dictionary<string, DateTimeOffset> HiddenOpen() => hiddenKept ??= HiddenWritten();
+    private Dictionary<string, DateTimeOffset> HiddenWritten()
+    {
+        var written = new Dictionary<string, DateTimeOffset>();
+        try
+        {
+            if (File.Exists(HiddenFile) && JsonNode.Parse(File.ReadAllText(HiddenFile)) is JsonObject saved)
+                foreach (var (key, used) in saved)
+                    if (DateTimeOffset.FromUnixTimeSeconds(used!.GetValue<long>()) is var at && DateTimeOffset.UtcNow - at < HiddenRemembered)
+                        written[key] = at;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or FormatException) { NativeJournal.EngineOnce("background screens of another engine unknown", e); }
+        return written;
+    }
+    private void KeepHidden(string key, bool open)
+    {
+        var known = HiddenOpen();
+        var fresh = known.ContainsKey(key) && hiddenWritten.TryGetValue(key, out var at) && DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(1);
+        if (open)
+            known[key] = DateTimeOffset.UtcNow;
+        else
+            known.Remove(key);
+        if (open && fresh)
+            return;
+        // Shared by every engine of the PC: read again, one key changed, replaced as a whole.
+        var written = HiddenWritten();
+        if (open)
+            written[key] = known[key];
+        else
+            written.Remove(key);
+        var temporary = HiddenFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, new JsonObject(written.Select(k => KeyValuePair.Create(k.Key, (JsonNode?)JsonValue.Create(k.Value.ToUnixTimeSeconds())))).ToJsonString());
+            File.Move(temporary, HiddenFile, true);
+            hiddenWritten[key] = DateTimeOffset.UtcNow;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            NativeJournal.EngineOnce("background screens not written down", e);
+            File.Delete(temporary);
+        }
+    }
+    private bool OnHidden(string tool, JsonObject args)
+    {
+        // map(action="open") opens a page as launch does; web reads the page of the app one works in.
+        var opens = tool is "launch" or "draft" || tool is "map" or "phone_map" && Str(args, "action") == "open";
+        if (!opens && tool is not ("look" or "act" or "web"))
+            return false;
+        var asked = Str(args, "screen");
+        if (asked is not ("" or "background" or "phone") && !System.Text.RegularExpressions.Regex.IsMatch(asked, @"^b[0-9a-f]{6}\z"))
+            throw new ArgumentException("screen: background, phone, or the name of a background screen as launch gave it");
+        if (Stateless && asked.StartsWith('b') && asked != "background")
+            hiddenId = asked;
+        if (opens)
+        {
+            if (asked != "phone")
+            {
+                if (Stateless && hiddenId.Length == 0 && query.HasHidden)
+                    hiddenId = "b" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3));
+                // Before anything can refuse it: the steps meant for an app that did not open must not go to the user's screen.
+                if (query.HasHidden)
+                    KeepHidden(HiddenKey, open: true);
+                return query.HasHidden;
+            }
+            // The work moves to the user's screen: look and act follow it there.
+            if (!Stateless && HiddenOpen().ContainsKey(HiddenKey))
+                CloseHidden();
+            return false;
+        }
+        if (asked == "phone")
+            return false;
+        if (HiddenOpen().ContainsKey(HiddenKey))
+        {
+            KeepHidden(HiddenKey, open: true);
+            return true;
+        }
+        if (hiddenId.Length > 0)
+            throw new HiddenClosedException();
+        var mine = Stateless ? HiddenOpen().Where(k => k.Key.StartsWith(HiddenBase + "\0", StringComparison.Ordinal) && DateTimeOffset.UtcNow - k.Value < HiddenRecent).Select(k => k.Key.Split('\0')[^1]).ToList() : [];
+        if (mine.Count > 0)
+            throw new InvalidOperationException($"Which screen? Give screen=\"{string.Join("\" or \"", mine)}\" (the background screen your launch named; others belong to other conversations), or screen=\"phone\" for the user's own");
+        if (asked == "background")
+            throw new InvalidOperationException("Nothing is open in the background in this session: launch(app) opens it there first");
+        // A session that has seen nothing yet may follow one that worked in the background: a client opens a new one by itself when the
+        // service has restarted, and its next step would go to the user's screen.
+        if (tool == "act" && query.HasHidden && !sessions.ContainsKey(HiddenBase))
+            throw new InvalidOperationException("This session has no screen yet: nothing sent. launch(app) opens one in the background; look, or screen=\"phone\", is for the user's own");
+        return false;
+    }
+    /// <summary>A hidden screen that went away stays the one of its session: every call says so until launch opens another or
+    /// screen="phone" is asked for. Falling back to the user's screen would press there what was aimed at the other.</summary>
+    private NativeScreen Shot(bool image) => hidden ? query.HiddenScreen(HiddenName, image) : query.Screen(image);
+    /// <summary>A page that slides in on the hidden screen is first read where nobody could press it, outside. On the user's screen
+    /// the places are those of the glass at once.</summary>
+    private bool Placed(NativeScreen screen) => !hidden || !HasTree(screen) || ScreenParser.ParseXml(screen.Xml).Any(e => e.Right > e.Left && e.Bottom > e.Top);
+    /// <summary>What there is to say besides the result, said once.</summary>
+    private string Warning()
+    {
+        var said = presenceWarning.Length > 0 ? " ⚠" + presenceWarning : "";
+        presenceWarning = "";
+        return said;
+    }
+    private void CloseHidden()
+    {
+        query.HiddenClose(HiddenName);
+        KeepHidden(HiddenKey, open: false);
+    }
+    /// <summary>The conversation is over: its apps go back behind the user's screen. On the phone in use alone; another one, or one that
+    /// does not answer, closes them after its 20 minutes. Its entry stays: an expired session can come back under the same id, and must
+    /// hear that its screen is closed.</summary>
+    private void CloseHiddenOf(string session)
+    {
+        foreach (var key in HiddenOpen().Keys.Where(k => k.StartsWith(session + "\0", StringComparison.Ordinal)).ToList())
+        {
+            try
+            {
+                query.HiddenClose(HiddenNameOf(key));
+            }
+            catch (Exception e) when (NativeSafety.Recoverable(e)) { NativeJournal.Engine("background screen left to close by itself", e); }
+        }
+    }
+    /// <summary>Starts an activity where the call works. On the user's screen: once they have left the phone, its trusted lock
+    /// lifted; Held says that a lock screen stayed. Unseen: none of that matters, and a phone that has no hidden screen
+    /// falls back to the user's.</summary>
+    /// <param name="command">am start -W and its arguments.</param>
+    private (string Output, bool Held, NativeScreen Screen) StartActivity(List<string> command, string package)
+    {
+        var fallback = "";
+        if (hidden)
+            try
+            {
+                NativeSafety.StopGuard();
+                NativeJournal.Via("helper:hidden");
+                var said = query.HiddenStart(HiddenName, package, [.. command.Skip(2)]);
+                return (said, false, new("mWakefulness=Awake\nisKeyguardShowing=false", "<hierarchy/>", 0, 0, null));
+            }
+            catch (HiddenUnsupportedException e)
+            {
+                KeepHidden(HiddenKey, open: false);
+                hidden = false;
+                NativeJournal.Engine("no background screen on this phone, the user's is used", e);
+                fallback = " This phone has no background screen (Android 14 or later needed): opened on the user's screen.";
+            }
+        var screen = Read();
+        WaitForOwner(screen);
+        screen = LiftTrustedLock(screen);
+        KeepScreenAwake(screen);
+        // Behind a lock screen that stays, no window is drawn: `am start -W` would hold the call until Android gives up,
+        // and every later wait would add its own. The intent leaves without waiting and the answer comes at once.
+        var held = Locked(screen);
+        if (held)
+            command.Remove("-W");
+        var output = Shell(command.ToArray());
+        lastInput = DateTimeOffset.UtcNow;
+        presenceWarning += fallback;
+        return (output, held, screen);
+    }
+    /// <summary>A gesture on the hidden screen. Asleep, the phone drops touches: the helper then presses, holds and scrolls by
+    /// accessibility actions; for the rest (a swipe, a drag, a pinch, a button that has no such action) the phone is woken, and
+    /// its lock screen lights up without anything else changing for the user.</summary>
+    private void HiddenGesture(string[] gesture)
+    {
+        NativeSafety.StopGuard();
+        NativeJournal.Via("helper:hidden");
+        if (gesture[0] is "tap" or "swipe" && pressing is { IsOcr: false, Web: < 0 } control)
+            gesture = [.. gesture, "|", .. new[] { control.Left, control.Top, control.Right, control.Bottom }.Select(n => n.ToString(CultureInfo.InvariantCulture)), control.ClassName, control.ResourceId];
+        try
+        {
+            if (query.HiddenInput(HiddenName, gesture))
+                return;
+            adb.Shell("input keyevent KEYCODE_WAKEUP");
+            for (var until = DateTime.UtcNow.AddSeconds(2); DateTime.UtcNow < until;)
+            {
+                NativeSafety.StopGuard();
+                Thread.Sleep(120);
+                if (!query.HiddenInput(HiddenName, gesture))
+                    continue;
+                presenceWarning += " This gesture needs the phone awake: its screen was turned on.";
+                return;
+            }
+            throw new InvalidOperationException("The phone sleeps, drops this gesture and did not wake: nothing sent");
+        }
+        catch (Exception e) when (e is TimeoutException or IOException and not AndroidQuery.HelperUnreachableException)
+        {
+            NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
+            throw new NativeSafety.LinkLost(e.Message, e);
+        }
+    }
+    /// <summary>A paste goes through the clipboard of the phone, the user's: not while they are using it. Their last touch cannot be
+    /// told from ours on an awake phone, so any recent one counts.</summary>
+    private void WaitForClipboard()
+    {
+        bool InUse() => System.Text.RegularExpressions.Regex.IsMatch(Shell("sh", "-c", "dumpsys power | grep mWakefulness="), "mWakefulness=Awake") && Idle() is { } idle && idle < OwnerActiveSeconds;
+        for (var until = DateTime.UtcNow.AddSeconds(20); InUse(); Thread.Sleep(300))
+        {
+            NativeSafety.StopGuard();
+            if (DateTime.UtcNow >= until)
+                throw new NativeSafety.UserActive("This field only takes a paste, which needs the clipboard, and the user is using the phone: nothing typed");
+        }
+    }
+    /// <summary>False: this field takes no text this way (it already holds some, or it is drawn by a web page), nothing written.</summary>
+    private bool TypeHidden(string text, UiElement field)
+    {
+        NativeSafety.StopGuard();
+        NativeJournal.Via("helper:hidden");
+        try
+        {
+            return query.HiddenType(HiddenName, field.PackageName, field.RawText, text);
+        }
+        catch (Exception e) when (e is IOException or TimeoutException)
+        {
+            throw new NativeSafety.LinkLost("Typing interrupted; effect unknown, observe before any new decision. " + e.Message, e);
+        }
+    }
+
+    /// <summary>Checks or unchecks several items in one step (photos, mails, boxes). Every item is judged before the first press,
+    /// found again in its place before its own, and read back at the end: only what shows on or off can be named, so that no
+    /// press of the row opens, sends or deletes anything.</summary>
+    private bool TapEach(JsonObject step, ActRun run, System.Diagnostics.Stopwatch began, NativeScreen screen, List<UiElement> elements)
+    {
+        if (step["target"] is not null)
+            throw new ArgumentException("Use either target or targets");
+        run.UnstableTarget = true;
+        run.Package = Foreground(screen);
+        var items = new List<(string Name, UiElement Element)>();
+        var wrong = new List<string>();
+        foreach (var target in step["targets"]!.AsArray())
+        {
+            (int X, int Y, UiElement? Element) found;
+            try
+            {
+                found = Resolve(target, elements, screen: screen);
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+            {
+                wrong.Add($"{target}: {e.Message}");
+                continue;
+            }
+            var (x, y, element) = found;
+            // On a web page, what is really under the finger is what gets judged.
+            element = OnPage(target, x, y, element, elements, moving: false, confirmed: Bool(step, "confirm"));
+            if (Unseen(screen, elements, x, y))
+                throw new NativeSafety.GuardRefusal($"{target}: this web page could not be read on its image: nothing pressed", "unread_page");
+            if (element is not { Checkable: true })
+                throw new InvalidOperationException($"{target} shows neither on nor off: targets only checks or unchecks. Nothing pressed (a long_press on the first photo or mail usually starts a selection)");
+            if (Keyboard(screen) is { } keys && y >= keys.Top && y < keys.Bottom && x >= keys.Left && x < keys.Right)
+                throw new InvalidOperationException($"{target} is under the keyboard: nothing pressed; close it first (key back)");
+            if (items.Any(i => ReferenceEquals(i.Element, element)))
+                throw new ArgumentException($"{target} is named twice: nothing pressed");
+            Guard(screen, elements, step, element, "tap");
+            items.Add((target!.ToString(), element));
+        }
+        // All of them at once, so that one more call is enough.
+        if (wrong.Count > 0)
+            throw new InvalidOperationException($"nothing pressed, {wrong.Count} of {step["targets"]!.AsArray().Count} cannot be: {string.Join("; ", wrong)}. Check the others first, then scroll");
+        if (items.Count == 0)
+            throw new ArgumentException("targets is empty");
+        var now = elements;
+        var view = screen;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var (name, element) = items[i];
+            if (i > 0)
+            {
+                NativeSafety.StopGuard();
+                // As between two notches of a scroll: a finger must have had the time to come after our own touch, to be told from it.
+                if (!hidden && lastInput.AddMilliseconds(3 * Tuning.OwnInputMs) - DateTimeOffset.UtcNow is { Ticks: > 0 } early)
+                    Thread.Sleep(early);
+                view = Read(ocr: false);
+                now = Elements(view);
+                try
+                {
+                    StillOurs(view, run.Package);
+                }
+                catch (NativeSafety.UserActive) { throw new NativeSafety.UserActive($"The user touched the phone meanwhile: stopped after {i} of {items.Count}"); }
+            }
+            // The first items checked may bring a bar over the last ones, or move the page.
+            var still = Foreground(view) == run.Package && Same(element, now) is { } same && SamePlace(same, element) && same.Checked == element.Checked ? same : null;
+            if (still is null || ClearPoint(still, now, out _) is not { } at)
+                throw new InvalidOperationException($"{name} moved or was covered after {i} of {items.Count}: stopped there; the list below says what is on");
+            if (i > 0)
+            {
+                Guard(view, now, step, still, "tap");
+                if (OnPage(JsonValue.Create($"{at.X},{at.Y}"), at.X, at.Y, still, now, moving: false, confirmed: Bool(step, "confirm")) is not { } under || !SamePlace(under, still) || !SameNode(under, still))
+                    throw new InvalidOperationException($"{name} was covered after {i} of {items.Count}: stopped there; the list below says what is on");
+            }
+            run.Sending = true;
+            pressing = still;
+            NativeJournal.Via("adb:input");
+            Shell("input", "tap", at.X.ToString(CultureInfo.InvariantCulture), at.Y.ToString(CultureInfo.InvariantCulture));
+            run.Sent = true;
+            lastInput = DateTimeOffset.UtcNow;
+            KeepScreenAwake(view);
+        }
+        // Found again by its place, its row must still say the same: a list that moved by one row puts another item there. Once pressed,
+        // its own words may tell its state ("OFF", "ON"): the rest of the row then speaks for it, when it has any.
+        UiElement? Same(UiElement item, List<UiElement> page, bool pressed = false)
+        {
+            if (FollowTarget(item, page) is not { } found)
+                return null;
+            var (was, now) = (RowWords(item, elements), RowWords(found, page));
+            return was == now && (was.Length > 0 && pressed || found.RawText == item.RawText && found.RawDescription == item.RawDescription) ? found : null;
+        }
+        static string RowWords(UiElement item, List<UiElement> page)
+        {
+            // The row: what the list holds directly, down to the item; without a list, what holds the item.
+            var list = ListOf(item, page)?.ZPath;
+            var next = list is null ? -1 : item.ZPath.IndexOf('/', list.Length + 1);
+            var row = next > 0 ? item.ZPath[..next] : item.ZPath.LastIndexOf('/') is > 0 and var cut && list is null ? item.ZPath[..cut] : item.ZPath;
+            return string.Join('\n', page.Where(e => !SamePlace(e, item) && e.Window == item.Window && !e.Checkable && e.CenterY >= item.Top && e.CenterY < item.Bottom && (e.RawText + e.RawDescription).Length > 0 && e.ZPath.StartsWith(row + "/", StringComparison.Ordinal)).Select(e => e.RawText + "\t" + e.RawDescription));
+        }
+        List<string> Left(NativeScreen shown)
+        {
+            var after = Elements(shown);
+            return items.Where(i => Same(i.Element, after, pressed: true) is not { } same || same.Checked == i.Element.Checked).Select(i => i.Name).ToList();
+        }
+        var settled = SettleAfter(view, shown => Left(shown).Count == 0, more: true);
+        var missed = Left(settled);
+        var done = missed.Count == 0;
+        run.Reports.Add(done ? $"✓ tap: {items.Count} of {items.Count} changed" : $"~ tap: {items.Count - missed.Count} of {items.Count} changed, not read back: {string.Join(", ", missed)}; do not repeat without looking");
+        NativeJournal.Write("tap", Foreground(settled), done ? "✓" : "~", began.Elapsed.TotalMilliseconds);
+        run.AllVerified &= done;
+        run.ImageWanted = !done;
+        return done;
+    }
+}

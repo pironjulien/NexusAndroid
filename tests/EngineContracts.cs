@@ -911,6 +911,51 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
             Configuration["height"]?.GetValue<int>() ?? 1920,
             !redrawing && Configuration["image_base64"] is not null && image ? Convert.FromBase64String(Configuration["image_base64"]!.ToString()) : null);
     }
+    /// <summary>"hidden": {xml, xml_after_input, state…}: a phone that can hold a hidden screen, with what stands there. "asleep":
+    /// how many gestures it drops before it is awake; "refused": why it opens none.</summary>
+    private JsonObject? Unseen => Configuration["hidden"]?.AsObject();
+    public readonly List<string> HiddenCalls = [];
+    private bool hiddenInput, hiddenOpen;
+    private int hiddenAsleep;
+    public bool HasHidden => Unseen is not null;
+    public string HiddenStart(string name, string package, IReadOnlyList<string> arguments)
+    {
+        if (Unseen!["refused"]?.ToString() is { } why)
+            throw new HiddenUnsupportedException(why);
+        if (Unseen["busy"]?.GetValue<bool>() == true)
+            throw new InvalidOperationException("Another conversation is working in this app");
+        HiddenCalls.Add("start " + package + " " + string.Join(' ', arguments));
+        hiddenOpen = true;
+        return "Starting: Intent";
+    }
+    public NativeScreen HiddenScreen(string name, bool image)
+    {
+        if (!hiddenOpen || Unseen!["gone"]?.GetValue<bool>() == true)
+            throw new HiddenClosedException();
+        return new("mWakefulness=Awake\nisKeyguardShowing=false\nmCurrentFocus=Window{hidden u0 " + (Unseen["package"]?.ToString() ?? "com.example.app") + "/.Main}",
+            (hiddenInput ? Unseen["xml_after_input"]?.ToString() : null) ?? Unseen["xml"]?.ToString() ?? "<hierarchy/>", 1080, 2000, null);
+    }
+    public bool HiddenInput(string name, IReadOnlyList<string> gesture)
+    {
+        if (hiddenAsleep++ < (Unseen!["asleep"]?.GetValue<int>() ?? 0))
+            return false;
+        HiddenCalls.Add(string.Join(' ', gesture));
+        if (Unseen["unconfirmed"]?.GetValue<bool>() == true)
+            throw new IOException("Phone background screen: the app did not confirm the press, which may have acted");
+        hiddenInput = true;
+        return true;
+    }
+    public bool HiddenType(string name, string package, string before, string text)
+    {
+        HiddenCalls.Add("type " + text);
+        hiddenInput = true;
+        return true;
+    }
+    public void HiddenClose(string name)
+    {
+        HiddenCalls.Add("close");
+        hiddenOpen = false;
+    }
     public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "")
     {
         QueryCalls.Add(new JsonObject { ["uri"] = uri, ["projection"] = projection, ["where"] = where, ["sort"] = sort });

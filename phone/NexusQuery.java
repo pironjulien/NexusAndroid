@@ -24,6 +24,9 @@
 // (FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES). While it is open, the toasts announced by Android are kept
 // (the last TOAST_KEEP, for TOAST_KEEP_MS at most): `toasts [--after n]` gives those that came after number n.
 //
+// Hidden screen (`hidden` requests, HiddenScreen.java): a display of its own that nobody sees, where an app runs while the
+// user keeps the phone. The only requests that act on the phone beyond the clipboard and a field, and only there.
+//
 // Protocol (4-byte integers, big-endian; texts in UTF-8 preceded by their length, -1 for NULL):
 //   PC → phone: "NXQ2", number of requests, then for each: number of arguments, arguments
 //   phone → PC: "NXQ2", token, then for each request in order:
@@ -97,7 +100,7 @@ import java.util.zip.Deflater;
 public final class NexusQuery {
     private static final byte[] MAGIC = "NXQ2".getBytes(StandardCharsets.US_ASCII);
     private static final int MAX_QUERIES = 512;
-    private static final int MAX_ARGS = 32;
+    private static final int MAX_ARGS = 128;
     private static final int MAX_ARG_BYTES = 256 * 1024;  // clipboard text included
     private static final long QUERY_WAIT_MS = 8_000;  // below the PC's 10 s: a frozen provider gives an error, not a cut
     private static final int SHELL_UID = 2000;
@@ -117,16 +120,16 @@ public final class NexusQuery {
     // State read in the same exchange: the command below, then the fold posture. Fixed text: the request puts nothing in
     // it. The InsetsSource line of the keyboard (type=ime, ITYPE_IME before Android 14) says whether it is shown and which
     // area it covers: it is not in the tree (another window).
-    static final String STATE_SH = "dumpsys power | grep -E 'mWakefulness=|lastUserActivityTime='; { dumpsys window displays; dumpsys window "
+    static final String STATE_SH = "dumpsys power | grep -E 'mWakefulness=|lastUserActivityTime='; { dumpsys window displays | sed '/Display: mDisplayId=[1-9]/,/Display: mDisplayId=0/{/mDisplayId=0/!d;}'; dumpsys window "
             + "policy; } | grep -E 'mCurrentFocus=|mFocusedApp=|isKeyguardShowing=|mShowingLockscreen=|"
             + "KeyguardShowing=|mIsShowing=|InsetsSource .*type=(ITYPE_IME|ime) '; true";
     static final String POSTURE_MARK = "@@NEXUS-POSTURE@@";
     private static final String STATUS_SH = STATE_SH + "; echo " + POSTURE_MARK
             + "; dumpsys device_state | grep mCommittedState=; true";
-    private static final Object SCREEN_LOCK = new Object();
+    static final Object SCREEN_LOCK = new Object();
     private static HandlerThread uiThread;
     private static volatile UiAutomation automation;
-    private static volatile long lastScreen;
+    static volatile long lastScreen;
 
     // Toasts seen by the UiAutomation connection: number, time, package, text.
     private static final int TOAST_KEEP = 32;
@@ -176,7 +179,8 @@ public final class NexusQuery {
                 } catch (InterruptedException e) {
                     return;
                 }
-                if (System.currentTimeMillis() - lastUse > idleMs) {
+                HiddenScreen.closeIdle();
+                if (System.currentTimeMillis() - lastUse > idleMs && !HiddenScreen.anyOpen()) {
                     System.exit(0);
                 }
                 if (automation != null && System.currentTimeMillis() - lastScreen > UI_IDLE_MS) {
@@ -337,7 +341,7 @@ public final class NexusQuery {
         out.write(data);
     }
 
-    private static byte[] failure(String message) {
+    static byte[] failure(String message) {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(buffer)) {
             out.writeInt(1);
@@ -352,6 +356,9 @@ public final class NexusQuery {
     private static byte[] run(String[] argv) {
         if ("screen".equals(argv[0])) {
             return screen(argv);
+        }
+        if ("hidden".equals(argv[0]) && argv.length >= 3) {
+            return HiddenScreen.run(argv);
         }
         if ("release".equals(argv[0])) {
             release();
@@ -370,7 +377,7 @@ public final class NexusQuery {
             return type(argv[1], argv[2], argv[3]);
         }
         if (!"query".equals(argv[0])) { // providers are read only: no insert, update, delete or call
-            return failure("Error: only `query`, `screen`, `toasts`, `clip`, `apps`, `type` and `release` are served");
+            return failure("Error: only `query`, `screen`, `toasts`, `clip`, `apps`, `type`, `hidden` and `release` are served");
         }
         String uri = null, where = null, sort = null;
         String[] projection = null;
@@ -468,7 +475,7 @@ public final class NexusQuery {
         }
     }
 
-    private static byte[] empty() {
+    static byte[] empty() {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(buffer)) {
             out.writeInt(0);
@@ -482,7 +489,7 @@ public final class NexusQuery {
 
     // ---------------------------------------------------------------- screen reader
 
-    private static final int FOCUS_INPUT = 1, ACTION_SET_SELECTION = 0x20000, ACTION_SET_TEXT = 0x200000;
+    static final int FOCUS_INPUT = 1, ACTION_SET_SELECTION = 0x20000, ACTION_SET_TEXT = 0x200000;
 
     /**
      * Writes in the empty field that has the focus, without the clipboard: only when the user has copied an image or a
@@ -494,43 +501,46 @@ public final class NexusQuery {
         synchronized (SCREEN_LOCK) {
             lastScreen = System.currentTimeMillis();
             try {
-                AccessibilityNodeInfo field = connect().findFocus(FOCUS_INPUT);
-                if (field == null || !field.isEditable() && !field.isPassword()) {
-                    return failure("unsupported: no field here to write in");  // web page: the PC pastes
-                }
-                CharSequence shown = field.getText();
-                String now = hint(field) || shown == null ? "" : shown.toString();
-                if (field.isPassword() || !pkg.equals(String.valueOf(field.getPackageName()))
-                        || !xmlSafe(now).equals(before)) {
-                    return failure("changed: another field has the focus, or its content changed");
-                }
-                // The content is replaced as a whole: never when it could carry formatting, mentions or a continuation that
-                // accessibility does not tell, nor when nothing tells the hint from the content (Android 7).
-                if (!now.isEmpty()) {
-                    return failure("unsupported: the field already holds something");
-                }
-                if (shown != null && shown.length() > 0 && !hint(field)) {
-                    return failure("unsupported: the field already holds something");
-                }
-                Bundle whole = new Bundle();
-                whole.putCharSequence("ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE", text);
-                long asked = System.currentTimeMillis();
-                if (!field.performAction(ACTION_SET_TEXT, whole)) {
-                    // Immediate refusal by a field still empty: nothing is written. An app that did not answer in time
-                    // may still write it: the effect is unknown, the PC does not start again.
-                    boolean prompt = System.currentTimeMillis() - asked < 1500 && field.refresh()
-                            && (hint(field) || field.getText() == null || field.getText().length() == 0);
-                    return failure(prompt ? "unsupported: the field takes no text this way" : "unknown: the app did not answer in time");
-                }
-                Bundle cursor = new Bundle();
-                cursor.putInt("ACTION_ARGUMENT_SELECTION_START_INT", text.length());
-                cursor.putInt("ACTION_ARGUMENT_SELECTION_END_INT", text.length());
-                field.performAction(ACTION_SET_SELECTION, cursor);
-                return empty();
+                return type(connect().findFocus(FOCUS_INPUT), pkg, before, text);
             } catch (Throwable e) {
                 return failure("unknown: type (" + e + ")");
             }
         }
+    }
+
+    static byte[] type(AccessibilityNodeInfo field, String pkg, String before, String text) {
+        if (field == null || !field.isEditable() && !field.isPassword()) {
+            return failure("unsupported: no field here to write in");  // web page: the PC pastes
+        }
+        CharSequence shown = field.getText();
+        String now = hint(field) || shown == null ? "" : shown.toString();
+        if (field.isPassword() || !pkg.equals(String.valueOf(field.getPackageName()))
+                || !xmlSafe(now).equals(before)) {
+            return failure("changed: another field has the focus, or its content changed");
+        }
+        // The content is replaced as a whole: never when it could carry formatting, mentions or a continuation that
+        // accessibility does not tell, nor when nothing tells the hint from the content (Android 7).
+        if (!now.isEmpty()) {
+            return failure("unsupported: the field already holds something");
+        }
+        if (shown != null && shown.length() > 0 && !hint(field)) {
+            return failure("unsupported: the field already holds something");
+        }
+        Bundle whole = new Bundle();
+        whole.putCharSequence("ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE", text);
+        long asked = System.currentTimeMillis();
+        if (!field.performAction(ACTION_SET_TEXT, whole)) {
+            // Immediate refusal by a field still empty: nothing is written. An app that did not answer in time
+            // may still write it: the effect is unknown, the PC does not start again.
+            boolean prompt = System.currentTimeMillis() - asked < 1500 && field.refresh()
+                    && (hint(field) || field.getText() == null || field.getText().length() == 0);
+            return failure(prompt ? "unsupported: the field takes no text this way" : "unknown: the app did not answer in time");
+        }
+        Bundle cursor = new Bundle();
+        cursor.putInt("ACTION_ARGUMENT_SELECTION_START_INT", text.length());
+        cursor.putInt("ACTION_ARGUMENT_SELECTION_END_INT", text.length());
+        field.performAction(ACTION_SET_SELECTION, cursor);
+        return empty();
     }
 
     private static boolean hint(AccessibilityNodeInfo node) {
@@ -550,7 +560,7 @@ public final class NexusQuery {
     }
 
     /** UiAutomation connection kept; opened here when needed (like UiAutomationShellWrapper of `uiautomator`). */
-    private static UiAutomation connect() throws Exception {
+    static UiAutomation connect() throws Exception {
         if (automation != null) {
             return automation;
         }
@@ -697,7 +707,7 @@ public final class NexusQuery {
         return rows;
     }
 
-    private static byte[] table(String[] names, List<String[]> rows) {
+    static byte[] table(String[] names, List<String[]> rows) {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(buffer)) {
             out.writeInt(0);
@@ -719,13 +729,20 @@ public final class NexusQuery {
 
     // ---------------------------------------------------------------- launcher apps
 
-    private static Object packageManager;
+    private static Object packageManager, systemContext;
 
     /** The package manager with the resources of the apps (their displayed names): it takes a context, which
      *  scrcpy obtains the same way (the system's ActivityThread). Created once, on a thread that has its Looper. */
-    private static synchronized Object packages() throws Exception {
-        if (packageManager != null) {
-            return packageManager;
+    static synchronized Object packages() throws Exception {
+        if (packageManager == null) {
+            packageManager = Class.forName("android.content.Context").getMethod("getPackageManager").invoke(context());
+        }
+        return packageManager;
+    }
+
+    static synchronized Object context() throws Exception {
+        if (systemContext != null) {
+            return systemContext;
         }
         Object[] found = {null};
         Throwable[] error = {null};
@@ -734,8 +751,7 @@ public final class NexusQuery {
                 Looper.prepare();
                 Class<?> type = Class.forName("android.app.ActivityThread");
                 Object system = type.getMethod("systemMain").invoke(null);
-                Object context = type.getMethod("getSystemContext").invoke(system);
-                found[0] = Class.forName("android.content.Context").getMethod("getPackageManager").invoke(context);
+                found[0] = type.getMethod("getSystemContext").invoke(system);
             } catch (Throwable e) {
                 error[0] = e;
             }
@@ -743,10 +759,10 @@ public final class NexusQuery {
         starter.start();
         starter.join(QUERY_WAIT_MS);
         if (found[0] == null) {
-            throw new IllegalStateException("package manager unavailable (" + error[0] + ")");
+            throw new IllegalStateException("system context unavailable (" + error[0] + ")");
         }
-        packageManager = found[0];
-        return packageManager;
+        systemContext = found[0];
+        return systemContext;
     }
 
     private static byte[] apps() {
@@ -912,7 +928,7 @@ public final class NexusQuery {
         synchronized (SCREEN_LOCK) {
             lastScreen = System.currentTimeMillis();
             try {
-                return snapshot(image, all);
+                return snapshot(image, all, null);
             } catch (Throwable e) {
                 return failure("Error: screen read failed (" + e + ")");
             } finally {
@@ -941,10 +957,13 @@ public final class NexusQuery {
     }
 
     /** all: the tree of every window of display 0, not only the one that has the focus (split screen). */
-    private static View view(boolean all) {
+    private static View view(boolean all, HiddenScreen hidden) {
         View view = new View();
-        Future<String> status = DUMPS.submit(NexusQuery::status);
-        try {
+        Future<String> status = DUMPS.submit(hidden == null ? NexusQuery::status : hidden::state);
+        if (hidden != null) {
+            view.width = HiddenScreen.WIDTH;
+            view.height = HiddenScreen.HEIGHT;
+        } else try {
             Object global = Class.forName("android.hardware.display.DisplayManagerGlobal").getMethod("getInstance")
                     .invoke(null);
             Display display = (Display) global.getClass().getMethod("getRealDisplay", int.class).invoke(global, 0);
@@ -962,7 +981,8 @@ public final class NexusQuery {
             if (view.width <= 0 || view.height <= 0) {
                 throw new IllegalStateException("display 0 size unknown");
             }
-            AccessibilityNodeInfo root = connect().getRootInActiveWindow();
+            AccessibilityNodeInfo root = hidden != null ? hidden.root() : HiddenScreen.anyOpen() ? mainRoot()
+                    : connect().getRootInActiveWindow();
             if (root == null) {
                 view.error = "ERROR: null root node returned by UiTestAutomationBridge.";
             } else {
@@ -980,7 +1000,7 @@ public final class NexusQuery {
                     walk(window, out, count, view.width, view.height, 0);
                 }
                 if (!all) {
-                    over(root, view);
+                    over(root, view, hidden);
                 }
             }
         } catch (Throwable e) {
@@ -1006,12 +1026,13 @@ public final class NexusQuery {
      * is not in it (the state gives its area), nor the system bars, nor the other half of a split screen. Without these
      * windows rather than without the screen when Android does not give them.
      */
-    private static void over(AccessibilityNodeInfo active, View view) {
+    private static void over(AccessibilityNodeInfo active, View view, HiddenScreen hidden) {
         ByteArrayOutputStream tree = new ByteArrayOutputStream();
         int[] count = {0};
         try {
             DataOutputStream out = new DataOutputStream(tree);
-            List<Object> windows = new ArrayList<>((List<?>) UiAutomation.class.getMethod("getWindows").invoke(connect()));
+            List<Object> windows = new ArrayList<>(hidden != null ? hidden.windows()
+                    : (List<?>) UiAutomation.class.getMethod("getWindows").invoke(connect()));
             windows.sort((a, b) -> Integer.compare(number(a, "getLayer"), number(b, "getLayer")));
             Object below = null;
             for (Object window : windows) {
@@ -1058,7 +1079,7 @@ public final class NexusQuery {
         }
     }
 
-    private static int number(Object window, String getter) {
+    static int number(Object window, String getter) {
         try {
             return (Integer) window.getClass().getMethod(getter).invoke(window);
         } catch (ReflectiveOperationException e) {
@@ -1070,6 +1091,26 @@ public final class NexusQuery {
         Rect frame = new Rect();
         window.getClass().getMethod("getBoundsInScreen", Rect.class).invoke(window, frame);
         return frame;
+    }
+
+    /** The active window of the user's screen: with a hidden screen open, Android may call active a window of that one. */
+    private static AccessibilityNodeInfo mainRoot() throws Exception {
+        AccessibilityNodeInfo root = connect().getRootInActiveWindow();
+        Object front = null;
+        for (Object window : (List<?>) UiAutomation.class.getMethod("getWindows").invoke(connect())) {
+            if (root != null && number(window, "getId") == root.getWindowId()) {
+                return root;
+            }
+            if ((boolean) window.getClass().getMethod("isFocused").invoke(window)) {
+                front = window;
+                break;
+            }
+            if (number(window, "getType") == TYPE_APPLICATION
+                    && (front == null || number(window, "getLayer") > number(front, "getLayer"))) {
+                front = window;
+            }
+        }
+        return front == null ? null : (AccessibilityNodeInfo) front.getClass().getMethod("getRoot").invoke(front);
     }
 
     /** Roots of the displayed windows; empty if Android does not give them. */
@@ -1089,14 +1130,14 @@ public final class NexusQuery {
      * The screen and, on request, its capture: the tree and the state are read again right after the capture, before the
      * compression (the long part), and the image is given only if nothing moved in between.
      */
-    private static byte[] snapshot(boolean image, boolean all) throws Exception {
-        View view = view(all);
+    static byte[] snapshot(boolean image, boolean all, HiddenScreen hidden) throws Exception {
+        View view = view(all, hidden);
         Bitmap shot = null;
         String imageError = null;
         boolean moving = false;
         for (int attempt = 0; image && attempt < IMAGE_TRIES; attempt++) {
             try {
-                shot = connect().takeScreenshot();
+                shot = hidden != null ? hidden.picture() : connect().takeScreenshot();
             } catch (Throwable e) {
                 imageError = "screenshot failed (" + e + ")";
                 break;
@@ -1105,7 +1146,7 @@ public final class NexusQuery {
                 imageError = "no screenshot";
                 break;
             }
-            View after = view(all);
+            View after = view(all, hidden);
             moving = view.error == null && !view.same(after);
             if (!moving) {
                 break;
@@ -1193,12 +1234,12 @@ public final class NexusQuery {
     }
 
     private static final String[] POWER_LINES = {"mWakefulness=", "lastUserActivityTime="};
-    private static final String[] WINDOW_LINES = {"mCurrentFocus=", "mFocusedApp=", "isKeyguardShowing=",
+    static final String[] WINDOW_LINES = {"mCurrentFocus=", "mFocusedApp=", "isKeyguardShowing=",
             "mShowingLockscreen=", "KeyguardShowing=", "mIsShowing=", "InsetsSource "};
     private static final String[] POSTURE_LINES = {"mCommittedState="};
 
     /** `dumpsys service args`, without a process: the service writes into a pipe, only the wanted lines are kept. */
-    private static String dump(String service, String[] wanted, String... args) throws Exception {
+    static String dump(String service, String[] wanted, String... args) throws Exception {
         Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
                 .invoke(null, service);
         if (binder == null) {
@@ -1214,7 +1255,14 @@ public final class NexusQuery {
             } finally {
                 pipe[1].close();
             }
+            boolean ours = true;  // of `dumpsys window displays`, the user's own screen: never the focus of a hidden one
             for (String line; (line = in.readLine()) != null; ) {
+                if (wanted == WINDOW_LINES && line.contains("Display: mDisplayId=")) {
+                    ours = line.matches(".*mDisplayId=0(\\D.*)?");
+                }
+                if (!ours) {
+                    continue;
+                }
                 for (String word : wanted) {
                     if (line.contains(word) && (!word.equals("InsetsSource ") || line.contains("type=ime ")
                             || line.contains("type=ITYPE_IME "))) {

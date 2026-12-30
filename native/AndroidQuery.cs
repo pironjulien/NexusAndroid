@@ -79,9 +79,25 @@ public interface IAndroidQuery
     /// <summary>Installed apps as the launcher names them (package, label, launcher "1" when it has an icon, activity that
     /// icon opens): one row per icon, one per package without any (empty label).</summary>
     List<Dictionary<string, string>> Apps() => [];
+    /// <summary>The phone can hold a hidden screen: a display of its own, one per name, where an app runs unseen.</summary>
+    bool HasHidden => false;
+    /// <summary>Starts an activity (arguments of `am start`) on the hidden screen of that name, opened when needed, and gives
+    /// what `am` said. HiddenUnsupportedException: this phone cannot; InvalidOperationException: the
+    /// user has this app in front.</summary>
+    string HiddenStart(string name, string package, IReadOnlyList<string> arguments) => throw new HiddenUnsupportedException("no phone helper");
+    NativeScreen HiddenScreen(string name, bool image) => throw new HiddenClosedException();
+    /// <summary>A gesture there, as `input` takes them. False: nothing sent, the phone sleeps and only an awake one takes it.</summary>
+    bool HiddenInput(string name, IReadOnlyList<string> gesture) => throw new HiddenClosedException();
+    /// <summary>Type, in the field that has the focus there.</summary>
+    bool HiddenType(string name, string package, string before, string text) => false;
+    void HiddenClose(string name) { }
     /// <summary>Hands the helper's accessibility connection back to other tools now instead of after 45 s idle.</summary>
     void Release() { }
 }
+/// <summary>This phone cannot open a hidden screen (Android 12 or older, or its maker refuses it): nothing started.</summary>
+public sealed class HiddenUnsupportedException(string message) : InvalidOperationException(message);
+/// <summary>The hidden screen is gone: closed, unused for too long, or the phone restarted.</summary>
+public sealed class HiddenClosedException() : InvalidOperationException("The background screen is closed (its app did not open, it was unused for 20 minutes, or the phone helper restarted): nothing sent; launch the app again (screen=\"phone\" for the user's own screen)");
 public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
 {
     private int port;
@@ -244,8 +260,8 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             throw new IOException("Phone helper refused release: " + r.Text());
     }
     private static readonly Regex UserActivity = new(@"(?m)^.*lastUserActivityTime=\d+ \((\d+) ms ago\).*\n?", RegexOptions.Compiled);
-    public NativeScreen Screen(bool image) => Read(image, ["screen", "--image", image ? "full" : "none"]);
-    public NativeScreen AllWindows() => Read(false, ["screen", "--windows"]);
+    public NativeScreen Screen(bool image) => Read(image, () => new(Send(["screen", "--image", image ? "full" : "none"])));
+    public NativeScreen AllWindows() => Read(false, () => new(Send(["screen", "--windows"])));
     private static void Nodes(NetworkReader s, XElement root)
     {
         var count = s.Number();
@@ -277,10 +293,10 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             ancestry.Push((node, depth));
         }
     }
-    private NativeScreen Read(bool image, string[] command)
+    private NativeScreen Read(bool image, Func<NetworkReader> ask, bool hidden = false)
     {
         var asked = DateTimeOffset.UtcNow;
-        var r = new NetworkReader(Send(command));
+        var r = ask();
         if (r.Number() != 2)
             throw new IOException("Phone screen helper refused: " + r.Text());
         var s = new NetworkReader(r.Bytes(r.Number()));
@@ -319,7 +335,8 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         Nodes(s, over);
         if (kind == 3)
             throw new ScreenMovingException();
-        if (image)
+        // The capture of adb is of the user's screen: never in place of the hidden one.
+        if (image && !(hidden && picture is null))
         {
             // The helper states the capture size; only the adb fallback needs a decode to learn it.
             var fallback = picture is null;
@@ -363,12 +380,47 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         var row = Table("Phone clipboard: ", "clip", "keep").FirstOrDefault();
         return row is null ? new("", false, true) : new(row.GetValueOrDefault("text") ?? "", row.GetValueOrDefault("sensitive") == "1", row.GetValueOrDefault("plain") == "1", row.GetValueOrDefault("linked") == "1");
     }
-    public bool Type(string package, string before, string text)
+    public bool HasHidden => true;
+    /// <summary>The answer to a `hidden` request, once its refusals are told apart.</summary>
+    private NetworkReader Hidden(params string[] request)
     {
-        var answer = new NetworkReader(Send(["type", package, before, text]));
+        var answer = Send(["hidden", .. request]);
+        var reader = new NetworkReader(answer);
+        if (reader.Number() != 1)
+            return new(answer);
+        var why = reader.Text();
+        throw why.Split(':')[0] switch
+        {
+            "closed" => new HiddenClosedException(),
+            "unsupported" => new HiddenUnsupportedException(NativeSafety.Mask(why)),
+            "in-use" => new InvalidOperationException("The user has this app in front of them: nothing started, it stays with them. Try again once they have left it"),
+            "in-use elsewhere" => new InvalidOperationException("Another conversation is working in this app in the background: nothing started, it keeps its page. Try again later"),
+            "asleep" => new HiddenAsleepException(),
+            _ => new IOException("Phone background screen: " + NativeSafety.Mask(why)),
+        };
+    }
+    private sealed class HiddenAsleepException() : IOException("asleep");
+    public string HiddenStart(string name, string package, IReadOnlyList<string> arguments) => Rows(Hidden(["start", name, package, .. arguments])).FirstOrDefault()?.GetValueOrDefault("output") ?? "";
+    public NativeScreen HiddenScreen(string name, bool image) => Read(image, () => Hidden("screen", name, image ? "full" : "none"), hidden: true);
+    public bool HiddenInput(string name, IReadOnlyList<string> gesture)
+    {
+        try
+        {
+            Hidden(["input", name, .. gesture]);
+            return true;
+        }
+        catch (HiddenAsleepException) { return false; }
+    }
+    public bool HiddenType(string name, string package, string before, string text) => Written(new(Send(["hidden", "type", name, package, before, text])));
+    public void HiddenClose(string name) => Hidden("close", name);
+    public bool Type(string package, string before, string text) => Written(new(Send(["type", package, before, text])));
+    private static bool Written(NetworkReader answer)
+    {
         if (answer.Number() == 0)
             return true;
         var why = answer.Text();
+        if (why.StartsWith("closed", StringComparison.Ordinal))
+            throw new HiddenClosedException();
         if (why.StartsWith("unsupported", StringComparison.Ordinal))
             return false;
         if (why.StartsWith("changed", StringComparison.Ordinal))
@@ -389,6 +441,12 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
         var status = reader.Number();
         if (status != 0)
             throw new IOException(failure + NativeSafety.Mask(reader.Text()));
+        return Rows(reader, read: true);
+    }
+    private static List<Dictionary<string, string>> Rows(NetworkReader reader, bool read = false)
+    {
+        if (!read)
+            reader.Number();
         var width = reader.Number();
         if (width < 0 || width > 512)
             throw new IOException("Invalid table width");

@@ -25,7 +25,7 @@ public sealed partial class NativeEngine
         public DateTime Seen;
         public double Scale = 1, ScaleY = 1;
         public ImageChainResult? Image;
-        public int ImageWidth, ImageHeight, NextId = 1;
+        public int ImageWidth, ImageHeight;
         public bool CoordinatesValid = true;
         public (string Key, byte[] Thumbnail)? Sent;
         // The last whole list the agent was given, null when it was only told changes since.
@@ -45,7 +45,7 @@ public sealed partial class NativeEngine
         get
         {
             // One screen state per phone: the "[N]" of a look on one phone never targets another.
-            var key = (NativeSafety.Session.Value ?? "stdio") + "\0" + stateDevice;
+            var key = HiddenBase + (hidden ? "\0hidden\0" + hiddenId : "");
             if (!sessions.TryGetValue(key, out var state))
             {
                 sessions[key] = state = new();
@@ -54,6 +54,9 @@ public sealed partial class NativeEngine
             return state;
         }
     }
+    // One numbering for the user's screen and the hidden one: a "[12]" read on one never names an element of the other.
+    private readonly Dictionary<string, int> numbered = [];
+    private int NextId() => numbered[HiddenBase] = numbered.GetValueOrDefault(HiddenBase) + 1;
     private List<UiElement> last { get => Current.Last; set => Current.Last = value; }
     private NativeScreen? lastScreen { get => Current.Screen; set => Current.Screen = value; }
     private DateTime lastSeen { get => Current.Seen; set => Current.Seen = value; }
@@ -108,6 +111,13 @@ public sealed partial class NativeEngine
     };
     private string Shell(params string[] args)
     {
+        if (hidden && args[0] == "input")
+        {
+            HiddenGesture(args[1..]);
+            return "";
+        }
+        if (hidden && args[0] == "sh" && Mutating(args))
+            throw new InvalidOperationException("This gesture has no way to the background screen: nothing sent");
         if (!Mutating(args))
             return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
         NativeSafety.StopGuard();
@@ -204,6 +214,8 @@ public sealed partial class NativeEngine
             callTarget = target;
             if (name is not ("checkup" or "phone") && !adb.EnsureDevice())
                 throw new IOException("No authorized Android device connected; use checkup for connection details");
+            // Once the phone of this call is the one selected: a screen closed here is on that phone.
+            hidden = OnHidden(name, args);
             verifiedHardwareForOperation = adb.VerifiedSelectedHardwareIdentity ?? "";
             if (name is not ("checkup" or "phone"))
                 RestoreExpiredAwake();
@@ -249,7 +261,9 @@ public sealed partial class NativeEngine
             if (NativeSafety.Cancellation.Value.IsCancellationRequested)
                 Current.Listed = null;
             verifiedHardwareForOperation = "";
-            wordless = spoken = false;
+            wordless = spoken = hidden = false;
+            hiddenId = "";
+            pressing = null;
             adb.RequestedSerial = null;
             NativeSafety.Device.Value = null;
             Monitor.Exit(gate);
@@ -263,24 +277,25 @@ public sealed partial class NativeEngine
         ScreenMovingException? moved = null;
         try
         {
-            screen = query.Screen(pictured);
+            screen = Shot(pictured);
         }
         catch (ScreenMovingException e) when (!image && pictured)
         {
             moved = e;
-            screen = query.Screen(false);
+            screen = Shot(false);
         }
         CallForeground.Value = Foreground(screen);
         var packages = Packages(screen);
         if (AndroidPolicy.IsProtectedPackage(Foreground(screen)) || packages.Any(AndroidPolicy.IsProtectedPackage) || Packages(screen with { Xml = screen.Over }).Any(AndroidPolicy.IsProtectedPackage))
             protectedScreenRead = true;
-        NoteSites(screen, stateDevice, packages);
+        NoteSites(screen, SiteScope, packages);
         screen = WithPages(screen, ocr);
         // The image was only for its words: a tree that has its own does without. Said once the web pages are laid, since
         // the browser's bar has words whether its page is read or not.
         if (moved is not null && screen.Image is null && !TreeSpeaks(screen))
             throw moved;
-        ObserveRecording(screen);
+        if (!hidden)
+            ObserveRecording(screen);
         if (lastScreen is not null && (lastScreen.Width != screen.Width || lastScreen.Height != screen.Height))
         {
             Current.CoordinatesValid = false;
@@ -354,11 +369,11 @@ public sealed partial class NativeEngine
     private bool OnProtectedPage(NativeScreen screen, UiElement element)
     {
         if (element.Window == 0)
-            return OnProtectedSite(element.PackageName, stateDevice) && !BrowserSites.OwnControl(BrowserSites.Tree(screen.Xml), element);
+            return OnProtectedSite(element.PackageName, SiteScope) && !BrowserSites.OwnControl(BrowserSites.Tree(screen.Xml), element);
         if (!BrowserSites.Known(element.PackageName))
             return false;
         var window = OverWindows(screen).ElementAtOrDefault(element.Window - 1);
-        return window is null || ProtectedOver(screen, window, element.PackageName, stateDevice) && !BrowserSites.OwnControl(window, element with { ZPath = string.Join('/', element.ZPath.Split('/').Skip(2).Prepend("0:0")) });
+        return window is null || ProtectedOver(screen, window, element.PackageName, SiteScope) && !BrowserSites.OwnControl(window, element with { ZPath = string.Join('/', element.ZPath.Split('/').Skip(2).Prepend("0:0")) });
     }
     /// <summary>Each window over the app as a tree of its own, lowest first.</summary>
     private static List<XElement> OverWindows(NativeScreen screen) => screen.Over.Length == 0 ? [] : BrowserSites.Tree(screen.Over)?.Elements("node").Select(window => new XElement("hierarchy", window)).ToList() ?? [];
@@ -374,15 +389,18 @@ public sealed partial class NativeEngine
     {
         var focused = elements.Where(HasFocus).ToList();
         if (focused.Count == 0)
-            return OnProtectedSite(Foreground(screen), stateDevice);
+            return OnProtectedSite(Foreground(screen), SiteScope);
         return focused.Any(e => OnProtectedPage(screen, e)) && !focused.Any(e => e.Editable && BrowserSites.Known(e.PackageName) && BrowserSites.OwnControl(BrowserSites.Tree(screen.Xml), e));
     }
     public void CloseSession(string session)
     {
         DiscardVideo(session);
         lock (gate)
+        {
             foreach (var key in sessions.Keys.Where(k => k.StartsWith(session + "\0", StringComparison.Ordinal)).ToList())
                 sessions.Remove(key);
+            CloseHiddenOf(session);
+        }
         NativeSafety.ForgetSession(session);
     }
     public void Shutdown()
@@ -458,7 +476,7 @@ public sealed partial class NativeEngine
     }
     private static bool NoWindow(NativeScreen screen) => screen.Error.Contains("null root node", StringComparison.Ordinal);
     /// <summary>Why the screen could not be read, in words that say what to do.</summary>
-    private static string Unreadable(NativeScreen screen) => NoWindow(screen) ? "No window can be read at this moment (an app opening, the phone waking): look again." : NativeSafety.Mask(screen.Error);
+    private string Unreadable(NativeScreen screen) => NoWindow(screen) ? hidden ? "The background screen shows no app (it closed, or is still opening): look again, or launch it." : "No window can be read at this moment (an app opening, the phone waking): look again." : NativeSafety.Mask(screen.Error);
     /// <summary>The active window names something: words of a notification over it say nothing of it.</summary>
     private static bool Named(List<UiElement> elements) => elements.Any(e => e.Window == 0 && (e.Text.Length > 0 || e.ContentDesc.Length > 0));
     /// <summary>What a gesture on these ends is judged on: their own windows, the active one when there is no target.</summary>
@@ -572,7 +590,7 @@ public sealed partial class NativeEngine
         foreach (var element in elements)
         {
             var candidates = previous.Where(p => p.ResourceId == element.ResourceId && p.ClassName == element.ClassName && p.PackageName == element.PackageName && p.Left == element.Left && p.Top == element.Top && !used.Contains(p.Id)).ToList();
-            var id = candidates.Count == 1 ? candidates[0].Id : "e" + Current.NextId++;
+            var id = candidates.Count == 1 ? candidates[0].Id : "e" + NextId();
             used.Add(id);
             assigned.Add(element with
             {
@@ -633,7 +651,7 @@ public sealed partial class NativeEngine
         var hints = LookHints(screen, elements);
         // Nothing of the app itself in the tree: its image cannot be masked, the list goes alone.
         var blind = elements.All(e => e.Window > 0) && !Bool(args, "confirm");
-        var output = Text($"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (Locked(screen) ? " · locked" : "") + hints + "\n" + Unreadable(screen) + "\n" + (image && screen.Image is not null && !blind ? "" : Told(tree)), codes: false);
+        var output = Text($"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (hidden ? HiddenNote : Locked(screen) ? " · locked" : "") + hints + "\n" + Unreadable(screen) + "\n" + (image && screen.Image is not null && !blind ? "" : Told(tree)), codes: false);
         if (NativeSafety.InjectionNote(string.Join('\n', filtered.Select(e => e.Text + "\n" + e.ContentDesc))) is { } aimed)
             output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "text", ["text"] = aimed });
         if (moving)
@@ -673,7 +691,7 @@ public sealed partial class NativeEngine
             Current.ImageWidth = screen.Width;
             Current.ImageHeight = screen.Height;
             Current.CoordinatesValid = true;
-            var header = $"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (Locked(screen) ? " · locked" : "") + hints + (unchanged ? " · image unchanged since the last one sent (not sent again)" : "");
+            var header = $"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (hidden ? HiddenNote : Locked(screen) ? " · locked" : "") + hints + (unchanged ? " · image unchanged since the last one sent (not sent again)" : "");
             output["content"]![0]!["text"] = NativeSafety.Mask(header + "\n" + Unreadable(screen) + "\n" + Told(Listed()), codes: false);
             if (!unchanged)
                 output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "image", ["mimeType"] = result.MimeType, ["data"] = Convert.ToBase64String(result.Bytes) });
@@ -1206,7 +1224,7 @@ public sealed partial class NativeEngine
         var protectedApp = new[] { pkg, target?.PackageName, destination?.PackageName }.Any(AndroidPolicy.IsProtectedPackage);
         // A bank's page in a browser follows the rules of its app; the browser's own controls stay free, to leave it.
         var protectedPage = !protectedApp && (gesture is "enter" or "tab" or "left" or "right" or "up" or "down" or "escape" ? KeyOnProtectedPage(screen, elements)
-            : target is null && destination is null ? OnProtectedSite(pkg, stateDevice)
+            : target is null && destination is null ? OnProtectedSite(pkg, SiteScope)
             : new[] { target, destination }.Any(e => e is not null && OnProtectedPage(screen, e)));
         if (protectedApp || protectedPage)
         {
@@ -1297,7 +1315,7 @@ public sealed partial class NativeEngine
     private bool OpensAddress(NativeScreen screen, List<UiElement> elements, JsonObject step, UiElement? target, string pkg) =>
         target is { Editable: true, IsPassword: false } && target.PackageName == pkg && Str(step, "do") == "key" && Keys(Str(step, "keys").ToLowerInvariant()) is ["66"]
         && elements.Where(HasFocus).ToList() is [var focused] && ReferenceEquals(focused, target)
-        && BrowserSites.InAddressBar(BrowserSites.Tree(screen.Xml), target) && !OnProtectedSite(pkg, stateDevice) && BrowserSites.OpensPage(target.RawText);
+        && BrowserSites.InAddressBar(BrowserSites.Tree(screen.Xml), target) && !OnProtectedSite(pkg, SiteScope) && BrowserSites.OpensPage(target.RawText);
     /// <summary>The answer to a dialog that deletes for good: confirm=true alone, whatever the button is called. Enter and
     /// Space already need their accord on any button.</summary>
     private static void GuardDeletion(NativeScreen screen, List<UiElement> elements, bool ownWindow, JsonObject step, UiElement? target, UiElement? destination, string gesture, bool slides, Func<string> summary)
@@ -1388,6 +1406,8 @@ public sealed partial class NativeEngine
         public bool Sending;
         // Its input did leave: whatever fails afterwards, the gesture may have acted.
         public bool Sent;
+        // The step closed the background screen: there is nothing left to look at.
+        public bool Closed;
         // then=auto joins the image: a step failed (✗), lost the link (?), or was not read back (~) on an unchanged screen.
         public bool ImageWanted;
     }
@@ -1463,7 +1483,7 @@ public sealed partial class NativeEngine
         try
         {
             var then = Str(args, "then", "auto");
-            view = Look(new JsonObject { ["show"] = then == "auto" && run.ImageWanted ? "both" : then }, answer: true);
+            view = run.Closed ? Text("Nothing is open in the background any more; the user's screen was not touched.") : Look(new JsonObject { ["show"] = then == "auto" && run.ImageWanted ? "both" : then }, answer: true);
         }
         // The reports of gestures already sent must reach the agent even when the screen cannot be read afterwards
         // (link lost): without them it would only see an error and could send them again.
@@ -1574,6 +1594,18 @@ public sealed partial class NativeEngine
         }
         var elements = Elements(screen);
         var keyCodes = action == "key" ? Keys(Str(step, "keys").ToLowerInvariant()) : [];
+        if (hidden && keyCodes is ["3"])
+        {
+            CloseHidden();
+            run.Closed = true;
+            run.Reports.Add("✓ key: background screen closed, with the app opened there");
+            NativeJournal.Write(action, Foreground(screen), "✓", began.Elapsed.TotalMilliseconds);
+            return false;
+        }
+        if (hidden && keyCodes is ["187"])
+            throw new InvalidOperationException("The background screen has no list of recent apps: launch(app) opens another one there");
+        if (action == "tap" && step["targets"] is JsonArray)
+            return TapEach(step, run, began, screen, elements);
         var aim = AimStep(step, action, ref screen, ref elements, keyCodes, follows: run.SavedSteps.Count > 0);
         if (aim.KeyboardClosed)
             run.Reports.Add("The keyboard covered the target: closed (back) before the " + action);
@@ -1841,6 +1873,7 @@ public sealed partial class NativeEngine
     {
         string X() => aim.X.ToString(CultureInfo.InvariantCulture);
         string Y() => aim.Y.ToString(CultureInfo.InvariantCulture);
+        pressing = aim.Element is null ? null : PressedOwner(aim.Element, elements, screen) ?? aim.Element;
         // The journal's technique: the way this gesture reaches the phone (a scroll names its own, as it may fall back).
         if (action is not ("scroll" or "zoom" or "type"))
             NativeJournal.Via("adb:input");
@@ -1898,7 +1931,7 @@ public sealed partial class NativeEngine
                 Shell("input", "swipe", X(), Y(), aim.EndX.ToString(CultureInfo.InvariantCulture), aim.EndY.ToString(CultureInfo.InvariantCulture), "400");
                 break;
             case "drag":
-                if (OnHome(screen))
+                if (!hidden && OnHome(screen))
                     HomeDrag(aim, screen);
                 else
                     Shell("input", "draganddrop", X(), Y(), aim.EndX.ToString(CultureInfo.InvariantCulture), aim.EndY.ToString(CultureInfo.InvariantCulture), "1600");
@@ -2232,6 +2265,11 @@ public sealed partial class NativeEngine
         var steps = Tuning.SteadyMoves;
         var moves = Enumerable.Range(1, steps).Select(i => "input motionevent MOVE " + P(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps));
         var script = "input motionevent DOWN " + P(x1, y1) + "; " + string.Join("; ", moves) + "; sleep " + (Tuning.SteadyHoldMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + "; input motionevent MOVE " + P(x2, y2) + "; input motionevent UP " + P(x2, y2);
+        if (hidden)
+        {
+            Shell(["input", "scroll", .. new[] { x1, y1, x2, y2 }.Select(n => n.ToString(CultureInfo.InvariantCulture))]);
+            return;
+        }
         string output;
         NativeJournal.Via("adb:motionevent");
         try
@@ -2377,6 +2415,11 @@ public sealed partial class NativeEngine
                     throw new InvalidOperationException("A zoom finger would land on an action button; aim at the content away from buttons");
             }
         }
+        if (hidden)
+        {
+            Shell(["input", "pinch", .. new[] { aim.X, aim.Y, geometry.From, geometry.To, geometry.Horizontal ? 1 : 0 }.Select(n => n.ToString(CultureInfo.InvariantCulture))]);
+            return;
+        }
         using var channel = control();
         NativeJournal.Via("scrcpy");
         channel.Zoom(aim.X, aim.Y, screen.Width, screen.Height, direction == "in", Num(step, "amount", 1));
@@ -2501,12 +2544,12 @@ public sealed partial class NativeEngine
                     return Read();
                 seen = null;
             }
-            else if (done(current))
+            else if (done(current) && Placed(current))
             {
                 if (seen is null)
                     since = clock.ElapsedMilliseconds;
                 // The next step aims at this screen: it must also stand still, or its target slides away.
-                if (!more && !Tuning.SettleTwoReads || current.Xml == seen || clock.ElapsedMilliseconds - since >= Tuning.SettleNextMs)
+                if (!more && !hidden && !Tuning.SettleTwoReads || current.Xml == seen || clock.ElapsedMilliseconds - since >= Tuning.SettleNextMs)
                     return current;
                 seen = current.Xml;
             }
@@ -2557,8 +2600,15 @@ public sealed partial class NativeEngine
     private static readonly HashSet<string> NavigationKeyCodes = ["3", "4", "19", "20", "21", "22", "24", "25", "61", "82", "111", "187", "224"];
     private void PasteText(string text, UiElement field)
     {
+        // Unseen, the field is written without the user's clipboard whenever it lets itself be.
+        if (hidden && TypeHidden(text, field))
+            return;
+        if (hidden)
+            WaitForClipboard();
         using var clip = control();
         var kept = clip.Keep();
+        if (hidden && kept.Linked)
+            throw new InvalidOperationException("This field only takes a paste, and the user has an image or a file in the clipboard that could not be put back: nothing typed");
         // An image or a file the user copied cannot be put back by anyone but its app: text the key events can write
         // goes without the clipboard. "%" is left out, since `input text` reads "%s" as a space.
         if (kept.Linked && text.Length <= 1000 && text.All(c => c is >= ' ' and <= '~' and not '%'))
@@ -2587,7 +2637,9 @@ public sealed partial class NativeEngine
         try
         {
             NativeSafety.StopGuard();
-            clip.Set(text, true);
+            clip.Set(text, !hidden);
+            if (hidden)
+                Shell("input", "keyevent", "279");
             Thread.Sleep(300);
         }
         catch (Exception e) when (e is IOException or TimeoutException || e is InvalidOperationException && AdbClient.LinkLost(e.Message))
@@ -2599,7 +2651,9 @@ public sealed partial class NativeEngine
         {
             try
             {
-                clip.Restore(kept);
+                // Unseen, the user may have copied something meanwhile: theirs stays.
+                if (!hidden || clip.Get() == text)
+                    clip.Restore(kept);
             }
             catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
             {

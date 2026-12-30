@@ -363,6 +363,9 @@ public sealed partial class NativeEngine
         var document = XDocument.Parse(screen.Xml);
         var packages = document.Descendants("node").Select(n => n.Attribute("package")?.Value ?? "").Where(p => p.Length > 0).Append(package).ToHashSet();
         var activity = Shell("dumpsys", "activity", "activities");
+        // The user's screen comes first; an app of a background screen is not what was looked at.
+        if (Regex.Match(activity, @"(?ms)^Display #0\b.*?(?=^Display #|\z)") is { Success: true } theirs)
+            activity = theirs.Value;
         var component = Regex.Match(activity, @"topResumedActivity[^\r\n]*?\s([\w.]+/[\w.$]+)").Groups[1].Value;
         if (component.Length > 0)
             packages.Add(component.Split('/')[0]);

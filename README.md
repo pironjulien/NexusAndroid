@@ -208,7 +208,14 @@ flowchart LR
 ```
 
 `look` returns the numbered UI tree, text first (the screenshot only when nothing is readable or on request); `act`
-runs a batch of gestures, re-reading the screen before each one and reporting what really happened. Messages,
+runs a batch of gestures, re-reading the screen before each one and reporting what really happened.
+
+**Out of the user's sight.** `launch` opens the app on a background screen: a display of its own that the phone keeps in
+memory, one per conversation (a client without sessions is given its name, `b1a2b3`, to pass as `screen`), where `look` and `act` then work. The user keeps their screen, their keyboard and their
+clipboard, and a phone asleep and locked in a pocket stays so. An app the user left open comes with its place and its tabs;
+`act` with the key `home` closes the screen and leaves the app open behind the user's, as if they had gone home; otherwise that
+happens after 20 minutes without use. The same safeguards,
+masks and agreements apply there: nothing is sent, paid or deleted for good without the user's yes. Messages,
 notifications, contacts and settings are read through Android's own providers and `dumpsys`, never by scraping the
 screen.
 
@@ -222,11 +229,11 @@ lock, one screen-awake session and the same safeguards.
 | --- | --- |
 | `phone` | Connected phone (USB or Wi-Fi), model, screen, foreground app, fold posture, reboot detection (structured output) |
 | `look` | Numbered `[N]` elements with text, description, value (`= 50 %`), states (on, off, selected, disabled) and center `@x,y`; a button that only has an icon, and no id, is told by the name the app's own font gives it (`(icon: attachment)`), which no safeguard relies on; words that a button says are not listed again for the labels inside it. Text first: the screen image is joined when nothing is readable (`act` and `launch` also join it when a step fails (`✗`), loses the link (`?`), or is not read back (`~`) and the screen did not change; otherwise `look(show="both")`), or on request (`show=both` or `image`, `region`); `marks` draws the `[N]` numbers on the image (`auto`: the unnamed buttons; `all`; `none`); a screen that keeps moving (video, timer) gives its text without an image; an image identical to the last one sent to the same session (stateless HTTP clients always get it; same screen content, marks and size) is not sent again, the header says so and coordinates keep that image's scale |
-| `act` | Batched gestures: tap, long press, double tap, typing (accents and emoji included), clear, keys, scroll (`until`: goes on in one step until the words, `id:`, `desc:` or `/pattern/` it is given show and can be pressed, ✗ at the end of the list; 30 notches or 30 s by default, each of half a screen at most and never more than three quarters of what the list shows), swipe, drag, zoom (pinch in or out), wait (for words, `id:`, `desc:` or `/pattern/` to show, or to go with `gone`; naming nothing, a pause), links (`geo:`, `google.navigation:`, `tel:` opens the dialer without calling, `mailto:`, `https://`); `then="changes"` returns only the elements added, changed and removed since the last list (unchanged ones counted, `[N]` kept valid), or the full list when the app or most of the screen changed; a list identical to the last one sent to the same session is not sent again by `act` and `launch`, the answer says so (`look` and stateless HTTP clients always get it) |
-| `launch` | Open an app by the name under its icon, its package or part of either (several matches: the error lists them), or a precise screen: `action` (`android.settings.WIFI_SETTINGS`), `data` (deep link), `extras`; target resolved first and reported; calling, sending or paying directly needs `confirm=true` and the accord for that exact intent, banking and identity apps are never opened this way; a phone locked with its code is reported at once |
+| `act` | Batched gestures: tap (or `targets`: several photos, mails or boxes checked in one step, each read back), long press, double tap, typing (accents and emoji included), clear, keys, scroll (`until`: goes on in one step until the words, `id:`, `desc:` or `/pattern/` it is given show and can be pressed, ✗ at the end of the list; 30 notches or 30 s by default, each of half a screen at most and never more than three quarters of what the list shows), swipe, drag, zoom (pinch in or out), wait (for words, `id:`, `desc:` or `/pattern/` to show, or to go with `gone`; naming nothing, a pause), links (`geo:`, `google.navigation:`, `tel:` opens the dialer without calling, `mailto:`, `https://`); `then="changes"` returns only the elements added, changed and removed since the last list (unchanged ones counted, `[N]` kept valid), or the full list when the app or most of the screen changed; a list identical to the last one sent to the same session is not sent again by `act` and `launch`, the answer says so (`look` and stateless HTTP clients always get it) |
+| `launch` | Open an app in the background by default (`screen="phone"`: on the user's screen), by the name under its icon, its package or part of either (several matches: the error lists them), or a precise screen: `action` (`android.settings.WIFI_SETTINGS`), `data` (deep link), `extras`; target resolved first and reported; calling, sending or paying directly needs `confirm=true` and the accord for that exact intent, banking and identity apps are never opened this way; a phone locked with its code is reported at once |
 | `clipboard` | Read the phone's clipboard (codes masked, a lone code, password or token never shown) or write text to it, without pasting |
 | `messages` | SMS and RCS conversations, read by contact name or number, attached photos; security codes, cards and IBANs masked in the text and blacked out on the photos (the answer says so when Windows OCR is unavailable); answers capped at about 45,000 characters, cut between messages, with a `before` cursor to read older ones |
-| `draft` | Open SMS/RCS or WhatsApp with the reply already written, recipient by name or number (WhatsApp: country code from the SIM card); returns the exact step that sends it, with its accord, used only after the user explicitly says "send" |
+| `draft` | Open, in the background by default, SMS/RCS or WhatsApp with the reply already written, recipient by name or number (WhatsApp: country code from the SIM card); returns the exact step that sends it, with its accord, used only after the user explicitly says "send" |
 | `notifications` | Notifications on screen: app, time, title, text; security codes masked; `all` adds ongoing ones |
 | `files` | Shared storage only (`/sdcard`): list newest first (100 entries, the rest counted), `pull` to the PC (`~\Downloads\Telephone`), `push` to the phone; never overwrites, never deletes. On the PC: Downloads, Documents, Desktop, Pictures and Videos are free, anywhere else needs `confirm=true`; keys and secrets (`.ssh`, `.env`…) the Windows Startup folder and the PowerShell profile folders never |
 | `capture` | Save the screen as a file on the PC, same folder and rules as `files pull` (`~\Downloads\Telephone`, never overwrites): `screenshot` at full resolution (PNG, or JPEG by name) with security codes and password fields blacked out (no masking possible: refused unless `unmasked=true`); `record` (fixed duration) or `start`/`stop` (gestures go on meanwhile) for an MP4 video, 720p, 4 Mbit/s, pulled to the PC then deleted from the phone. `record` lasts 180 s at most, `start` 180 s by default and up to 1,800 s on Android 14 or later (180 s on earlier versions, whose own recorder stops there), if the phone has twice the room it needs; a copy that fails, or that receives nothing for 30 s, leaves the video on the phone for another `stop` (with another `dest` or `name` if needed), and `discard` ends a video and erases it. Codes are not masked in videos, so no recording starts with a banking or identity app on the screen; while recording, the apps shown (split screen, floating window and picture-in-picture included) are checked about every second, and the video is erased from the phone, never saved, if such an app comes up or if that check is interrupted for more than 5 seconds (the PC asleep included); screens protected against capture come out black; a sleeping screen is turned on first, a lock screen that Android keeps unlocked (trusted place) is lifted, a really locked phone is refused (the user unlocks it) |
@@ -277,7 +284,8 @@ The same helper reads the screen: it opens one accessibility connection (`UiAuto
 and closes on every call) and keeps it, so `look` gets the UI tree, the screenshot (PNG) and the
 screen state in one exchange. The tree is read again right after the capture: when it
 moved, the capture is taken again, then given up, so nothing to mask can be misplaced. The helper only reads (no
-gesture, no global action), with one exception below: writing in the focused field when the clipboard holds an image and leaves the user's own
+gesture, no global action) on the user's screen, with one exception below: writing in the focused field when the clipboard holds an image. It creates, draws into memory and drives
+the background screen ([`phone/HiddenScreen.java`](phone/HiddenScreen.java)), with no video stream; it leaves the user's own
 accessibility services running. Android allows only one such connection at a time: the helper is shared by every
 agent, hands it back on its own after 45 s without a screen read, and right after reading a protected (banking or
 identity) app, so other tools (Appium, uiautomator2) can take it. The element list follows the order and the values
@@ -495,7 +503,14 @@ listed as tested has been run here. Report your device in an
 
 ### Known limitations
 
-- Gestures go through the real screen, on purpose: the user sees the agent working. No invisible virtual display.
+- The background screen needs Android 14 or later; on an older phone, or one whose maker refuses it, the app opens on the
+  user's screen and the answer says so. While the phone sleeps, Android drops touches there: presses, long presses, scrolls,
+  typing and keys go through all the same, but a swipe, a drag, a pinch or a button without an accessibility action turns the
+  screen on first (nothing else changes on it).
+- An app is one for both: it is never taken while the user has it in front, and one they open while the agent uses it comes
+  back to their screen. Where Android cannot give an app back still open (the call exists on Android 17, not on every version), the one the user had left
+  open starts again from what it saved. A fingerprint or a code is asked on the
+  user's own screen: `screen="phone"`.
 - Text is typed through the clipboard (Android's `input text` only takes ASCII): the phone helper sets it as the
   shell with SystemUI's overlay suppression (no floating preview, no "Copied" toast), `KEYCODE_PASTE` pastes it, then
   the previous content is put back, styled text included. A copied image or file cannot be (Android takes it from its
@@ -517,7 +532,6 @@ listed as tested has been run here. Report your device in an
 
 - **Companion app on the phone**: notifications, typing with accents, files and settings all come from ADB itself; an
   app would only add control away from USB and home Wi-Fi, which is rarely needed.
-- **Invisible screen**: seeing the agent work on the real screen is a feature.
 - **Internet relay** (tunnels, VPN): USB or local Wi-Fi only.
 
 </details>
@@ -650,7 +664,7 @@ DevTools pages: nothing reaches a device or the network, and nothing is written 
 test data under `~\.nexus\build\nexus-android`). The CI runs the same script on `windows-latest`; releases are built by
 [`.github/workflows/release.yml`](.github/workflows/release.yml) on every push to `main` (development build
 `vX.Y.Z-dev.N`, whose same files are then promoted to the stable `vX.Y.Z`). The phone-side read helper is
-rebuilt from `phone/NexusQuery.java` by `phone/build.ps1` (JDK 17+).
+rebuilt from the Java files of `phone/` by `phone/build.ps1` (JDK 17+).
 
 <details>
 <summary><b>Full install from a clone (Windows)</b></summary>

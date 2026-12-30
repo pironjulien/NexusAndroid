@@ -1,4 +1,4 @@
-# Builds nexus-query.dex from NexusQuery.java into -Output. Run by the engine build (native\NexusAndroid.csproj),
+# Builds nexus-query.dex from the .java files beside it into -Output. Run by the engine build (native\NexusAndroid.csproj),
 # which embeds the result: the repository holds the source only. Needs a JDK 17+ (winget install
 # Microsoft.OpenJDK.21); d8 comes from Google's Maven repository, pinned and checked, cached under
 # ~\.nexus\nexus-android\tools\build.
@@ -26,7 +26,8 @@ try {
     $stubs = Get-ChildItem "$PSScriptRoot\stubs" -Recurse -Filter *.java | ForEach-Object FullName
     & "$jdk\bin\javac.exe" --release 11 -nowarn -d "$work\stubs" @stubs
     if ($LASTEXITCODE) { throw 'javac (stubs) failed.' }
-    & "$jdk\bin\javac.exe" --release 11 -encoding UTF-8 -cp "$work\stubs" -d "$work\classes" "$PSScriptRoot\NexusQuery.java"
+    $sources = Get-ChildItem $PSScriptRoot -Filter *.java | ForEach-Object FullName
+    & "$jdk\bin\javac.exe" --release 11 -encoding UTF-8 -cp "$work\stubs" -d "$work\classes" @sources
     if ($LASTEXITCODE) { throw 'javac failed.' }
     $classes = @(Get-ChildItem "$work\classes" -Recurse -Filter *.class | ForEach-Object FullName)  # tableau même pour une seule classe
     & "$jdk\bin\java.exe" -cp $r8 com.android.tools.r8.D8 --release --min-api 24 --lib $jdk --output "$work\dex" @classes

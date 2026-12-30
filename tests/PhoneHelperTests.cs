@@ -175,7 +175,7 @@ public sealed class PhoneHelperTests : IDisposable
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Join(folder, "Check.java"), check);
         File.WriteAllText(Path.Join(folder, "ServiceManager.java"), "package android.os; public class ServiceManager { public static Object getService(String name) { return null; } }");
-        var sources = Directory.EnumerateFiles(Path.Join(PhoneSources(), "stubs"), "*.java", SearchOption.AllDirectories).Append(Path.Join(PhoneSources(), "NexusQuery.java")).Concat(Directory.EnumerateFiles(folder, "*.java"));
+        var sources = Directory.EnumerateFiles(Path.Join(PhoneSources(), "stubs"), "*.java", SearchOption.AllDirectories).Concat(Directory.EnumerateFiles(PhoneSources(), "*.java")).Concat(Directory.EnumerateFiles(folder, "*.java"));
         Jdk("javac.exe", ["-nowarn", "-encoding", "UTF-8", "-d", folder, .. sources]);
         Assert.Equal(["true", "true"], Jdk("java.exe", ["-cp", folder, "Check"]).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }

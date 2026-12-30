@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-31
+
+### Added
+- Background screen: `launch` and `draft` open the app on a display of the phone that the user does not see, and `look` and `act`
+  work there. The user keeps their screen, keyboard and clipboard; it works with the phone asleep and locked, without waking it.
+  One per conversation, closed by the key `home` or after 20 minutes without use: the app stays open behind the user's screen, with its
+  tabs and its place. An app the user has in front is never taken. Same safeguards, masks and agreements as on
+  the user's screen. Android 14 or later; older phones keep working on their screen, and the answer says so.
+- `screen` on `launch`, `draft`, `map`, `look` and `act`: `phone` for the user's own screen.
+- `act`: `targets` checks several photos, mails or boxes in one step, each read back. Eight photos took 0.9 s on a Fold over
+  Wi-Fi, instead of 0.3 to 1.5 s each.
+
+### Changed
+- `launch`, `draft` and `map` (`open`) no longer open on the user's screen by default: `screen="phone"` does.
+- `act` in a session that has seen no screen yet asks for a `launch` or a `look` first, instead of acting on the user's screen.
+- Guide: which route to take, no pause nor image that the element list makes useless.
+
 ## [1.5.5] - 2026-12-29
 
 ### Fixed
@@ -2452,7 +2469,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.5...v1.6.0
 [1.5.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.2...v1.5.3

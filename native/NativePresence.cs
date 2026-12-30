@@ -45,7 +45,16 @@ public sealed partial class NativeEngine
     // Last input the agents sent, per phone (stateDevice): an input on one phone never passes for the echo of a touch
     // the user made on another.
     private readonly Dictionary<string, DateTimeOffset> inputs = [];
-    private DateTimeOffset lastInput { get => inputs.GetValueOrDefault(stateDevice, DateTimeOffset.MinValue); set => inputs[stateDevice] = value; }
+    private DateTimeOffset lastInput
+    {
+        get => inputs.GetValueOrDefault(stateDevice, DateTimeOffset.MinValue);
+        set
+        {
+            // A gesture on a hidden screen is no echo to look for on the user's: a real touch must never pass for it.
+            if (!hidden)
+                inputs[stateDevice] = value;
+        }
+    }
     private readonly string phoneLockPath;
     private readonly string awakePath;
     private Timer? awakeTimer;
@@ -101,7 +110,7 @@ public sealed partial class NativeEngine
     /// <summary>True when it had to wait: the screen read before is then the user's past, not what a gesture may aim at.</summary>
     private bool WaitForOwner(NativeScreen screen)
     {
-        if (!Awake(screen))
+        if (hidden || !Awake(screen))
             return false;
         var held = System.Diagnostics.Stopwatch.StartNew();
         var waited = false;
@@ -204,7 +213,7 @@ public sealed partial class NativeEngine
     private const string CoveredReason = "The phone is in a pocket, face down or covered: its protection against accidental touches hides the screen. Ask the user to uncover it";
     private void KeepScreenAwake(NativeScreen screen)
     {
-        if (Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE") == "0" || Locked(screen))
+        if (hidden || Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE") == "0" || Locked(screen))
             return;
         try
         {
@@ -394,7 +403,7 @@ public sealed partial class NativeEngine
     }
     private void ExtendAwake(NativeScreen screen)
     {
-        if (Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE") == "0" || !Awake(screen) || Locked(screen))
+        if (hidden || Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE") == "0" || !Awake(screen) || Locked(screen))
             return;
         var state = ReadAwakeState();
         if (state["active"]?.GetValue<bool>() != true || !AwakeMatches(state))

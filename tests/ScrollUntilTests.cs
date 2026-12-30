@@ -278,4 +278,18 @@ public sealed partial class ActReportTests
         Assert.Contains("✓ scroll", Act(whole, """[{"do": "scroll", "amount": 3}]"""));
         Assert.Equal(3, all.Sent.Count());
     }
+
+    [Fact]
+    public void ChecksInARowStopWhenTheUserTouchesTheirScreen()
+    {
+        static string Box(int n, int inputs) => Node("Box " + n, 0, 300 * n, 200, 300 * n + 100, "android.widget.CheckBox", "app:id/box" + n, $"clickable='true' checkable='true' checked='{(inputs >= n ? "true" : "false")}'");
+        static NativeScreen Boxes(int inputs) => Screen(Page, Box(1, inputs), Box(2, inputs), Box(3, inputs));
+        const string steps = """[{"do": "tap", "targets": ["Box 1", "Box 2", "Box 3"]}]""";
+        var (engine, _, adb, _) = Start((inputs, ms) => Boxes(inputs) with { ReadAt = DateTimeOffset.UtcNow, Idle = inputs == 0 ? 60 : inputs == 1 ? ms / 1000.0 + 0.05 : 0 });
+        Assert.Contains("The user touched the phone meanwhile: stopped after 2 of 3", Act(engine, steps));
+        Assert.Equal(2, adb.Sent.Count());
+        var (whole, _, all, _) = Start((inputs, _) => Boxes(inputs));
+        Assert.Contains("✓ tap: 3 of 3 changed", Act(whole, steps));
+        Assert.Equal(3, all.Sent.Count());
+    }
 }

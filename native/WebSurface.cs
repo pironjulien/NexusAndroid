@@ -80,11 +80,11 @@ public sealed partial class NativeEngine
             // The bar scrolled away, or none (an installed web app): the page's own address, asked before anything else of
             // it, says whether it is a bank's, for the guard and the recordings too.
             if (address is null && BrowserSites.Known(package) && PageAddress(package) is { } own)
-                SetProtectedSite(package, stateDevice, BrowserSites.ProtectedAddress(own) == true);
-            var view = BrowserSites.Known(package) && !OnProtectedSite(package, stateDevice) ? PageOf(package, address) : null;
+                SetProtectedSite(package, SiteScope, BrowserSites.ProtectedAddress(own) == true);
+            var view = BrowserSites.Known(package) && !OnProtectedSite(package, SiteScope) ? PageOf(package, address) : null;
             if (view is not null && BrowserSites.ProtectedAddress(view.Url) == true)
             {
-                SetProtectedSite(package, stateDevice, true);
+                SetProtectedSite(package, SiteScope, true);
                 view = null;
             }
             if (view is not null && pages.Count == 1 && Graft(page, view, screen, package) is { } start)
@@ -99,7 +99,7 @@ public sealed partial class NativeEngine
         if (drawn && ocr && image is null)
             try
             {
-                image = query.Screen(true).Image;
+                image = Shot(true).Image;
             }
             // A page with a video never stands still: its words stay unread this time, and nothing on it can be pressed by name,
             // nor by a point without the user's order (Unseen).

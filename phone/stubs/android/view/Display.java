@@ -2,6 +2,7 @@
 package android.view;
 
 public final class Display {
+    public int getDisplayId() { throw new RuntimeException("stub"); }
     public int getRotation() { throw new RuntimeException("stub"); }
     public void getRealSize(android.graphics.Point outSize) { throw new RuntimeException("stub"); }
 }

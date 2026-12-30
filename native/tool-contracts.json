@@ -1,7 +1,7 @@
 [
   {
     "name": "look",
-    "description": "See the phone screen: numbered elements [N] (role, text, (description), (icon: its name in the app's font), = value, states: on, off,\nselected, disabled, focus; center @x,y), and an image when needed.\nshow: auto (default, text first: the list alone; the image is joined when the screen has no readable element),\nboth (list and image: some 2,500 tokens more, for what the list does not say), image, elements, none. query: list only the elements containing this text.\nregion [x1,y1,x2,y2]: zoom (pixels of the last full image). marks (show=both): [N] numbers drawn on the image,\n(auto = unnamed buttons only; all; none).\nUnreadable UI tree: the image is not sent (codes not masked), unless confirm=true, set only with the user's\nagreement.",
+    "description": "See the screen you work on (the app opened in the background by launch, else the user's own): numbered elements [N] (role, text, (description), (icon: its name in the app's font), = value, states: on, off,\nselected, disabled, focus; center @x,y), and an image when needed.\nshow: auto (default, text first: the list alone; the image is joined when the screen has no readable element),\nboth (list and image: some 2,500 tokens more, for what the list does not say), image, elements, none. query: list only the elements containing this text.\nregion [x1,y1,x2,y2]: zoom (pixels of the last full image). marks (show=both): [N] numbers drawn on the image,\n(auto = unnamed buttons only; all; none).\nUnreadable UI tree: the image is not sent (codes not masked), unless confirm=true, set only with the user's\nagreement.",
     "inputSchema": {
       "properties": {
         "show": {
@@ -72,6 +72,20 @@
           "default": null,
           "description": "Which phone when several are connected: name or serial (checkup lists them).",
           "title": "Device"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own screen. Or the name launch gave it (b1a2b3)",
+          "title": "Screen"
         }
       },
       "title": "lookArguments",
@@ -87,35 +101,27 @@
   },
   {
     "name": "act",
-    "description": "Gestures on the phone, in order (stops at the first error), then the updated screen. Steps: tap, long_press,\ndouble_tap, type (any text, accents and emoji included; target = field to tap first; pasted through the\nclipboard, then given back; a copied image is left alone when the text is plain ASCII, else the report says it is lost), clear, key (back, home, recent, delete, ctrl+a,\narrows, tab, volume; enter and other KEYCODE_*: confirm=true + accord, alone in their step; enter is free in a browser's address bar, Firefox apart), scroll (direction =\nreading direction: down to see what follows; until = what to look for: scrolls until it shows, in one step), swipe (target → to), drag (held, moved, dropped: target → to),\nzoom (direction in|out, target = center, amount 1-3), wait (text appeared, or gone=true; id:, desc: and /regular expression/ too; without text: a pause of timeout seconds), open_url (text =\naddress or app link). Target: \"[N]\" (brackets; a bare number is text), visible text or \"x,y\" image pixels\n(never on the on-screen keyboard: use type or key); judged on the screen read again just before the gesture. A named target under the on-screen keyboard: the keyboard\nis closed first (back) and the report says so. Report: ✓ effect read back, ~ sent not verified, ✗\nfailed/refused, ? sent or link lost, effect unknown; when the app crashed on the gesture, the line names it (exception\nand line; full trace with logs),\nplus the toasts shown meanwhile (\"Copied\", \"Network error\"; codes masked, protected apps left out). then: auto (default: elements, plus the image if a step is ✗ ?, or\n~ on an unchanged screen, or nothing is readable), both (list and image: some 2,500 tokens more, for what the list does not say), image, elements, changes (text only: elements added\n\"+\", changed \"~\" and removed \"-\" since the last list, unchanged ones counted; [N] numbers stay valid for the\nnext act; full list when there is no previous list, the foreground app changed or most of the screen did), none.\nExample: steps=[{\"do\":\"tap\",\"target\":\"Search\"},{\"do\":\"type\",\"text\":\"wifi\"}].\nStable targets: \"id:<resource id>\" or \"desc:<accessibility description>\" (shown as #id and (description) by look).\nRoutines, shared by every agent: remember=\"name\" saves the batch when every step went through, targets kept by\nstable names (id:, text, desc:; never [N] or coordinates); a typed text made only of {{x}} becomes a parameter.\nroutine=\"name\" (without steps) replays it, params={\"x\": \"...\"} (with remember: the values used while recording);\nremember=\"name\" with steps=[] forgets it.\nGuardrails apply on replay as on any gesture (confirm and accord are never saved).",
+    "description": "Gestures on the screen you work on (background once launch opened an app there, else the user's), in order (stops at the first error), then the updated screen.\nEach step already waits for its effect and for a still screen: add a wait only for something slow, with the text it brings.\nSeveral photos, mails or boxes: one tap with targets=[\"[3]\",\"[4]\",...], every on/off read back. key home closes the background screen: do it when done. Steps: tap, long_press,\ndouble_tap, type (any text, accents and emoji included; target = field to tap first; pasted through the\nclipboard, then given back; a copied image is left alone when the text is plain ASCII, else the report says it is lost), clear, key (back, home, recent, delete, ctrl+a,\narrows, tab, volume; enter and other KEYCODE_*: confirm=true + accord, alone in their step; enter is free in a browser's address bar, Firefox apart), scroll (direction =\nreading direction: down to see what follows; until = what to look for: scrolls until it shows, in one step), swipe (target → to), drag (held, moved, dropped: target → to),\nzoom (direction in|out, target = center, amount 1-3), wait (text appeared, or gone=true; id:, desc: and /regular expression/ too; without text: a pause of timeout seconds), open_url (text =\naddress or app link). Target: \"[N]\" (brackets; a bare number is text), visible text or \"x,y\" image pixels\n(never on the on-screen keyboard: use type or key); judged on the screen read again just before the gesture. A named target under the on-screen keyboard: the keyboard\nis closed first (back) and the report says so. Report: ✓ effect read back, ~ sent not verified, ✗\nfailed/refused, ? sent or link lost, effect unknown; when the app crashed on the gesture, the line names it (exception\nand line; full trace with logs),\nplus the toasts shown meanwhile (\"Copied\", \"Network error\"; codes masked, protected apps left out). then: auto (default: elements, plus the image if a step is ✗ ?, or\n~ on an unchanged screen, or nothing is readable), both (list and image: some 2,500 tokens more, for what the list does not say), image, elements, changes (text only: elements added\n\"+\", changed \"~\" and removed \"-\" since the last list, unchanged ones counted; [N] numbers stay valid for the\nnext act; full list when there is no previous list, the foreground app changed or most of the screen did), none.\nExample: steps=[{\"do\":\"tap\",\"target\":\"Search\"},{\"do\":\"type\",\"text\":\"wifi\"}].\nStable targets: \"id:<resource id>\" or \"desc:<accessibility description>\" (shown as #id and (description) by look).\nRoutines, shared by every agent: remember=\"name\" saves the batch when every step went through, targets kept by\nstable names (id:, text, desc:; never [N] or coordinates); a typed text made only of {{x}} becomes a parameter.\nroutine=\"name\" (without steps) replays it, params={\"x\": \"...\"} (with remember: the values used while recording);\nremember=\"name\" with steps=[] forgets it.\nGuardrails apply on replay as on any gesture (confirm and accord are never saved).",
     "inputSchema": {
       "$defs": {
         "Step": {
           "description": "One gesture: `do` plus the fields it uses.",
           "properties": {
-            "do": {
-              "enum": [
-                "tap",
-                "long_press",
-                "double_tap",
-                "type",
-                "clear",
-                "key",
-                "swipe",
-                "scroll",
-                "wait",
-                "open_url",
-                "zoom",
-                "drag"
-              ],
-              "title": "Do",
-              "type": "string"
-            },
-            "target": {
+            "accord": {
               "anyOf": [
                 {
                   "type": "string"
                 },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Outward gesture (send, call, pay, publish): the token the tool returned for THIS exact action, after the user's yes to its summary",
+              "title": "Accord"
+            },
+            "amount": {
+              "anyOf": [
                 {
                   "type": "integer"
                 },
@@ -124,34 +130,14 @@
                 }
               ],
               "default": null,
-              "description": "\"[N]\" from the last look, visible text, or \"x,y\" in image pixels",
-              "title": "Target"
+              "description": "scroll: notches (default 1; with until: the most, default 30, max 50); zoom: strength 1-3 (default 1)",
+              "title": "Amount"
             },
-            "text": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "type: text (accents and emoji allowed); wait: what to wait for (none: just timeout seconds), words it holds, id:, desc: or /regular expression/ (/Sent|Failed/ waits for either); open_url: address",
-              "title": "Text"
-            },
-            "keys": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "key: back, home, recent, enter, delete, ctrl+a… or KEYCODE_*",
-              "title": "Keys"
+            "confirm": {
+              "default": false,
+              "description": "Only on the user's explicit order for THIS gesture, or after their \"yes\" to the question asked",
+              "title": "Confirm",
+              "type": "boolean"
             },
             "direction": {
               "anyOf": [
@@ -174,6 +160,103 @@
               "description": "scroll: content direction; zoom: in (enlarge) or out",
               "title": "Direction"
             },
+            "do": {
+              "enum": [
+                "tap",
+                "long_press",
+                "double_tap",
+                "type",
+                "clear",
+                "key",
+                "swipe",
+                "scroll",
+                "wait",
+                "open_url",
+                "zoom",
+                "drag"
+              ],
+              "title": "Do",
+              "type": "string"
+            },
+            "gone": {
+              "default": false,
+              "description": "wait: wait for it to disappear",
+              "title": "Gone",
+              "type": "boolean"
+            },
+            "keys": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "key: back, home, recent, enter, delete, ctrl+a… or KEYCODE_*",
+              "title": "Keys"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "\"[N]\" from the last look, visible text, or \"x,y\" in image pixels",
+              "title": "Target"
+            },
+            "targets": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "tap: several items to check or uncheck in one step, each named as target; only items shown on or off (after a long_press started the selection, for photos)",
+              "title": "Targets"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "type: text (accents and emoji allowed); wait: what to wait for (none: just timeout seconds), words it holds, id:, desc: or /regular expression/ (/Sent|Failed/ waits for either); open_url: address",
+              "title": "Text"
+            },
+            "timeout": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "wait: seconds (default 5, or 2 without text; max 30); scroll with until: seconds (default and max 30)",
+              "title": "Timeout"
+            },
             "to": {
               "anyOf": [
                 {
@@ -190,19 +273,6 @@
               "description": "swipe/drag: end point, \"x,y\" image pixels, \"[N]\" or visible text",
               "title": "To"
             },
-            "amount": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "scroll: notches (default 1; with until: the most, default 30, max 50); zoom: strength 1-3 (default 1)",
-              "title": "Amount"
-            },
             "until": {
               "anyOf": [
                 {
@@ -215,44 +285,6 @@
               "default": null,
               "description": "scroll: scrolls until this shows and can be pressed: words it holds (\"battery\"; an element of that exact name comes first), id:, desc: or /regular expression/ (/^Wi-Fi$/i). The report names what was found; ✗ at the end of the list. target = the list, or anything in it, when there are several. The next step can press it by its full name",
               "title": "Until"
-            },
-            "gone": {
-              "default": false,
-              "description": "wait: wait for it to disappear",
-              "title": "Gone",
-              "type": "boolean"
-            },
-            "timeout": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "wait: seconds (default 5, or 2 without text; max 30); scroll with until: seconds (default and max 30)",
-              "title": "Timeout"
-            },
-            "confirm": {
-              "default": false,
-              "description": "Only on the user's explicit order for THIS gesture, or after their \"yes\" to the question asked",
-              "title": "Confirm",
-              "type": "boolean"
-            },
-            "accord": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "Outward gesture (send, call, pay, publish): the token the tool returned for THIS exact action, after the user's yes to its summary",
-              "title": "Accord"
             }
           },
           "required": [
@@ -344,6 +376,20 @@
           "default": null,
           "description": "Which phone when several are connected: name or serial (checkup lists them).",
           "title": "Device"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own screen. Or the name launch gave it (b1a2b3)",
+          "title": "Screen"
         }
       },
       "title": "actArguments",
@@ -359,7 +405,7 @@
   },
   {
     "name": "launch",
-    "description": "Open an app by the name under its icon (\"LG ThinQ\", accents optional), its package (com.whatsapp) or part of\neither, then show it; several matches: the error lists them.\nPrecise screen: action (android.settings.WIFI_SETTINGS, android.intent.action.VIEW…) and/or data (URI or deep\nlink), extras {name: string, integer or boolean}; app then limits the target to that app. The target is\nresolved first, then reported with the new foreground. Phone locked with a code: the intent is sent and the\nanswer comes at once, nothing shows until the user unlocks. Calling, sending or paying directly (CALL, auto-send\nextras, payment actions and links): confirm=true, set only on the user's explicit order for this intent, plus\naccord=<token> returned for THIS exact intent once the user said yes to its summary.\nBanking, payment and identity apps: never opened by an intent (launch(app) opens them for reading).\nthen: what to show once opened, as in act (auto by default: elements, the image only when nothing is readable;\nboth: image and elements).",
+    "description": "Open an app by the name under its icon (\"LG ThinQ\", accents optional), its package (com.whatsapp) or part of\neither, then show it, in the background by default: a screen the user does not see, even with the phone asleep and\nlocked, where look and act then work. screen=\"phone\": on the user's own screen, when they want to see it or the app refuses the other. Several matches: the error lists them.\nPrecise screen: action (android.settings.WIFI_SETTINGS, android.intent.action.VIEW…) and/or data (URI or deep\nlink), extras {name: string, integer or boolean}; app then limits the target to that app. The target is\nresolved first, then reported with the new foreground. Phone locked with a code: the intent is sent and the\nanswer comes at once, nothing shows until the user unlocks. Calling, sending or paying directly (CALL, auto-send\nextras, payment actions and links): confirm=true, set only on the user's explicit order for this intent, plus\naccord=<token> returned for THIS exact intent once the user said yes to its summary.\nBanking, payment and identity apps: never opened by an intent (launch(app) opens them for reading).\nthen: what to show once opened, as in act (auto by default: elements, the image only when nothing is readable;\nboth: image and elements).",
     "inputSchema": {
       "properties": {
         "app": {
@@ -467,6 +513,20 @@
           "default": null,
           "description": "Which phone when several are connected: name or serial (checkup lists them).",
           "title": "Device"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "background (default): out of the user's sight. phone: on the user's screen. Or the name of an open background screen",
+          "title": "Screen"
         }
       },
       "title": "launchArguments",
@@ -560,7 +620,7 @@
   },
   {
     "name": "draft",
-    "description": "Prepare a reply without sending it: opens the conversation with the text already written (accents allowed).\nto: address book name (\"Alice\"), number (06…, +33…, 36179: digits alone are a number) or conversation\nnumber in brackets \"[N]\". app: sms (SMS/RCS) or whatsapp. Sending: only if the user explicitly says\n\"send\" for THIS draft, then act with the exact step returned here for this draft, copied as is\n(target and accord included; any change to the draft voids it), and check that it went out (look(show=\"both\")).",
+    "description": "Prepare a reply without sending it: opens the conversation with the text already written (accents allowed),\nin the background by default; screen=\"phone\" shows it to the user, who can then send it themselves.\nto: address book name (\"Alice\"), number (06…, +33…, 36179: digits alone are a number) or conversation\nnumber in brackets \"[N]\". app: sms (SMS/RCS) or whatsapp. Sending: only if the user explicitly says\n\"send\" for THIS draft, then act with the exact step returned here for this draft, copied as is\n(target and accord included; any change to the draft voids it), and check that it went out (look(show=\"both\")).",
     "inputSchema": {
       "properties": {
         "to": {
@@ -594,6 +654,20 @@
           "default": null,
           "description": "Which phone when several are connected: name or serial (checkup lists them).",
           "title": "Device"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "background (default): out of the user's sight. phone: on the user's screen. Or the name of an open background screen",
+          "title": "Screen"
         }
       },
       "required": [
@@ -1649,6 +1723,20 @@
           "default": null,
           "description": "Which phone when several are connected: name or serial (checkup lists them).",
           "title": "Device"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 20
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "open: background (default), out of the user's sight, or phone: on the user's screen",
+          "title": "Screen"
         }
       },
       "title": "phone_mapArguments",

@@ -19,10 +19,19 @@
 - A gesture on the home screen depends on the maker: the Pixel launcher shrinks its page, One UI moves the neighbour aside.
   Before a release, such a change is tried on both: the emulator, and a Samsung with its owner's agreement, the home screen put
   back as it was (1.5.1 worked on the emulator only).
-- Every build, tests included, compiles the phone helper `phone/NexusQuery.java` with `phone/build.ps1` (JDK 17+). A
+- Every build, tests included, compiles the phone helper (`phone/*.java`) with `phone/build.ps1` (JDK 17+). A
   JDK update moves `JAVA_HOME` while running apps keep the old value: the script ignores a `JAVA_HOME` without
   `javac.exe`.
 - `Microsoft.DotNet.ILCompiler` and `Microsoft.NET.ILLink.Tasks` follow the runtime of the SDK pinned by
   `global.json`: they move together and never to a new major alone (Dependabot ignores their majors).
 - Android allows one accessibility automation client at a time: an empty UI tree on a real phone can mean another
   tool (mobile-mcp, Appium, uiautomator2...) holds it, not an engine bug.
+- Background screen (`phone/HiddenScreen.java`, `native/HiddenScreens.cs`), learnt on a Fold, Android 17:
+  - Samsung puts it in the display group of the phone whatever its flags: asleep, `InputDispatcher` drops touches there
+    ("Display not interactive") while keys and accessibility actions pass. Hence the two ways of each gesture.
+  - `dumpsys window displays` lists it before display 0: anything that reads the user's focus keeps the section of
+    display 0 only, or the app of the agent passes for the user's.
+  - Released with its apps still there, Android keeps an empty shell of the display until the phone restarts: tasks first,
+    the display once they are gone.
+  - A page read while it slides in stays at those places in the accessibility cache: cleared before each read.
+  - A session whose background screen has gone gets an error at each call, never the user's screen instead.

@@ -9,7 +9,7 @@ namespace NexusAndroid;
 public sealed partial class NativeEngine
 {
     private const string StatusMark = "@@NEXUS-STATUS@@";
-    private const string StatusScript = "getprop ro.serialno; echo " + StatusMark + "; getprop ro.product.model; echo " + StatusMark + "; getprop ro.build.version.release; echo " + StatusMark + "; cat /proc/sys/kernel/random/boot_id; echo " + StatusMark + "; dumpsys device_state | grep mCommittedState=; echo " + StatusMark + "; dumpsys trust | grep -F '(current):'; true; echo " + StatusMark + "; dumpsys power | grep mWakefulness=; { dumpsys window displays; dumpsys window policy; } | grep -E 'mCurrentFocus=|mFocusedApp=|isKeyguardShowing=|mShowingLockscreen=|KeyguardShowing=|mIsShowing=|isStatusBarKeyguard='; true";
+    private const string StatusScript = "getprop ro.serialno; echo " + StatusMark + "; getprop ro.product.model; echo " + StatusMark + "; getprop ro.build.version.release; echo " + StatusMark + "; cat /proc/sys/kernel/random/boot_id; echo " + StatusMark + "; dumpsys device_state | grep mCommittedState=; echo " + StatusMark + "; dumpsys trust | grep -F '(current):'; true; echo " + StatusMark + "; dumpsys power | grep mWakefulness=; { dumpsys window displays | sed '/Display: mDisplayId=[1-9]/,/Display: mDisplayId=0/{/mDisplayId=0/!d;}'; dumpsys window policy; } | grep -E 'mCurrentFocus=|mFocusedApp=|isKeyguardShowing=|mShowingLockscreen=|KeyguardShowing=|mIsShowing=|isStatusBarKeyguard='; true";
     private JsonObject Phone()
     {
         if (adb.NeedsSelection && adb.PickDevice()?.State != "device")
@@ -414,40 +414,31 @@ public sealed partial class NativeEngine
             var icon = InstalledIcon(app, pkg);
             command.AddRange(["-n", icon ?? launcher.Groups[1].Value]);
         }
-        var screen = Read();
-        WaitForOwner(screen);
-        screen = LiftTrustedLock(screen);
-        KeepScreenAwake(screen);
-        // Behind a lock screen that stays, no window is drawn: `am start -W` would hold the call until Android gives up,
-        // and every later wait would add its own. The intent leaves without waiting and the answer comes at once.
-        var held = Locked(screen);
-        if (held)
-            command.Remove("-W");
-        var output = Shell(command.ToArray());
-        lastInput = DateTimeOffset.UtcNow;
+        var (output, held, _) = StartActivity(command, string.Join(',', handlers.Append(pkg).Where(p => p.Length > 0).Distinct().Take(20)));
         if (Regex.IsMatch(output, @"(?m)^(Error|Exception|SecurityException)"))
             throw new IOException(NativeSafety.Mask(output));
         if (held)
         {
             EffectUnverified();
-            return Text("Intent sent, not verified; " + StillLocked() + "\n" + output);
+            return Text("Intent sent, not verified; " + StillLocked() + Warning() + "\n" + output);
         }
         var expected = component?.Split('/')[0] ?? (handlers.Count == 1 ? handlers[0] : pkg);
         var front = "unreadable";
         try
         {
-            front = Foreground(AwaitArrival(expected, any: handlers));
+            front = Foreground(AwaitArrival(expected, hidden ? HiddenArrivalSeconds : 5, any: handlers));
         }
         catch (Exception e) when (ScreenUnread(e)) { NativeJournal.Engine("arrival not read after an intent", e); }
         // A link several apps can open: whichever of them came to the front opened it.
         var verified = expected.Length > 0 ? front == expected : front.Length > 0 && handlers.Contains(front);
         if (!verified)
             EffectUnverified();
-        var note = verified ? $"Opened: {front} (foreground read back)" : $"Intent sent; foreground {front} (arrival not verified)";
+        var note = verified ? hidden ? $"Opened in the background: {front} (read back; the user's screen is untouched)" : $"Opened: {front} (foreground read back)" : $"Intent sent; foreground {front} (arrival not verified)";
         if (output.Contains("brought to the front", StringComparison.OrdinalIgnoreCase))
         {
             note += " Existing screen was brought to front; the requested page is not verified, inspect the view.";
         }
+        note += Warning();
         if (verified && Str(args, "then", "auto") != "none")
             StandStill(front);
         var view = LookAfter(Str(args, "then", "auto")).View;
@@ -467,7 +458,7 @@ public sealed partial class NativeEngine
         while (true)
         {
             var screen = Read(ocr: false);
-            var drawn = HasTree(screen) && Elements(screen).Any(e => e.Window == 0 && (e.Clickable || e.Scrollable || e.Editable));
+            var drawn = HasTree(screen) && Placed(screen) && Elements(screen).Any(e => e.Window == 0 && (e.Clickable || e.Scrollable || e.Editable));
             if (Foreground(screen) != front || drawn && screen.Xml == seen || clock.ElapsedMilliseconds >= (drawn ? Tuning.LaunchStillMs : Tuning.LaunchEmptyMs))
                 return;
             seen = drawn ? screen.Xml : null;
@@ -1772,10 +1763,6 @@ public sealed partial class NativeEngine
         var app = Str(args, "app", "sms");
         if (to.Length == 0)
             throw new ArgumentException("Recipient required");
-        var screen = Read();
-        WaitForOwner(screen);
-        screen = LiftTrustedLock(screen);
-        KeepScreenAwake(screen);
         if (Regex.IsMatch(to, @"^\[\d{1,9}\]$") || !Regex.IsMatch(to, @"^\+?[\d .-]{3,20}$"))
         {
             var canonical = query.Query("content://mms-sms/canonical-addresses", "_id:address").GroupBy(r => Field(r, "_id")).ToDictionary(g => g.Key, g => Field(g.Last(), "address"));
@@ -1802,41 +1789,37 @@ public sealed partial class NativeEngine
         }
         to = Regex.Replace(to, @"[ .()-]", "");
         NativeSafety.StopGuard();
-        // As in launch: behind a lock screen that stays, waiting for the window only holds the call.
-        var held = Locked(screen);
-        string[] start = held ? ["am", "start"] : ["am", "start", "-W"];
-        string output;
         string expected;
+        List<string> command;
         if (app == "sms")
         {
             var role = Shell("cmd", "role", "get-role-holders", "android.app.role.SMS").Trim();
             expected = Regex.IsMatch(role, @"^[\w.]+$") ? role : "";
-            var command = new List<string>([.. start, "-a", "android.intent.action.SENDTO"]);
+            command = ["am", "start", "-W", "-a", "android.intent.action.SENDTO"];
             if (expected.Length > 0)
             {
                 command.AddRange(["-p", NativeSafety.Package(expected)]);
             }
             command.AddRange(["-d", "smsto:" + to, "--es", "sms_body", text]);
-            output = Shell(command.ToArray());
         }
         else if (app == "whatsapp")
         {
             expected = "com.whatsapp";
             var international = InternationalNumber(to, SimCountry());
-            output = Shell([.. start, "-a", "android.intent.action.VIEW", "-d", "https://wa.me/" + international + "?text=" + Uri.EscapeDataString(text), "-p", expected]);
+            command = ["am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "https://wa.me/" + international + "?text=" + Uri.EscapeDataString(text), "-p", expected];
         }
         else
             throw new ArgumentException("Unknown draft app");
-        lastInput = DateTimeOffset.UtcNow;
+        var (output, held, screen) = StartActivity(command, expected);
         if (Regex.IsMatch(output, @"(?im)^\s*(Error|Exception|SecurityException)"))
             throw new IOException(NativeSafety.Mask(output));
         if (held)
-            return Text("Draft intent delivered, not verified. Nothing sent; " + StillLocked() + "\n" + output);
+            return Text("Draft intent delivered, not verified. Nothing sent; " + StillLocked() + Warning() + "\n" + output);
         var arrived = false;
         var observed = false;
         try
         {
-            screen = AwaitArrival(expected, 4);
+            screen = AwaitArrival(expected, hidden ? HiddenArrivalSeconds : 4);
             if (Locked(screen))
             {
                 // The lock screen came back over the conversation (screen gone back to sleep): lifted again when trusted.
@@ -1863,7 +1846,7 @@ public sealed partial class NativeEngine
                 }
         }
         catch (Exception e) when (ScreenUnread(e)) { NativeJournal.Engine("draft not read back", e); }
-        var notes = Locked(screen) ? "Draft intent delivered; phone locked, the draft is not verified. Nothing sent." : !arrived ? $"Draft intent delivered; foreground {Foreground(screen)}, expected {expected}. Arrival and text not verified. Nothing sent." : observed ? "Draft ready; exact text read back on screen. Nothing sent." : "Conversation opened, draft text not read back. Nothing sent.";
+        var notes = Locked(screen) ? "Draft intent delivered; phone locked, the draft is not verified. Nothing sent." : !arrived ? $"Draft intent delivered; foreground {Foreground(screen)}, expected {expected}. Arrival and text not verified. Nothing sent." : observed ? $"Draft ready{(hidden ? " in the background" : "")}; exact text read back on screen. Nothing sent." : "Conversation opened, draft text not read back. Nothing sent.";
         var (view, read) = LookAfter("both");
         if (observed && read && lastScreen is not null && Foreground(lastScreen) == expected)
         {
@@ -1886,7 +1869,7 @@ public sealed partial class NativeEngine
             }
             catch (Exception e) when (e is ArgumentException or (InvalidOperationException and not NativeSafety.EmergencyStop)) {/* No agreement for a covered or ambiguous send target. */}
         }
-        view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(notes + " Verify recipient before approving this exact draft.\n" + output) });
+        view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(notes + Warning() + " Verify recipient before approving this exact draft.\n" + output) });
         return view;
     }
     /// <summary>How to name the Send button in the step that sends the draft: its resource id, else its own words, when they

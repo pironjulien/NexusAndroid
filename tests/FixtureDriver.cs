@@ -35,6 +35,7 @@ internal static class FixtureDriver
         {
             ["response"] = result?.DeepClone(),
             ["commands"] = new JsonArray(transport.Commands.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
+            ["hidden"] = new JsonArray(phone.HiddenCalls.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
             ["query_calls"] = new JsonArray(phone.QueryCalls.Select(c => c.DeepClone()).ToArray()),
         };
     }
