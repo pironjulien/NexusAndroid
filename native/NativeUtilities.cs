@@ -438,7 +438,7 @@ public sealed partial class NativeEngine
         {
             note += " Existing screen was brought to front; the requested page is not verified, inspect the view.";
         }
-        note += Warning();
+        note += HiddenGiven + Warning();
         if (verified && Str(args, "then", "auto") != "none")
             StandStill(front);
         var view = LookAfter(Str(args, "then", "auto")).View;
@@ -1865,11 +1865,11 @@ public sealed partial class NativeEngine
             {
                 step["confirm"] = true;
                 step["accord"] = token.Groups[1].Value;
-                notes += "\n" + e.Message + "\nTo send it once the user said yes, exactly: act(steps=[" + step.ToJsonString(Readable) + "])";
+                notes += "\n" + e.Message + "\nTo send it once the user said yes, exactly: act(steps=[" + step.ToJsonString(Readable) + "]" + (hidden && hiddenId.Length > 0 ? $", screen=\"{hiddenId}\"" : "") + ")";
             }
             catch (Exception e) when (e is ArgumentException or (InvalidOperationException and not NativeSafety.EmergencyStop)) {/* No agreement for a covered or ambiguous send target. */}
         }
-        view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(notes + Warning() + " Verify recipient before approving this exact draft.\n" + output) });
+        view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(notes + HiddenGiven + Warning() + " Verify recipient before approving this exact draft.\n" + output) });
         return view;
     }
     /// <summary>How to name the Send button in the step that sends the draft: its resource id, else its own words, when they

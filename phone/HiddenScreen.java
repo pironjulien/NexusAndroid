@@ -62,6 +62,7 @@ final class HiddenScreen {
     private static final int DENSITY = 420;
     private static final int MOST = 4;  // screens open at once
     private static final long IDLE_MS = 20 * 60_000L;  // unused: closed, with its apps
+    private static final long STILL_MS = 100, STILL_AT_MOST_MS = 1_000, RESTING_MS = 200;
     private static final long START_WAIT_MS = 5_500;
     private static final long ANSWER_MS = 1_500;  // a refusal comes at once; later, the app was busy and may still act
     private static final long FRAME_MS = 50;
@@ -97,6 +98,8 @@ final class HiddenScreen {
      *  that screen still shows what stood behind it. */
     private String front = "", shownInstead = "";
     private Image latest;
+    private volatile long drawnAt;
+    private String resting = "";
     private volatile long used = System.currentTimeMillis();
 
     /** Screens being closed count: the helper must not end before Android has taken their apps back. */
@@ -127,6 +130,9 @@ final class HiddenScreen {
                 screen.used = System.currentTimeMillis();
                 switch (argv[1]) {
                     case "screen":
+                        if ("full".equals(argv[3])) {
+                            screen.still();
+                        }
                         return NexusQuery.snapshot("full".equals(argv[3]), false, screen);
                     case "input":
                         screen.input(Arrays.copyOfRange(argv, 3, argv.length));
@@ -306,6 +312,7 @@ final class HiddenScreen {
                             latest.close();
                         }
                         latest = next;
+                        drawnAt = SystemClock.uptimeMillis();
                     }
                 } catch (IllegalStateException e) {
                     // closed meanwhile
@@ -456,6 +463,50 @@ final class HiddenScreen {
     }
 
     AccessibilityNodeInfo root() throws Exception {
+        // A window that slides in stands across an edge of the screen: read again until it is inside, or where it stays (a sheet,
+        // a side panel), which is then known for the next reads.
+        long end = SystemClock.uptimeMillis() + STILL_AT_MOST_MS, since = SystemClock.uptimeMillis();
+        AccessibilityNodeInfo root = readRoot();
+        String place = place(root);
+        while (!place.isEmpty() && !place.equals(resting) && SystemClock.uptimeMillis() < end
+                && (place.startsWith("!") || SystemClock.uptimeMillis() - since < RESTING_MS)) {
+            SystemClock.sleep(40);
+            root = readRoot();
+            String now = place(root);
+            if (!now.equals(place)) {
+                since = SystemClock.uptimeMillis();
+                place = now;
+            }
+        }
+        resting = place.startsWith("!") ? "" : place;
+        return root;
+    }
+
+    /** Empty when the window fills the screen or stands clear of its sides; else where it is, "!" first when part of it is outside:
+     *  no window stays there. */
+    private static String place(AccessibilityNodeInfo root) {
+        if (root == null) {
+            return "";
+        }
+        Rect box = new Rect();
+        root.getBoundsInScreen(box);
+        boolean fills = box.left <= 0 && box.top <= 0 && box.right >= WIDTH && box.bottom >= HEIGHT
+                && box.right - box.left <= WIDTH && box.bottom - box.top <= HEIGHT;
+        boolean clear = box.left > 0 && box.right < WIDTH && box.top > 0 && box.bottom < HEIGHT;
+        boolean outside = box.left < 0 || box.top < 0 || box.right > WIDTH || box.bottom > HEIGHT;
+        return fills || clear ? "" : (outside ? "!" : "") + box.left + "," + box.top + "," + box.right + "," + box.bottom;
+    }
+
+    /** Before a picture: the last frame is the page read with it once nothing has been drawn for a moment. Not for ever: a video
+     *  never stops, and its picture is then refused by the comparison of the two reads around it. */
+    private void still() {
+        long end = SystemClock.uptimeMillis() + STILL_AT_MOST_MS;
+        for (long now; (now = SystemClock.uptimeMillis()) < end && now - drawnAt < STILL_MS; ) {
+            SystemClock.sleep(STILL_MS - (now - drawnAt));
+        }
+    }
+
+    private AccessibilityNodeInfo readRoot() throws Exception {
         // A page read while it slides in keeps those places in Android's cache, and nothing here moves again to correct them.
         try {
             UiAutomation.class.getMethod("clearCache").invoke(NexusQuery.connect());

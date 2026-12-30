@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-31
+
+### Fixed
+- Background screen, clients without sessions (Claude Code): `launch` and `draft` name the screen in every answer, `then="none"` included, and
+  in the exact step that sends a draft. The next step had to fail once to learn it.
+- Background screen: a page is read once it stands still. While it slid in, its elements were listed beside their place, codes could be
+  blacked out beside theirs on the image, and `draft` did not give the step that sends the message.
+
 ## [1.6.0] - 2026-12-31
 
 ### Added
@@ -2469,7 +2477,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.5...v1.6.0
 [1.5.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.3...v1.5.4

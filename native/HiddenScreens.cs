@@ -23,7 +23,9 @@ public sealed partial class NativeEngine
     private readonly Dictionary<string, DateTimeOffset> hiddenWritten = [];
     // An app started while the phone sleeps takes longer to draw its first page.
     private const int HiddenArrivalSeconds = 10;
-    private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to look and act" : " · background screen (the user does not see it)";
+    private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to every look, act and launch of this work" : " · background screen (the user does not see it)";
+    /// <summary>The same, in the words of an answer that may come without a view.</summary>
+    private string HiddenGiven => hidden && hiddenId.Length > 0 ? $" Give screen=\"{hiddenId}\" to every look, act and launch of this work." : "";
     private static bool Stateless => NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) == true;
     private string HiddenBase => (NativeSafety.Session.Value ?? "stdio") + "\0" + stateDevice;
     private string HiddenKey => HiddenBase + (hiddenId.Length > 0 ? "\0" + hiddenId : "");

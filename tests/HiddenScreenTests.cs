@@ -219,6 +219,9 @@ public sealed class HiddenScreenTests
         Assert.Contains("Which screen? Give screen=\"" + name, desk.Call("stateless-claude", "look", "{}"));
         Assert.Contains("Unseen", desk.Call("stateless-claude", "look", "{\"screen\": \"" + name + "\"}"));
         Assert.Contains("closed", desk.Call("stateless-claude", "look", "{\"screen\": \"b000000\"}"));
+        // Said too when no view is asked for: the next step would otherwise not know where it is.
+        Assert.Matches("Give screen=\"b[0-9a-f]{6}\"", desk.Call("stateless-claude", "launch", """{"app": "com.example.app", "then": "none"}"""));
+        Assert.DoesNotContain("Give screen", desk.Call("s1", "launch", Launch));
     }
 
     [Fact]
