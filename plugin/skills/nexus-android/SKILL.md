@@ -20,7 +20,8 @@ Take the route that does the whole job, then, among those, the least visible one
 The answer says where you are: `background screen (the user does not see it)`. When it names the screen (`bkdtqmz`), give
 `screen="bkdtqmz"` to every `look`, `act`, `launch`, `draft`, `web` and `map` of the same work: other conversations
 have theirs.
-- It works with the phone asleep and locked, and while the user is using it: do not wake, unlock or wait.
+- It works with the phone asleep and locked, and while the user is using it: do not wake, unlock or wait. One exception: Android keeps
+  the photo picker of an app empty while the phone is locked; to attach a photo, take the entry for files instead ("Fichiers", "Files").
 - It is the user's own app, with its tabs and its place: what they left half-written there is theirs, do not erase it. The app
   they have in front is refused: try later.
 - Close it when the job is done: `act(steps=[{"do":"key","keys":"home"}])`.

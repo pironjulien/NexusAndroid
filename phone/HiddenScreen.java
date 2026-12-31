@@ -617,11 +617,7 @@ final class HiddenScreen {
 
     private AccessibilityNodeInfo readRoot() throws Exception {
         // A page read while it slides in keeps those places in Android's cache, and nothing here moves again to correct them.
-        try {
-            UiAutomation.class.getMethod("clearCache").invoke(NexusQuery.connect());
-        } catch (NoSuchMethodException e) {
-            // Android 13
-        }
+        NexusQuery.forget();
         Object window = active();
         return window == null ? null : (AccessibilityNodeInfo) window.getClass().getMethod("getRoot").invoke(window);
     }

@@ -562,6 +562,28 @@ public final class NexusQuery {
     }
 
     /** UiAutomation connection kept; opened here when needed (like UiAutomationShellWrapper of `uiautomator`). */
+    /** What was read of the pages before: one that slid or grew in keeps the places it had on the way, and a press lands beside. */
+    static void forget() throws Exception {
+        UiAutomation link = connect();
+        try {
+            UiAutomation.class.getMethod("clearCache").invoke(link);  // Android 14
+            return;
+        } catch (NoSuchMethodException e) {
+            // older: straight to the client behind it
+        }
+        try {
+            Class<?> client = Class.forName("android.view.accessibility.AccessibilityInteractionClient");
+            Object cached = client.getMethod("getInstance").invoke(null);
+            try {
+                client.getMethod("clearCache", int.class).invoke(cached, UiAutomation.class.getMethod("getConnectionId").invoke(link));
+            } catch (NoSuchMethodException e) {
+                client.getMethod("clearCache").invoke(cached);
+            }
+        } catch (ReflectiveOperationException | LinkageError e) {
+            // read as Android keeps it
+        }
+    }
+
     static UiAutomation connect() throws Exception {
         if (automation != null) {
             return automation;
@@ -1015,6 +1037,9 @@ public final class NexusQuery {
         try {
             if (view.width <= 0 || view.height <= 0) {
                 throw new IllegalStateException("display 0 size unknown");
+            }
+            if (hidden == null) {
+                forget();
             }
             AccessibilityNodeInfo root = hidden != null ? hidden.root() : HiddenScreen.anyOpen() ? mainRoot()
                     : connect().getRootInActiveWindow();

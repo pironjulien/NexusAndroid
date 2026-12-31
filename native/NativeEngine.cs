@@ -490,6 +490,7 @@ public sealed partial class NativeEngine
         var windows = ends.OfType<UiElement>().Select(e => e.Window).DefaultIfEmpty(0).ToHashSet();
         return elements.Where(e => windows.Contains(e.Window)).ToList();
     }
+    private static string FocusedWindow(NativeScreen screen) => Regex.Match(screen.State, @"mCurrentFocus=Window\{(\w+)").Groups[1].Value;
     private static string Foreground(NativeScreen screen) => Regex.Match(screen.State, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Groups[1].Value;
     private static bool Locked(NativeScreen screen) => Regex.IsMatch(screen.State, @"(?:isKeyguardShowing|mShowingLockscreen|KeyguardShowing|mIsShowing|isStatusBarKeyguard)=true");
     private static bool LockKnown(NativeScreen screen) => Regex.IsMatch(screen.State, @"(?:isKeyguardShowing|mShowingLockscreen|KeyguardShowing|mIsShowing|isStatusBarKeyguard)=(true|false)");
@@ -1110,9 +1111,15 @@ public sealed partial class NativeEngine
     private static UiElement? ButtonUnder(UiElement picture, List<UiElement> elements, NativeScreen screen) => picture.Editable || picture.IsOcr || !IsControl(picture, screen) || string.IsNullOrWhiteSpace(picture.RawText + picture.RawDescription) ? null :
         elements.Where(e => e.Clickable && !e.IsOcr && e.Window == picture.Window && IsControl(e, screen) && picture.CenterX >= e.Left && picture.CenterX < e.Right && picture.CenterY >= e.Top && picture.CenterY < e.Bottom)
             .OrderBy(Area).ThenByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault() ?? PressedOwner(picture, elements, screen);
+    /// <summary>Drawn inside a container: within its edges, or one of its own that goes a little past them (Compose draws the round button
+    /// of an attachment smaller than the picture and the name it holds), its middle still inside and nothing to press by itself.</summary>
+    private static bool Inside(UiElement e, UiElement box) => !ReferenceEquals(e, box) && !e.Editable && !e.IsOcr && e.Window == box.Window && e.PackageName == box.PackageName
+        && (e.Left >= box.Left && e.Top >= box.Top && e.Right <= box.Right && e.Bottom <= box.Bottom
+            // A name, not a count: "3" on the corner of a button does not say that it sends.
+            || !e.Clickable && (e.RawText + e.RawDescription).Any(char.IsLetter) && e.ZPath.StartsWith(box.ZPath + "/", StringComparison.Ordinal) && e.CenterX >= box.Left && e.CenterX < box.Right && e.CenterY >= box.Top && e.CenterY < box.Bottom);
     /// <summary>The short words drawn inside a container that has none of its own.</summary>
     private static List<string> InnerLabels(UiElement box, List<UiElement> elements, int longest = 60) =>
-        elements.Where(e => !ReferenceEquals(e, box) && !e.Editable && !e.IsOcr && e.Window == box.Window && e.PackageName == box.PackageName && e.Left >= box.Left && e.Top >= box.Top && e.Right <= box.Right && e.Bottom <= box.Bottom).SelectMany(e => new[] { e.RawText.Trim(), e.RawDescription.Trim(), (e.RawText + " " + e.RawDescription).Trim() }).Where(t => t.Length > 0 && t.Length <= longest).Distinct().ToList();
+        elements.Where(e => Inside(e, box)).SelectMany(e => new[] { e.RawText.Trim(), e.RawDescription.Trim(), (e.RawText + " " + e.RawDescription).Trim() }).Where(t => t.Length > 0 && t.Length <= longest).Distinct().ToList();
     /// <summary>Those that a press on this control really means: a button of its own inside it (close, reply, buy) is another
     /// control, its words included.</summary>
     private static List<string> OwnLabels(UiElement control, List<UiElement> elements, NativeScreen screen) =>
@@ -1130,7 +1137,7 @@ public sealed partial class NativeEngine
         static string Cut(string text, int length) => text.Length > length ? text[..length] + $"… ({text.Length} characters in all)" : text;
         // A row without a name of its own: the words it holds.
         string Words(UiElement e) => HasName(e.Text + " " + e.ContentDesc) || e.Editable ? Name(e)
-            : elements.Where(i => !ReferenceEquals(i, e) && !i.Editable && !i.IsOcr && i.Window == e.Window && i.PackageName == e.PackageName && i.Left >= e.Left && i.Top >= e.Top && i.Right <= e.Right && i.Bottom <= e.Bottom)
+            : elements.Where(i => Inside(i, e))
                 .SelectMany(i => new[] { i.Text.Trim(), i.ContentDesc.Trim() }).Where(HasName).Distinct().Select(t => "\"" + Cut(t, 80) + "\"").ToList() is { Count: > 0 } held
                 ? $"{e.ClassName.Split('.').Last()} {Some(held, 4)}" : Name(e);
         var lines = new List<string> { $"{gesture}{(target is null ? "" : " on " + Words(target))}{(owner is null ? "" : " inside " + (ownerWords.Count > 0 ? "\"" + NativeSafety.Mask(string.Join("\", \"", ownerWords)) + "\"" : Name(owner)))}{(destination is null ? "" : " to " + Name(destination))} in {(target is { Other.Length: > 0 } ? target.Other + ", over " : "")}{pkg}" };
@@ -1215,7 +1222,7 @@ public sealed partial class NativeEngine
                 words = Regex.IsMatch(host, Conversations) && !Regex.IsMatch(host, Calls) ? [] : OwnLabels(owner, elements, screen).Where(t => NativeSafety.BareAction(t) || t.Split(' ').Length <= 5 && NativeSafety.ContextRisk(t, around)).ToList();
             }
             // Shown to the user as the screen list shows them, codes masked.
-            ownerWords = elements.Where(e => e.Window == owner.Window && e.Left >= owner.Left && e.Top >= owner.Top && e.Right <= owner.Right && e.Bottom <= owner.Bottom).SelectMany(e => new[] { (Raw: e.RawText.Trim(), Shown: e.Text.Trim()), (Raw: e.RawDescription.Trim(), Shown: e.ContentDesc.Trim()) }).Where(t => t.Raw.Length > 0 && words.Any(w => w.Trim() == t.Raw)).Select(t => t.Shown).Distinct().ToList();
+            ownerWords = elements.Where(e => ReferenceEquals(e, owner) || Inside(e, owner)).SelectMany(e => new[] { (Raw: e.RawText.Trim(), Shown: e.Text.Trim()), (Raw: e.RawDescription.Trim(), Shown: e.ContentDesc.Trim()) }).Where(t => t.Raw.Length > 0 && words.Any(w => w.Trim() == t.Raw)).Select(t => t.Shown).Distinct().ToList();
             parts = parts.Concat(words).Distinct().ToList();
         }
         // A picture without a name is judged as the button it is drawn on.
@@ -1646,7 +1653,8 @@ public sealed partial class NativeEngine
         lastInput = DateTimeOffset.UtcNow;
         KeepScreenAwake(screen);
         var (judged, listed) = (screen, elements);
-        bool Done(NativeScreen now) => Verified(step, action, aim, judged, listed, now, Elements(now));
+        var sliding = windowCame.Window.Length > 0 && windowCame.Window == FocusedWindow(judged) && DateTimeOffset.UtcNow - windowCame.At < TimeSpan.FromSeconds(1);
+        bool Done(NativeScreen now) => Verified(step, action, aim, judged, listed, now, Elements(now), sliding);
         // A list keeps sliding a little after the finger is lifted: its rows are told once they stand still.
         var after = SettleAfter(screen, Done, more || action == "scroll", patience);
         var verified = Done(after);
@@ -2456,7 +2464,7 @@ public sealed partial class NativeEngine
     }
     /// <summary>Ctrl+A in a field: proved by the selection alone.</summary>
     private static bool SelectsAll(JsonObject step, string action, Aim aim) => action == "key" && aim.Element is { Editable: true } && Keys(Str(step, "keys").ToLowerInvariant()).SequenceEqual(SelectAllKeys);
-    private static bool Verified(JsonObject step, string action, Aim aim, NativeScreen screen, List<UiElement> elements, NativeScreen after, List<UiElement> afterElements)
+    private static bool Verified(JsonObject step, string action, Aim aim, NativeScreen screen, List<UiElement> elements, NativeScreen after, List<UiElement> afterElements, bool sliding = false)
     {
         var same = aim.Element is null ? null : action is "type" or "clear" ? FollowField(aim.Element, afterElements) : FollowTarget(aim.Element, afterElements);
         // An empty tree in place of a readable one is an app redrawing: it proves nothing, except that another app came.
@@ -2488,7 +2496,11 @@ public sealed partial class NativeEngine
             return true;
         // A menu, dialog or new page opening in the same app is an effect too: the app's own elements changed.
         string Said(string text) => counting && Counter(text) ? "" : text;
-        string AppView(NativeScreen view, List<UiElement> list) => string.Join('|', list.Where(e => e.PackageName == Foreground(view) && !(counting && Counter(e.RawText))).Select(e => $"{e.ResourceId}|{e.ClassName}|{Said(e.RawText)}|{Said(e.RawDescription)}|{e.Left},{e.Top},{e.Right},{e.Bottom}|{e.Checked}|{e.Selected}|{e.Enabled}|{Said(e.State)}"));
+        // A page that had just come, was still sliding in when it was pressed, and has only finished since: the finger met something
+        // else, or nothing. The keyboard, too, pushes a page: that one is the effect.
+        var slid = sliding && Keyboard(after) is null == Keyboard(screen) is null && action is "tap" or "long_press" or "double_tap" && aim.Element is { } aimed && (same ?? afterElements.FirstOrDefault(e => SameNode(e, aimed))) is { } there && (there.Left, there.Top) != (aimed.Left, aimed.Top);
+        string Place(UiElement e) => slid ? "" : $"{e.Left},{e.Top},{e.Right},{e.Bottom}";
+        string AppView(NativeScreen view, List<UiElement> list) => string.Join('|', list.Where(e => e.PackageName == Foreground(view) && !(counting && Counter(e.RawText))).Select(e => $"{e.ResourceId}|{e.ClassName}|{Said(e.RawText)}|{Said(e.RawDescription)}|{Place(e)}|{e.Checked}|{e.Selected}|{e.Enabled}|{Said(e.State)}"));
         // A notification or another app over this one: its own window changed or went. Not its place, nor its clock: a banner
         // slides in and counts by itself.
         if (aim.Element is { Other.Length: > 0 } pressed)
@@ -2570,6 +2582,8 @@ public sealed partial class NativeEngine
             return element.RawText;
         return !string.IsNullOrWhiteSpace(element.RawDescription) && element.ContentDesc == element.RawDescription && Alone(e => Plain(e.RawDescription) == Plain(element.RawDescription)) ? "desc:" + element.RawDescription : "";
     }
+    /// <summary>The last window that took the focus after a gesture, and when.</summary>
+    private (string Window, DateTimeOffset At) windowCame = ("", default);
     // After a gesture the app answers within a few frames (dialog, new screen, typed text): read until its effect shows,
     // not merely until something moved (a spinner, a focus ring, the clock came first and the gesture passed for "~").
     // A screen that shows no effect is returned after 600 ms; one that comes back empty is given 1.5 s to redraw.
@@ -2579,10 +2593,18 @@ public sealed partial class NativeEngine
         var clock = System.Diagnostics.Stopwatch.StartNew();
         string? seen = null;
         long since = 0;
+        var window = FocusedWindow(before);
         while (true)
         {
             // After words read on an image, the tree alone says whether this screen is of that kind too.
             var current = Read(ocr: !ImageSeen);
+            if (FocusedWindow(current) is { Length: > 0 } focused && focused != window)
+            {
+                // It may come after another effect: its own slide starts now.
+                window = focused;
+                windowCame = (focused, DateTimeOffset.UtcNow);
+                seen = null;
+            }
             if (OnImage)
             {
                 // The tree cannot say when it is done, and one image is enough for the verdict.
@@ -2596,7 +2618,8 @@ public sealed partial class NativeEngine
                 if (seen is null)
                     since = clock.ElapsedMilliseconds;
                 // The next step aims at this screen: it must also stand still, or its target slides away.
-                if (!more && !hidden && !Tuning.SettleTwoReads || current.Xml == seen || clock.ElapsedMilliseconds - since >= Tuning.SettleNextMs)
+                var came = !hidden && FocusedWindow(current) != FocusedWindow(before) ? Tuning.SettleWindowMs : 0;
+                if (!more && !hidden && !Tuning.SettleTwoReads || current.Xml == seen && clock.ElapsedMilliseconds - since >= came || clock.ElapsedMilliseconds - since >= Tuning.SettleNextMs)
                     return current;
                 seen = current.Xml;
             }

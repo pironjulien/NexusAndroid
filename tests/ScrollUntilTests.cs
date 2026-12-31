@@ -146,6 +146,39 @@ public sealed partial class ActReportTests
         Assert.Equal(2, twice.Sent.Count());
     }
 
+    /// <summary>A sheet of an Android 13 app: another window, whose elements all stand at one place lower than their own while it slides in.
+    /// The next step pressed that place, and the end of the slide passed for its effect.</summary>
+    [Fact]
+    public void ASheetThatSlidesInIsWaitedForBeforeTheNextStep()
+    {
+        static NativeScreen Sheet(int top) => Screen(Node("Detail", 0, top, 600, top + 100, "android.widget.TextView", extra: ""), Node("", 900, top, 1000, top + 100, "android.widget.ImageView", "app:id/delete"))
+            is var shown ? shown with { State = shown.State.Replace("fixture", "abc123", StringComparison.Ordinal) } : shown;
+        var (engine, _, adb, _) = Start((inputs, ms) => inputs switch
+        {
+            0 => Screen(Page, Open),
+            1 => Sheet(ms < 290 ? 1500 : 1160),
+            _ => Screen(Node("Delete?", 0, 900, 600, 1000)),
+        });
+        Assert.Contains("✓ tap", Act(engine, """[{"do": "tap", "target": "Open"}, {"do": "tap", "target": "id:app:id/delete"}]"""));
+        Assert.Equal("input tap 950 1210", adb.Sent.Last());
+    }
+
+    [Fact]
+    public void APageThatOnlyFinishedSlidingIsNotTheEffectOfAPress()
+    {
+        static NativeScreen Other(NativeScreen shown) => shown with { State = shown.State.Replace("fixture", "abc123", StringComparison.Ordinal) };
+        static string Delete(int top) => Node("Delete", 100, top, 500, top + 100);
+        // Its slide outlasts the wait.
+        var (engine, _, _, _) = Start((inputs, _) => inputs == 0 ? Screen(Page, Open) : Other(Screen(Page, Delete(inputs == 1 ? 1500 : 1160))));
+        Assert.Contains("✓ tap effect read back\n~ tap sent, effect unverified", Act(engine, """[{"do": "tap", "target": "Open"}, {"do": "tap", "target": "Delete"}]"""));
+        // The handle of a sheet that has long been there, a field its keyboard pushes up: moving is their effect.
+        var (handle, _, _, _) = Start((inputs, _) => Screen(Page, Delete(inputs == 0 ? 1500 : 1160)));
+        Assert.Contains("✓ tap", Act(handle, """[{"do": "tap", "target": "Delete"}]"""));
+        // Pushed away by what it opened, it did act.
+        var (menu, _, _, _) = Start((inputs, _) => Screen(Page, Node("More", 100, inputs == 0 ? 1500 : 1160, 500, inputs == 0 ? 1600 : 1260), inputs == 0 ? "" : Node("Share", 100, 1300, 500, 1400)));
+        Assert.Contains("✓ tap", Act(menu, """[{"do": "tap", "target": "More"}]"""));
+    }
+
     [Fact]
     public void TheNotchForACutRowNeverSendsItAway()
     {

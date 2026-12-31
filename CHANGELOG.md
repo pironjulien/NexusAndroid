@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-31
+
+### Fixed
+- `act`: a button whose name goes a little past its edges (the attachments of Google Messages) no longer passes for a button without a name,
+  which asked for an agreement to open the gallery.
+- `act`: a sheet, a dialog or a page that slides in is waited for before the next step. Android may give one same place to its elements for as
+  long as they slide: the next step pressed there, beside its target, and the end of the slide passed for its effect.
+- `act`: a press after which the page has only finished sliding is told unverified (`~`), no longer done.
+- `look`, `act`: places are read again at each look on the user's screen too. Those read while a page slid in could be kept.
+- Guide: how to attach a photo while the phone is locked, where Android keeps the photo picker empty.
+
 ## [1.6.5] - 2026-12-31
 
 ### Changed
@@ -2528,7 +2539,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.6...HEAD
+[1.6.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.2...v1.6.3

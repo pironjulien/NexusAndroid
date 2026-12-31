@@ -95,7 +95,7 @@ class NexusAndroid(Tool):
     def slide(self, label, share):
         if not self.shows(label):
             self.seen = self.call("look")[1]
-        lines = [line for line in self.seen.split("\n") if line.rstrip().endswith("/" + short(label))]
+        lines = [line for line in self.seen.split("\n") if line.rstrip().endswith(("/" + short(label), "#" + short(label)))]
         if not lines:
             raise Missed("not found: " + label)
         x, y = map(int, re.search(r"@(\d+),(\d+)", lines[0]).groups())

@@ -538,11 +538,18 @@ public sealed class NativeUtilitiesTests
     [InlineData("Bloquer et signaler comme spam", false)]
     [InlineData("", true)]
     [InlineData("Envoyer", true)]
-    public void UnnamedContainerIsJudgedOnTheLabelDrawnInside(string inner, bool needsAccord)
+    // The attachments of Google Messages: the name goes a little past the round button that holds it.
+    [InlineData("Galerie", false, "[20,480][580,610]")]
+    [InlineData("Envoyer", true, "[20,480][580,610]")]
+    // A count on its corner is no name.
+    [InlineData("3", true, "[20,480][580,610]")]
+    // Its middle outside, it names something else.
+    [InlineData("Galerie", true, "[20,590][580,800]")]
+    public void UnnamedContainerIsJudgedOnTheLabelDrawnInside(string inner, bool needsAccord, string place = "[20,520][580,580]")
     {
         const string package = "com.google.android.apps.messaging";
         var fixture = DraftFixture(package);
-        var child = inner.Length > 0 ? $"<node text='{inner}' package='{package}' class='android.widget.TextView' bounds='[20,520][580,580]' enabled='true'/>" : "";
+        var child = inner.Length > 0 ? $"<node text='{inner}' package='{package}' class='android.widget.TextView' bounds='{place}' enabled='true'/>" : "";
         fixture["xml"] = $"<hierarchy><node text='' package='{package}' class='android.view.View' bounds='[0,500][600,600]' clickable='true' enabled='true'>{child}</node></hierarchy>";
         var result = FixtureDriver.Call(new JsonObject { ["tool"] = "act", ["args"] = Json("""{"steps": [{"do": "tap", "target": "[1]"}]}"""), ["fixture"] = fixture }, [("look", new JsonObject())]);
         var body = Text(result);

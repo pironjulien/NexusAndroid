@@ -22,6 +22,9 @@ internal static class Tuning
     /// <summary>When another step follows, the changed screen must also stand still (two equal reads) before that step is
     /// aimed at it, for this long at most: a list still sliding in moved its rows under the next target.</summary>
     internal static int SettleNextMs = 500;
+    /// <summary>The same, once another window has come (a sheet, a dialog, a page): Android gives its elements one place for as long as they
+    /// slide in, so two equal reads prove nothing. A sheet of an Android 13 app, 31/12/2026: 290 ms at a place 340 px below its own.</summary>
+    internal static int SettleWindowMs = 350;
     /// <summary>After the tap that gives a field the focus: the longest wait for it to have it, before typing nothing.</summary>
     internal static int FocusMs = 800;
     /// <summary>A step after another one: how long its named target may still take to show, wake up or come clear.</summary>

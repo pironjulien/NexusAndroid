@@ -508,6 +508,8 @@ listed as tested has been run here. Report your device in an
   user's screen and the answer says so. While the phone sleeps, Android drops touches there: presses, long presses, scrolls,
   typing and keys go through all the same, but a swipe, a drag, a pinch, a press on a web page or at a bare point, and a button or a
   list without an accessibility action turn the screen on first (nothing else changes on it).
+- Android refuses the photo picker shown inside an app (the gallery of Google Messages) while the phone is locked: it stays empty there.
+  The entry for files works.
 - An app is one for both: it is never taken while the user has it in front, and one they open while the agent uses it comes
   back to their screen. Where Android cannot give an app back still open (the call exists on Android 17, not on every version), the one the user had left
   open starts again from what it saved. A fingerprint or a code is asked on the
