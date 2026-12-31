@@ -453,13 +453,17 @@ public sealed partial class NativeEngine
     /// screen with nothing to press, write in or scroll (a logo) is not that page yet.</summary>
     private void StandStill(string front)
     {
+        judgedWindow = null;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         string? seen = null;
+        long still = 0;
         while (true)
         {
             var screen = Read(ocr: false);
+            if (screen.Xml != seen)
+                still = clock.ElapsedMilliseconds;
             var drawn = HasTree(screen) && Placed(screen) && Elements(screen).Any(e => e.Window == 0 && (e.Clickable || e.Scrollable || e.Editable));
-            if (Foreground(screen) != front || drawn && screen.Xml == seen || clock.ElapsedMilliseconds >= (drawn ? Tuning.LaunchStillMs : Tuning.LaunchEmptyMs))
+            if (Foreground(screen) != front || drawn && screen.Xml == seen && (hidden || FillsWidth(screen) || clock.ElapsedMilliseconds - still >= Tuning.SettleSlideMs) || clock.ElapsedMilliseconds >= (drawn ? Tuning.LaunchStillMs : Tuning.LaunchEmptyMs))
                 return;
             seen = drawn ? screen.Xml : null;
             NativeSafety.StopGuard();

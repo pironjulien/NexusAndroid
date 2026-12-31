@@ -25,12 +25,16 @@ internal static class Tuning
     /// <summary>The same, once another window has come (a sheet, a dialog, a page): Android gives its elements one place for as long as they
     /// slide in, so two equal reads prove nothing. A sheet of an Android 13 app, 31/12/2026: 290 ms at a place 340 px below its own.</summary>
     internal static int SettleWindowMs = 350;
+    /// <summary>The same, for a window that does not fill the width of the screen: a sheet or a dialog, or a page still sliding, told at one place
+    /// until its slide ends (Fold, Android 17, 31/12/2026: 410 to 540 ms after back, everything 260 px beside its place). And the
+    /// longest a window that has come is waited for.</summary>
+    internal static int SettleSlideMs = 600, SettleArrivedMs = 1200;
     /// <summary>After the tap that gives a field the focus: the longest wait for it to have it, before typing nothing.</summary>
     internal static int FocusMs = 800;
     /// <summary>A step after another one: how long its named target may still take to show, wake up or come clear.</summary>
     internal static int LateTargetMs = 1500;
     /// <summary>After launch: how long an app that keeps moving, or that has drawn nothing yet, is waited for.</summary>
-    internal static int LaunchStillMs = 800, LaunchEmptyMs = 2500;
+    internal static int LaunchStillMs = 1200, LaunchEmptyMs = 2500;
     internal static int PageFocusMs = 2500;
     /// <summary>scroll stops where the finger stops (motion events with a hold) instead of `input swipe`.</summary>
     internal static bool SteadyScroll = true;

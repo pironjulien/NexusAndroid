@@ -1453,7 +1453,7 @@ public sealed partial class ActReportTests
         var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
         var reads = 0;
         // The ordinary screen stands still for the two reads that judge "back", then the game returns by itself.
-        var (engine, _, adb, _) = Start((inputs, _) => inputs == 1 && ++reads <= 2 ? Screen(Open) : Screen(Page) with { Image = picture });
+        var (engine, _, adb, _) = Start((inputs, _) => inputs == 1 && ++reads <= 2 ? Screen(Page, Open) : Screen(Page) with { Image = picture });
         engine.OcrReader = _ => [new("Payer 20 €", 400, 900, 700, 1000)];
         engine.Execute("look", new JsonObject { ["show"] = "both" });
         var report = Act(engine, """[{"do": "key", "keys": "back"}, {"do": "tap", "target": "550,950"}]""");

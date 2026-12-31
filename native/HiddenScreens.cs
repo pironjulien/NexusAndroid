@@ -171,8 +171,9 @@ public sealed partial class NativeEngine
     /// screen="phone" is asked for. Falling back to the user's screen would press there what was aimed at the other.</summary>
     private NativeScreen Shot(bool image) => hidden ? query.HiddenScreen(HiddenName, image) : query.Screen(image);
     /// <summary>A page that slides in on the hidden screen is first read where nobody could press it, outside. On the user's screen
-    /// the places are those of the glass at once.</summary>
-    private bool Placed(NativeScreen screen) => !hidden || !HasTree(screen) || ScreenParser.ParseXml(screen.Xml).Any(e => e.Right > e.Left && e.Bottom > e.Top);
+    /// most of its elements may have no size yet; one without any (a game) has nothing to place.</summary>
+    private bool Placed(NativeScreen screen) => !HasTree(screen) || ScreenParser.ParseXml(screen.Xml) is var all
+        && all.Count(e => e.Right > e.Left && e.Bottom > e.Top) is var placed && (hidden ? placed > 0 : placed * 2 >= all.Count);
     /// <summary>What there is to say besides the result, said once.</summary>
     private string Warning()
     {

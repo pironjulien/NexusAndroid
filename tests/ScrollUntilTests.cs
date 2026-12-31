@@ -163,6 +163,70 @@ public sealed partial class ActReportTests
         Assert.Equal("input tap 950 1210", adb.Sent.Last());
     }
 
+    /// <summary>The user's screen of the Fold, Android 17: while a page slides, its elements have no place at all (forward) or all stand at one
+    /// place beside their own (back), without another step to wait for. The list told these places.</summary>
+    [Theory]
+    [InlineData(0, 0, 0, 200)]
+    [InlineData(-260, 0, 820, 540)]
+    [InlineData(260, 260, 1080, 400)]
+    public void ThePlacesOfAPageAreToldOnceItHasSlidIn(int shift, int left, int right, int slide)
+    {
+        NativeScreen Coming(bool there) => Screen(there
+            ? Node("", 0, 0, 1080, 1920, "android.widget.FrameLayout", extra: "", inside: Node("Wi-Fi", 300, 800, 500, 900))
+            : Node("", left, 0, right, right == 0 ? 0 : 1920, "android.widget.FrameLayout", extra: "", inside: right == 0 ? Node("Wi-Fi", 0, 0, 0, 0) : Node("Wi-Fi", 300 + shift, 800, 500 + shift, 900)))
+            is var shown ? shown with { State = shown.State.Replace("fixture", "abc123", StringComparison.Ordinal) } : shown;
+        var (engine, _, _, _) = Start((inputs, ms) => inputs == 0 ? Screen(Page, Open) : Coming(ms >= slide));
+        var told = Act(engine, """[{"do": "tap", "target": "Open"}]""");
+        Assert.Contains("✓ tap", told);
+        Assert.Contains("@400,850", told);
+    }
+
+    /// <summary>The mark of the press is read first, on the page that is about to leave: it is its effect, and the page comes right after.</summary>
+    [Theory]
+    [InlineData("""[{"do": "tap", "target": "Open"}]""", "@400,850")]
+    [InlineData("""[{"do": "tap", "target": "Open"}, {"do": "tap", "target": "Wi-Fi"}]""", "input tap 400 850")]
+    public void APageThatComesRightAfterTheEffectIsWaitedFor(string steps, string expected)
+    {
+        static NativeScreen Coming(int right, int left) => Screen(Node("", 0, 0, right, 1920, "android.widget.FrameLayout", extra: "", inside: Node("Wi-Fi", left, 800, left + 200, 900)))
+            is var shown ? shown with { State = shown.State.Replace("fixture", "abc123", StringComparison.Ordinal) } : shown;
+        // Pressed for its first reads, then sliding for 500 ms, whatever the time a read takes.
+        var reads = 0;
+        var clock = new System.Diagnostics.Stopwatch();
+        var (engine, _, adb, _) = Start((inputs, _) =>
+        {
+            if (inputs == 0)
+                return Screen(Page, Open);
+            if (inputs > 1)
+                return Screen(Page, Node("Networks", 0, 0, 1080, 100));
+            if (++reads <= (steps.Contains("Wi-Fi", StringComparison.Ordinal) ? 2 : 1))
+                return Screen(Page, Open.Replace("clickable='true'", "clickable='true' focused='true'", StringComparison.Ordinal), Node("Pressed", 0, 0, 100, 100));
+            clock.Start();
+            return clock.ElapsedMilliseconds < 500 ? Coming(820, 40) : Coming(1080, 300);
+        });
+        var told = Act(engine, steps);
+        Assert.Contains(expected, told + "\n" + adb.Sent.Last());
+    }
+
+    [Fact]
+    public void ALookWaitsForThePlacesOfAPageThatSlidesIn()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (engine, _, _, _) = Start((_, _) => clock.ElapsedMilliseconds < 300 ? Screen(Node("Wi-Fi", 0, 0, 0, 0), Node("Bluetooth", 0, 0, 0, 0)) : Screen(Node("Wi-Fi", 300, 800, 500, 900)));
+        Assert.Contains("@400,850", Look(engine));
+    }
+
+    [Theory]
+    [InlineData(true)]    // no place but for the title
+    [InlineData(false)]   // all beside their own
+    public void APageReadBeforeItsNameIsWaitedForToo(bool unplaced)
+    {
+        static string Frame(int right, string inside) => Node("", 0, 0, right, 1920, "android.widget.FrameLayout", extra: "", inside: inside);
+        var (engine, _, _, _) = Start((inputs, ms) => inputs == 0 ? Screen(Frame(1080, Open))
+            : ms < 300 ? Screen(unplaced ? Frame(1080, Node("Title", 0, 100, 500, 200) + Node("Wi-Fi", 0, 0, 0, 0) + Node("Bluetooth", 0, 0, 0, 0)) : Frame(820, Node("Title", 0, 100, 240, 200) + Node("Wi-Fi", 40, 800, 240, 900)))
+            : Screen(Frame(1080, Node("Title", 0, 100, 500, 200) + Node("Wi-Fi", 300, 800, 500, 900))));
+        Assert.Contains("@400,850", Act(engine, """[{"do": "tap", "target": "Open"}]"""));
+    }
+
     [Fact]
     public void APageThatOnlyFinishedSlidingIsNotTheEffectOfAPress()
     {

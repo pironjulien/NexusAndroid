@@ -490,6 +490,10 @@ public sealed partial class NativeEngine
         var windows = ends.OfType<UiElement>().Select(e => e.Window).DefaultIfEmpty(0).ToHashSet();
         return elements.Where(e => windows.Contains(e.Window)).ToList();
     }
+    /// <summary>Whether the active window goes from one side of the screen to the other: a page on its way in or out does not yet.</summary>
+    private static bool FillsWidth(NativeScreen screen) =>
+        Regex.Match(screen.Xml, @"\bbounds=[""']\[(-?\d+),-?\d+\]\[(-?\d+),") is { Success: true } outer
+        && int.Parse(outer.Groups[1].Value, CultureInfo.InvariantCulture) <= 0 && int.Parse(outer.Groups[2].Value, CultureInfo.InvariantCulture) >= screen.Width;
     private static string FocusedWindow(NativeScreen screen) => Regex.Match(screen.State, @"mCurrentFocus=Window\{(\w+)").Groups[1].Value;
     private static string Foreground(NativeScreen screen) => Regex.Match(screen.State, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Groups[1].Value;
     private static bool Locked(NativeScreen screen) => Regex.IsMatch(screen.State, @"(?:isKeyguardShowing|mShowingLockscreen|KeyguardShowing|mIsShowing|isStatusBarKeyguard)=true");
@@ -562,9 +566,12 @@ public sealed partial class NativeEngine
                 screen = View(true);
         }
         ExtendAwake(screen);
+        if (answer && Arrived(screen) is var stands && stands != screen)
+            screen = image ? View(true) : stands;
         var elements = Elements(screen);
-        // Between two windows (an app opening, the phone waking) Android gives none for a moment.
-        for (var empty = DateTime.UtcNow.AddMilliseconds(Tuning.SettleNoChangeMs); NoWindow(screen) && DateTime.UtcNow < empty;)
+        // Between two windows (an app opening, the phone waking) Android gives none for a moment, and a page that slides in may
+        // have its texts before their places.
+        for (var empty = DateTime.UtcNow.AddMilliseconds(Tuning.SettleNoChangeMs); (NoWindow(screen) || !hidden && !Placed(screen)) && DateTime.UtcNow < empty;)
         {
             NativeSafety.StopGuard();
             Thread.Sleep(Tuning.SettlePollMs);
@@ -1540,6 +1547,7 @@ public sealed partial class NativeEngine
         }
         if (steps is null || steps.Count == 0)
             throw new ArgumentException("steps required");
+        judgedWindow = null;
         var templates = steps.DeepClone().AsArray();
         var parameters = args["params"]?.AsObject();
         foreach (var step in steps.OfType<JsonObject>().Where(s => s["text"] is not null))
@@ -1583,7 +1591,7 @@ public sealed partial class NativeEngine
         if (NativeJournal.Current.Value is { } call)
             call.Step = null;
         var held = NativeJournal.Current.Value?.WaitedMs ?? 0;
-        var screen = Observe(action);
+        var screen = Arrived(Observe(action));
         run.ToastMark ??= ToastMark();
         held = (NativeJournal.Current.Value?.WaitedMs ?? 0) - held;
         if (held > 2000)
@@ -1657,6 +1665,7 @@ public sealed partial class NativeEngine
         bool Done(NativeScreen now) => Verified(step, action, aim, judged, listed, now, Elements(now), sliding);
         // A list keeps sliding a little after the finger is lifted: its rows are told once they stand still.
         var after = SettleAfter(screen, Done, more || action == "scroll", patience);
+        judgedWindow = FocusedWindow(after);
         var verified = Done(after);
         // Nothing read back, or the app is no longer in front: the crash buffer says whether it died on this gesture.
         // A crash is not the effect asked for, whatever the screen shows next: named, and the batch stops there.
@@ -1824,6 +1833,7 @@ public sealed partial class NativeEngine
                 var next = ReadWords();
                 if (Unread(screen, next))
                     continue;
+                next = Arrived(next);
                 (screen, elements) = (next, Elements(next));
             }
         }
@@ -2582,6 +2592,30 @@ public sealed partial class NativeEngine
             return element.RawText;
         return !string.IsNullOrWhiteSpace(element.RawDescription) && element.ContentDesc == element.RawDescription && Alone(e => Plain(e.RawDescription) == Plain(element.RawDescription)) ? "desc:" + element.RawDescription : "";
     }
+    /// <summary>The window the last gesture was judged on. A page may start to come right after: a ripple under the finger was read as the
+    /// effect (Fold, 31/12/2026: 3 readings out of 9 then fell in the middle of the slide). Null: nothing to compare with.</summary>
+    private string? judgedWindow;
+    /// <summary>The screen once a window that came since the last gesture was judged stands still; as given when none did.</summary>
+    private NativeScreen Arrived(NativeScreen screen)
+    {
+        if (hidden || OnImage || judgedWindow is null || FocusedWindow(screen) == judgedWindow)
+            return screen;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (long still = 0; clock.ElapsedMilliseconds < Tuning.SettleArrivedMs;)
+        {
+            NativeSafety.StopGuard();
+            Thread.Sleep(Tuning.SettlePollMs);
+            var next = Read(ocr: false);
+            if (next.Xml != screen.Xml)
+                still = clock.ElapsedMilliseconds;
+            screen = next;
+            if (FocusedWindow(next).Length > 0 && Placed(next) && clock.ElapsedMilliseconds - still >= (FillsWidth(next) ? Tuning.SettleWindowMs : Tuning.SettleSlideMs))
+                break;
+        }
+        judgedWindow = FocusedWindow(screen);
+        windowCame = (judgedWindow, DateTimeOffset.UtcNow);
+        return screen;
+    }
     /// <summary>The last window that took the focus after a gesture, and when.</summary>
     private (string Window, DateTimeOffset At) windowCame = ("", default);
     // After a gesture the app answers within a few frames (dialog, new screen, typed text): read until its effect shows,
@@ -2592,7 +2626,7 @@ public sealed partial class NativeEngine
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         string? seen = null;
-        long since = 0;
+        long since = 0, still = 0;
         var window = FocusedWindow(before);
         while (true)
         {
@@ -2616,17 +2650,22 @@ public sealed partial class NativeEngine
             else if (done(current) && Placed(current))
             {
                 if (seen is null)
-                    since = clock.ElapsedMilliseconds;
-                // The next step aims at this screen: it must also stand still, or its target slides away.
-                var came = !hidden && FocusedWindow(current) != FocusedWindow(before) ? Tuning.SettleWindowMs : 0;
-                if (!more && !hidden && !Tuning.SettleTwoReads || current.Xml == seen && clock.ElapsedMilliseconds - since >= came || clock.ElapsedMilliseconds - since >= Tuning.SettleNextMs)
+                    (since, still) = (clock.ElapsedMilliseconds, clock.ElapsedMilliseconds);
+                else if (current.Xml != seen)
+                    still = clock.ElapsedMilliseconds;
+                // The next step aims at this screen: it must also stand still, or its target slides away. A window that has just come
+                // must in any case: its places are told to the agent, who may press them. Its tree can come before its name.
+                var narrow = !FillsWidth(current);
+                var came = hidden || FocusedWindow(current) == FocusedWindow(before) && !(narrow && FillsWidth(before)) ? 0 : narrow ? Tuning.SettleSlideMs : Tuning.SettleWindowMs;
+                if (!more && !hidden && came == 0 && !Tuning.SettleTwoReads || current.Xml == seen && clock.ElapsedMilliseconds - still >= came
+                    || clock.ElapsedMilliseconds - since >= (came == 0 ? Tuning.SettleNextMs : Tuning.SettleArrivedMs))
                     return current;
                 seen = current.Xml;
             }
             else
             {
                 seen = null;
-                if (!Unread(before, current) && clock.ElapsedMilliseconds >= Math.Max(patience, Tuning.SettleNoChangeMs) || clock.ElapsedMilliseconds >= Math.Max(patience, Tuning.SettleMaxMs))
+                if (!Unread(before, current) && Placed(current) && clock.ElapsedMilliseconds >= Math.Max(patience, Tuning.SettleNoChangeMs) || clock.ElapsedMilliseconds >= Math.Max(patience, Tuning.SettleMaxMs))
                     return current;
             }
             NativeSafety.StopGuard();

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.7] - 2026-12-31
+
+### Fixed
+- `act`, `launch` on the user's own screen (`screen="phone"`): a page that opens or closes is waited for until it has slid in, before its
+  list is told and before the next step. On a Fold with Android 17, 3 lists out of 9 gave places at `0,0` or some 200 to 260 px beside
+  their own, for up to half a second; 13 out of 13 are right now, and a change of page takes about 1.1 s. The background
+  screen, used by default, was not concerned.
+
 ## [1.6.6] - 2026-12-31
 
 ### Fixed
@@ -2539,7 +2547,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.7...HEAD
+[1.6.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.3...v1.6.4
