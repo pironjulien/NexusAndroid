@@ -214,13 +214,13 @@ public sealed class HiddenScreenTests
     {
         var desk = new Desk(Phone(new() { ["xml"] = Page(Node("Unseen", 100)) }));
         var opened = desk.Call("stateless-claude", "launch", Launch);
-        var name = System.Text.RegularExpressions.Regex.Match(opened, "screen=\"(b[0-9a-f]{6})\"").Groups[1].Value;
+        var name = System.Text.RegularExpressions.Regex.Match(opened, "screen=\"(b[a-z]{6})\"").Groups[1].Value;
         Assert.NotEmpty(name);
         Assert.Contains("Which screen? Give screen=\"" + name, desk.Call("stateless-claude", "look", "{}"));
         Assert.Contains("Unseen", desk.Call("stateless-claude", "look", "{\"screen\": \"" + name + "\"}"));
-        Assert.Contains("closed", desk.Call("stateless-claude", "look", "{\"screen\": \"b000000\"}"));
+        Assert.Contains("closed", desk.Call("stateless-claude", "look", "{\"screen\": \"bzzzzzz\"}"));
         // Said too when no view is asked for: the next step would otherwise not know where it is.
-        Assert.Matches("Give screen=\"b[0-9a-f]{6}\"", desk.Call("stateless-claude", "launch", """{"app": "com.example.app", "then": "none"}"""));
+        Assert.Matches("Give screen=\"b[a-z]{6}\"", desk.Call("stateless-claude", "launch", """{"app": "com.example.app", "then": "none"}"""));
         Assert.DoesNotContain("Give screen", desk.Call("s1", "launch", Launch));
     }
 
@@ -370,7 +370,7 @@ public sealed class HiddenScreenTests
         var phone = Phone(new() { ["xml"] = Page(Node("Unseen row", 100)) });
         phone["state"] = "mWakefulness=Awake\nisKeyguardShowing=false\nmCurrentFocus=Window{user u0 com.example.chat/.Main}";
         var desk = new Desk(phone);
-        var name = System.Text.RegularExpressions.Regex.Match(desk.Call("stateless-claude", "launch", Launch), "screen=\"(b[0-9a-f]{6})\"").Groups[1].Value;
+        var name = System.Text.RegularExpressions.Regex.Match(desk.Call("stateless-claude", "launch", Launch), "screen=\"(b[a-z]{6})\"").Groups[1].Value;
         Assert.Contains("Which screen?", desk.Call("stateless-claude", "web", "{}"));
         // Neither the list of tabs nor a numbered tab is on a screen.
         Assert.DoesNotContain("Which screen?", desk.Call("stateless-claude", "web", """{"action": "tabs"}"""));
@@ -379,5 +379,16 @@ public sealed class HiddenScreenTests
         var noted = desk.Call("s1", "launch", Launch) + desk.Call("s1", "map", """{"action": "note", "path": "Settings > Example"}""");
         Assert.DoesNotContain("example.chat", noted);
         Assert.Contains("noted", noted);
+    }
+
+    [Fact]
+    public void TheNameOfAScreenIsNeverTakenForACode()
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            var desk = new Desk(Phone(new() { ["xml"] = Page(Node("Verification code", 100)) }));
+            var name = System.Text.RegularExpressions.Regex.Match(desk.Call("stateless-claude", "launch", Launch), "screen=\"(\\w+)\"").Groups[1].Value;
+            Assert.Equal($"Your code: screen=\"{name}\"", NativeSafety.MaskCodes($"Your code: screen=\"{name}\"", context: true));
+        }
     }
 }

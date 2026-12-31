@@ -32,6 +32,8 @@
   - For the same reason it goes off with the phone's own screen, minutes after the phone fell asleep (`mWakefulness=Dozing` lasts while
     the clock shows, and longer): the apps stop, `mCurrentFocus=null`. `requestDisplayPower` turns it on alone, before each request. A trial
     right after the phone falls asleep proves nothing: wait for `dumpsys display` to say `state OFF`.
+  - Turned on that way it stays under a black veil (`ColorFade_dN` in `dumpsys SurfaceFlinger`): the tree is read, every frame is black. Its
+    picture is asked of `IWindowManager.captureDisplay`, which draws the windows without it. Check the image too, not only the list.
   - `dumpsys window displays` lists it before display 0: anything that reads the user's focus keeps the section of
     display 0 only, or the app of the agent passes for the user's.
   - Released with its apps still there, Android keeps an empty shell of the display until the phone restarts: tasks first,

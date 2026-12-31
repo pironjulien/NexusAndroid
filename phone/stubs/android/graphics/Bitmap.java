@@ -6,6 +6,7 @@ public final class Bitmap {
     public enum CompressFormat { JPEG, PNG, WEBP_LOSSLESS }
     public int getWidth() { throw new RuntimeException("stub"); }
     public int getHeight() { throw new RuntimeException("stub"); }
+    public boolean sameAs(Bitmap other) { throw new RuntimeException("stub"); }
     public Config getConfig() { throw new RuntimeException("stub"); }
     public Bitmap copy(Config config, boolean isMutable) { throw new RuntimeException("stub"); }
     public void copyPixelsToBuffer(java.nio.Buffer dst) { throw new RuntimeException("stub"); }

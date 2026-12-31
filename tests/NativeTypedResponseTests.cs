@@ -26,8 +26,8 @@ public sealed class NativeTypedResponseTests
     // action list and query, and settings' `changed` compares the value before and after.
     private static readonly Dictionary<string, string> ReferenceDigests = new(StringComparer.Ordinal)
     {
-        ["look"] = "cde0451befe05319a5f537a83a38c7536890c88f05fcc9bda2757204328c133f",
-        ["act"] = "2ecc187dde11722b13269a425706a93e4c601e1f8c2786473c8ccb3790880cd2",
+        ["look"] = "635d802678d4b4ef2cf7a7140225a572602f72e16d622e338ed9ad22df40fa15",
+        ["act"] = "130e0d87c0433e8af0060dc5c2db6d9f147b7af84e278f0feb8045244a4d3be3",
         ["launch"] = "aaff2c8ca91aef6e4f9de90fcf8ad18428fde5e01a050f3d10a1f73f6c9fa14d",
         ["messages"] = "8d260b2fb6ca108a94a0911dec555f556fd6c9585e4a0523689aad902a64c594",
         ["draft"] = "3cc9c6ae4ddb03bd56ee1a527d44461dd251efd2e18b472919a98e22a645a33d",
@@ -40,9 +40,9 @@ public sealed class NativeTypedResponseTests
         ["info"] = "7d99f7efa32ebbc7eb3ae79c397c41b2355612a265c8922a437e0db7de614f18",
         ["settings"] = "6382efe4845ef85fba101b9bbcaa90aa25bb5d4d9709a117de4eb0c24d81df0d",
         ["functions"] = "a4ce35eff685ec003ed5e4906f10598f8bf1442d1ae6ca37b074afdaecbed3ec",
-        ["web"] = "2384de364f62ecd34536018a9a93e8f8abd72652931bc3069e85da0b0ccfbb69",
+        ["web"] = "80d19baa3f20fc21fa0f1c1436d84655dc2fe294c322f572457c98fb14f79e4d",
         ["apps"] = "71207c5a942cb2e068dd918ed0f95075401d52f3dce45c6e47cb75cce3c272a2",
-        ["map"] = "6f419dcca4894104181fbccafcfa44f90594cfec4d3c9ae91b5e150539e1d75a",
+        ["map"] = "cc31e744ea1ace0456a8bbab3b72b2ccc839a63b3d53007aaf294c4cec64b8a5",
         ["phone"] = "626789b3a61210943eb40086d478b9f45c76c5b49f5c2158562258b686e81248",
         ["checkup"] = "3cdb88cf8c80eab944d9b38533b4ba070a949e55237d972b2e2d540c497ce031",
     };

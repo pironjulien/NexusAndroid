@@ -211,7 +211,7 @@ flowchart LR
 runs a batch of gestures, re-reading the screen before each one and reporting what really happened.
 
 **Out of the user's sight.** `launch` opens the app on a background screen: a display of its own that the phone keeps in
-memory, one per conversation (a client without sessions is given its name, `b1a2b3`, to pass as `screen`), where `look` and `act` then work. The user keeps their screen, their keyboard and their
+memory, one per conversation (a client without sessions is given its name, `bkdtqmz`, to pass as `screen`), where `look` and `act` then work. The user keeps their screen, their keyboard and their
 clipboard, and a phone asleep and locked in a pocket stays so. An app the user left open comes with its place and its tabs;
 `act` with the key `home` closes the screen and leaves the app open behind the user's, as if they had gone home; otherwise that
 happens after 20 minutes without use. The same safeguards,

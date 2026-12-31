@@ -88,7 +88,7 @@ public sealed partial class NativeEngine
         if (!opens && !notes && tool is not ("look" or "act" or "web") || tool == "web" && (Str(args, "action") == "tabs" || args["tab"] is not null))
             return false;
         var asked = Str(args, "screen");
-        if (asked is not ("" or "background" or "phone") && !System.Text.RegularExpressions.Regex.IsMatch(asked, @"^b[0-9a-f]{6}\z"))
+        if (asked is not ("" or "background" or "phone") && !System.Text.RegularExpressions.Regex.IsMatch(asked, @"^b[a-z0-9]{6}\z"))
             throw new ArgumentException("screen: background, phone, or the name of a background screen as launch gave it");
         if (Stateless && asked.StartsWith('b') && asked != "background")
             hiddenId = asked;
@@ -97,7 +97,7 @@ public sealed partial class NativeEngine
             if (asked != "phone")
             {
                 if (Stateless && hiddenId.Length == 0 && query.HasHidden)
-                    hiddenId = "b" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3));
+                    hiddenId = "b" + System.Security.Cryptography.RandomNumberGenerator.GetString("cdfghjkmnpqrstvwxz", 6);  // no digit: it would pass for a code, and be masked
                 // Before anything can refuse it: the steps meant for an app that did not open must not go to the user's screen.
                 if (query.HasHidden)
                     KeepHidden(HiddenKey, open: true);

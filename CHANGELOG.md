@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-31
+
+### Fixed
+- Background screen: its image is no longer black once the phone's own screen has been wholly off. The list was right, `look(show="both")`
+  showed nothing.
+- `draft`, clients without sessions: the name of the screen is no longer masked as a code in the step that sends the message.
+
 ## [1.6.3] - 2026-12-31
 
 ### Fixed
@@ -2506,7 +2513,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.0...v1.6.1

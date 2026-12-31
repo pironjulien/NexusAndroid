@@ -84,7 +84,7 @@
             }
           ],
           "default": null,
-          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own screen. Or the name launch gave it (b1a2b3)",
+          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own screen. Or the name launch gave it (bkdtqmz)",
           "title": "Screen"
         }
       },
@@ -388,7 +388,7 @@
             }
           ],
           "default": null,
-          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own screen. Or the name launch gave it (b1a2b3)",
+          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own screen. Or the name launch gave it (bkdtqmz)",
           "title": "Screen"
         }
       },
@@ -1532,7 +1532,7 @@
             }
           ],
           "default": null,
-          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own. Or the name launch gave it (b1a2b3)",
+          "description": "default: the background screen while an app is open there, else the user's. phone: the user's own. Or the name launch gave it (bkdtqmz)",
           "title": "Screen"
         }
       },
@@ -1749,7 +1749,7 @@
             }
           ],
           "default": null,
-          "description": "open and note: background (default), out of the user's sight, or phone: on the user's screen. Or the name launch gave it (b1a2b3)",
+          "description": "open and note: background (default), out of the user's sight, or phone: on the user's screen. Or the name launch gave it (bkdtqmz)",
           "title": "Screen"
         }
       },

@@ -64,12 +64,13 @@ final class HiddenScreen {
     private static final int DENSITY = 420;
     private static final int MOST = 4;  // screens open at once
     private static final long IDLE_MS = 20 * 60_000L;  // unused: closed, with its apps
-    private static final long STILL_MS = 100, STILL_AT_MOST_MS = 1_000, RESTING_MS = 200;
+    private static final long STILL_MS = 100, STILL_AT_MOST_MS = 1_000, ALIKE_AT_MOST_MS = 300, RESTING_MS = 200;
     private static final int STATE_ON = 2;  // Display.STATE_ON
     private static final long LIGHT_MS = 1_000, RESUME_MS = 1_500;
     private static final long START_WAIT_MS = 5_500, START_ANSWER_MS = 7_000;
     private static final long ANSWER_MS = 1_500;  // a refusal comes at once; later, the app was busy and may still act
     private static final long FRAME_MS = 50;
+    private static final long CAPTURE_REST_MS = 10_000;  // a capture without an answer takes seconds: the frames until then
     private static final long CLOSE_WAIT_MS = 3_000, CLOSE_REST_MS = 700;
     private static final int FIRST_API = 34;  // Android 14: a display with a focus of its own, that never takes the user's
     // DisplayManager flags, as the scrcpy server sets them; and the content goes with the screen, and it never takes the
@@ -103,6 +104,8 @@ final class HiddenScreen {
     private String front = "", shownInstead = "";
     private Image latest;
     private volatile long drawnAt;
+    private long noCaptureUntil;
+    private boolean veiled;  // turned on alone once: its frames are black since
     private String resting = "";
     private volatile long used = System.currentTimeMillis();
 
@@ -465,6 +468,7 @@ final class HiddenScreen {
         if (lit(manager)) {
             return;
         }
+        veiled = true;
         for (Method method : manager.getClass().getMethods()) {
             Class<?>[] takes = method.getParameterTypes();
             if (method.getName().equals("requestDisplayPower") && takes.length == 2 && takes[0] == int.class
@@ -475,13 +479,29 @@ final class HiddenScreen {
         for (long end = SystemClock.uptimeMillis() + LIGHT_MS; !lit(manager) && SystemClock.uptimeMillis() < end; ) {
             SystemClock.sleep(20);
         }
-        // Its app was stopped: it starts again and draws. Read before, its page lacks what is not drawn yet.
-        long lit = SystemClock.uptimeMillis();
-        for (long end = lit + RESUME_MS; redrawn && SystemClock.uptimeMillis() < end
-                && !tasks("activities", "Display #" + id + " ").isEmpty()
-                && (drawnAt < lit || SystemClock.uptimeMillis() - drawnAt < STILL_MS || readRoot() == null); ) {
-            SystemClock.sleep(40);
+        // Its app was stopped: it starts again, and its page fills in. Read before, it lacks what is not there yet.
+        int before = -1;
+        for (long end = SystemClock.uptimeMillis() + RESUME_MS; redrawn && SystemClock.uptimeMillis() < end
+                && !tasks("activities", "Display #" + id + " ").isEmpty(); ) {
+            int now = size(readRoot(), end);
+            if (now > 1 && now == before) {
+                return;
+            }
+            before = now;
+            SystemClock.sleep(STILL_MS);
         }
+    }
+
+    /** What is visible there; counted no longer than that, an app that starts again answers slowly. */
+    private static int size(AccessibilityNodeInfo node, long end) {
+        if (node == null || !node.isVisibleToUser()) {
+            return 0;
+        }
+        int count = 1;
+        for (int i = 0; i < node.getChildCount() && SystemClock.uptimeMillis() < end; i++) {
+            count += size(node.getChild(i), end);
+        }
+        return count;
     }
 
     /** Asked of the service itself: Display.getState answers from a copy that this process does not always refresh. */
@@ -548,7 +568,7 @@ final class HiddenScreen {
         return fills || clear ? "" : (outside ? "!" : "") + box.left + "," + box.top + "," + box.right + "," + box.bottom;
     }
 
-    /** Before a picture: the last frame is the page read with it once nothing has been drawn for a moment. Not for ever: a video
+    /** Before a picture: what is drawn is the page read with it once nothing has been drawn for a moment. Not for ever: a video
      *  never stops, and its picture is then refused by the comparison of the two reads around it. */
     private void still() {
         long end = SystemClock.uptimeMillis() + STILL_AT_MOST_MS;
@@ -585,9 +605,25 @@ final class HiddenScreen {
         return "mWakefulness=Awake\nisKeyguardShowing=false\n" + focus;
     }
 
-    /** The last frame drawn; null before the first one. Protected windows are black, as in any capture. */
+    /** What this screen holds at this moment, protected windows black, as in any capture. Asked of the window manager, which draws the
+     *  windows themselves: once the phone's own screen has been off, Android leaves a black veil (ColorFade) over the display, and every
+     *  frame that comes out of it is black. Without an answer, the last frame; null before the first one, or if it would be black. */
     Bitmap picture() {
-        SystemClock.sleep(FRAME_MS);  // the frame of the page just read, not the one before
+        SystemClock.sleep(FRAME_MS);  // the page just read, not the one before
+        Bitmap shot = SystemClock.uptimeMillis() < noCaptureUntil ? null : capture();
+        // The frames may no longer say when the page has stopped moving: two pictures alike do. Not waited for long: some pages
+        // never stop shimmering (Google Photos), and what moves for good is refused by the two reads of the tree.
+        for (long end = SystemClock.uptimeMillis() + ALIKE_AT_MOST_MS; veiled && shot != null && SystemClock.uptimeMillis() < end; ) {
+            SystemClock.sleep(FRAME_MS);
+            Bitmap next = capture();
+            if (next == null || next.sameAs(shot)) {
+                break;
+            }
+            shot = next;
+        }
+        if (shot != null || veiled) {
+            return shot;
+        }
         synchronized (reader) {
             if (latest == null) {
                 return null;
@@ -597,6 +633,37 @@ final class HiddenScreen {
             wide.copyPixelsFromBuffer(plane.getBuffer().rewind());
             return wide.getWidth() == WIDTH ? wide : Bitmap.createBitmap(wide, 0, 0, WIDTH, HEIGHT);
         }
+    }
+
+    private Bitmap capture() {
+        try {
+            Object windows = service("window", "android.view.IWindowManager$Stub");
+            for (Method method : windows.getClass().getMethods()) {
+                Class<?>[] takes = method.getParameterTypes();
+                if (!method.getName().equals("captureDisplay") || takes.length != 3 || takes[0] != int.class) {
+                    continue;
+                }
+                Object listener = takes[2].getEnclosingClass().getMethod("createSyncCaptureListener").invoke(null);
+                method.invoke(windows, id, null, listener);
+                Method answer = listener.getClass().getMethod("getBuffer");
+                answer.setAccessible(true);
+                Object taken = answer.invoke(listener);
+                if (taken == null) {
+                    break;
+                }
+                // Copied, then given back at once: each one holds the memory of a whole screen.
+                try (AutoCloseable held = (AutoCloseable) taken.getClass().getMethod("getHardwareBuffer").invoke(taken)) {
+                    Bitmap shot = (Bitmap) taken.getClass().getMethod("asBitmap").invoke(taken);
+                    if (shot != null && shot.getWidth() == WIDTH && shot.getHeight() == HEIGHT) {
+                        return shot.copy(Bitmap.Config.ARGB_8888, false);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // another shape on this version: the frames
+        }
+        noCaptureUntil = SystemClock.uptimeMillis() + CAPTURE_REST_MS;
+        return null;
     }
 
     // ---------------------------------------------------------------- gestures
