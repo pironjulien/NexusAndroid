@@ -160,20 +160,32 @@ public sealed class AuditTests
     public async Task AServiceThatStopsGivesBackWhatItsSessionsHadOpen()
     {
         var phone = new ConfiguredPhone(new() { ["shell"] = new JsonObject { ["cmd package"] = App + "/.Main", ["pm list packages"] = "package:" + App }, ["hidden"] = new JsonObject { ["xml"] = $"<hierarchy>{Row("Unseen", 100)}</hierarchy>" } });
-        var engine = new NativeEngine(new ConfiguredAdb(phone), phone, Path.Join(TestPaths.Root, "audit-" + Guid.NewGuid().ToString("N")), () => new ConfiguredControl(phone));
+        var folder = Path.Join(TestPaths.Root, "audit-" + Guid.NewGuid().ToString("N"));
+        var engine = new NativeEngine(new ConfiguredAdb(phone), phone, folder, () => new ConfiguredControl(phone));
         var server = new McpServer(engine);
-        using var stop = new CancellationTokenSource();
-        var running = server.RunHttpAsync(0, stop.Token);
+        // Its own token and restart request: never those of this PC, which a build machine does not have.
+        File.WriteAllText(Path.Join(folder, "token.txt"), "audit-token");
+        string[] variables = ["NEXUS_MCP_TOKEN_FILE", "NEXUS_ANDROID_RESTART_REQUEST"];
+        var saved = variables.Select(Environment.GetEnvironmentVariable).ToArray();
         var before = NativeSafety.Session.Value;
-        NativeSafety.Session.Value = server.OpenSession();
+        using var stop = new CancellationTokenSource();
         try
         {
+            Environment.SetEnvironmentVariable(variables[0], Path.Join(folder, "token.txt"));
+            Environment.SetEnvironmentVariable(variables[1], Path.Join(folder, "restart.request"));
+            var running = server.RunHttpAsync(0, stop.Token);
+            NativeSafety.Session.Value = server.OpenSession();
             engine.Execute("launch", new JsonObject { ["app"] = App });
+            Assert.DoesNotContain("close", phone.HiddenCalls);
+            await stop.CancelAsync();
+            await running.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
-        finally { NativeSafety.Session.Value = before; }
-        Assert.DoesNotContain("close", phone.HiddenCalls);
-        await stop.CancelAsync();
-        await running;
+        finally
+        {
+            NativeSafety.Session.Value = before;
+            for (var i = 0; i < variables.Length; i++)
+                Environment.SetEnvironmentVariable(variables[i], saved[i]);
+        }
         Assert.Equal("close", phone.HiddenCalls[^1]);
     }
 }
