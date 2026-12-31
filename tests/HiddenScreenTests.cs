@@ -59,6 +59,22 @@ public sealed class HiddenScreenTests
         UserLeftAlone(result);
     }
 
+    // Fold, 2026-12-31: asleep, Samsung's Settings scroll by whole pages; "Security", under the search bar that floats at the
+    // bottom of the list, left by the top without having been seen clear, and was told missing.
+    [Theory]
+    [InlineData(1870, true)]   // under the bar: the finger's own notch
+    [InlineData(2300, false)]  // not there yet: a page will do
+    public void WhatABarHidesIsNotJumpedOverByAPage(int at, bool finger)
+    {
+        static string Row(string text, int top) => top >= 2000 ? "" : $"<node text='{text}' package='com.example.app' class='android.widget.TextView' bounds='[178,{top}][725,{top + 60}]' enabled='true' drawing-order='1'/>";
+        static string List(int at) => Page("<node class='androidx.recyclerview.widget.RecyclerView' package='com.example.app' bounds='[0,0][1080,2000]' scrollable='true' enabled='true' drawing-order='1'>" + Row("Display", at - 900) + Row("Security", at)
+            + "</node><node class='android.widget.LinearLayout' package='com.example.app' resource-id='search_plate' bounds='[0,1830][1080,1990]' clickable='true' enabled='true' drawing-order='2'/>");
+        var phone = Phone(new() { ["xml"] = List(at), ["xml_after_input"] = List(at - 1000) });
+        var result = Run("act", """{"steps": [{"do": "scroll", "until": "Security"}]}""", phone, Opened);
+        Assert.Contains("✓ scroll: \"Security\" found", Said(result));
+        Assert.Matches(finger ? @"^scroll \d+ \d+ \d+ \d+ 1$" : @"^scroll \d+ \d+ \d+ \d+$", Hidden(result)[^1]);
+    }
+
     [Fact]
     public void AGestureThatASleepingPhoneDropsWakesItOnceAndSaysSo()
     {

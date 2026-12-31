@@ -898,11 +898,12 @@ public sealed partial class NativeEngine
         return (gesture is "type" or "clear" ? branch.LastOrDefault(e => e.Editable) : null) ?? branch.LastOrDefault(e => e.Clickable && e.Enabled) ?? branch[^1];
     }
     /// <summary>Elements alike in everything, at the same place, are one thing for the finger (a toolbar's "More options" under
-    /// the same button of the bar drawn over it): the one in front. Null when they differ or stand apart.</summary>
+    /// the same button of the bar drawn over it), and so is a button drawn twice: the one in front. Null when they differ or stand apart.</summary>
     private static UiElement? OnePlace(List<UiElement> matches)
     {
         static object Look(UiElement e) => (e.ResourceId, e.ClassName, e.PackageName, e.RawText, e.RawDescription, e.State, (e.Left, e.Top, e.Right, e.Bottom), (e.Clickable, e.Enabled, e.Checked, e.Selected, e.Editable));
-        return matches.All(e => !e.IsOcr && e.Web < 0 && Look(e).Equals(Look(matches[0]))) ? matches.MaxBy(e => e.ZPath, StringComparer.Ordinal) : null;
+        var front = matches.MaxBy(e => e.ZPath, StringComparer.Ordinal)!;
+        return matches.All(e => !e.IsOcr && e.Web < 0 && Look(e).Equals(Look(matches[0]))) || matches.All(e => ReferenceEquals(e, front) || Twin(front, e)) ? front : null;
     }
     /// <summary>The element a [N] named, on a page that only slid: same id, kind, words and state, the only one like it on
     /// both screens, and nothing that sends or pays. Null: it is no longer the same.</summary>
@@ -995,7 +996,7 @@ public sealed partial class NativeEngine
             var y = (int)(double.Parse(point.Groups[2].Value, CultureInfo.InvariantCulture) / Current.ScaleY);
             if (lastScreen is null || x < 0 || y < 0 || x >= lastScreen.Width || y >= lastScreen.Height)
                 throw new ArgumentException("Coordinates outside the last observed image");
-            var at = fresh.Where(e => x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).ThenBy(e => (long)(e.Right - e.Left) * (e.Bottom - e.Top)).FirstOrDefault();
+            var at = AtPoint(fresh, x, y);
             // A finger that only moves over a disabled element does not press it.
             if (at is { Enabled: false } && gesture is not ("scroll" or "swipe" or "zoom") && !(gesture == "drag" && end))
                 throw new InvalidOperationException("Target disabled");
@@ -1034,7 +1035,7 @@ public sealed partial class NativeEngine
         var near = fresh.Where(e => e.Left < element.Right && e.Right > element.Left && e.Top < element.Bottom && e.Bottom > element.Top).ToList();
         UiElement? Over(int x, int y)
         {
-            var front = near.Where(e => x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom && !PartOf(e, element)).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault();
+            var front = near.Where(e => e.IsAt(x, y) && !PartOf(e, element)).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).FirstOrDefault();
             // Two elements of one web page: the page itself says which is in front, just before the press (OnPage).
             return front is not null && !(front.Web >= 0 && element.Web >= 0) && front.ZPath.Length > 0 && element.ZPath.Length > 0 && !front.ZPath.StartsWith(element.ZPath, StringComparison.Ordinal) && !element.ZPath.StartsWith(front.ZPath, StringComparison.Ordinal) ? front : null;
         }
@@ -1058,6 +1059,8 @@ public sealed partial class NativeEngine
     /// the button. Anything less stays a cover.</summary>
     private static bool PartOf(UiElement layer, UiElement button)
     {
+        if (Twin(layer, button))
+            return true;
         if (layer.Pair.Length == 0 || layer.Pair != button.Pair || ReferenceEquals(layer, button) || layer.IsOcr || layer.Web >= 0 || !button.Clickable || layer.Scrollable || layer.Editable || layer.Checkable || layer.LongClickable || layer.ShowingHint || layer.State.Length > 0
             || Parent(layer) != Parent(button) || layer.ResourceId.Split('/').Last() is not ("button_overlay" or "pick_button_overlay"))
             return false;
@@ -1068,6 +1071,13 @@ public sealed partial class NativeEngine
             && new[] { layer.RawText.Trim(), layer.RawDescription.Trim() }.All(words => words.Length == 0 || words == button.RawText.Trim() || words == button.RawDescription.Trim());
         static string Parent(UiElement e) => e.ZPath[..Math.Max(0, e.ZPath.LastIndexOf('/'))];
     }
+    /// <summary>The same button drawn twice, one over the other (the modes of Samsung's camera): side by side in one
+    /// parent, in the very same frame, with the very same words.</summary>
+    private static bool Twin(UiElement layer, UiElement button) =>
+        !ReferenceEquals(layer, button) && layer.Clickable && layer.Enabled && button.Clickable && !button.Editable && !layer.IsOcr && layer.Web < 0 && !layer.Editable && !layer.Scrollable && !layer.Checkable && !layer.LongClickable && layer.State.Length == 0
+        && (layer.Left, layer.Top, layer.Right, layer.Bottom) == (button.Left, button.Top, button.Right, button.Bottom) && layer.PackageName == button.PackageName && layer.Window == button.Window
+        && layer.ZPath.LastIndexOf('/') is > 0 and var parent && button.ZPath.LastIndexOf('/') == parent && string.CompareOrdinal(layer.ZPath, 0, button.ZPath, 0, parent) == 0
+        && (layer.RawText, layer.RawDescription) == (button.RawText, button.RawDescription) && HasName(layer.RawText + layer.RawDescription);
     /// <summary>The point to press on an element: enabled, on screen, and nothing of the tree drawn over it there.</summary>
     private static (int X, int Y, UiElement? Element) Front(UiElement element, List<UiElement> fresh)
     {
@@ -1091,7 +1101,8 @@ public sealed partial class NativeEngine
         ["text"] = Sensitive(e) ? "[masked]#" + NativeSafety.Seal(e.RawText + "\0" + e.RawDescription) : e.Text,
         ["description"] = Sensitive(e) ? "[masked]" : e.ContentDesc,
     };
-    private static UiElement? AtPoint(List<UiElement> elements, int x, int y) => elements.Where(e => x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom).OrderByDescending(e => e.ZPath, StringComparer.Ordinal).ThenBy(e => (long)(e.Right - e.Left) * (e.Bottom - e.Top)).FirstOrDefault();
+    /// <summary>What a finger there touches; the empty part of a scrolling container only when nothing stands under it.</summary>
+    private static UiElement? AtPoint(List<UiElement> elements, int x, int y) => elements.Where(e => x >= e.Left && x < e.Right && y >= e.Top && y < e.Bottom).OrderBy(e => e.LetsThrough(x, y)).ThenByDescending(e => e.ZPath, StringComparer.Ordinal).ThenBy(e => (long)(e.Right - e.Left) * (e.Bottom - e.Top)).FirstOrDefault();
     private static UiElement? FollowTarget(UiElement before, List<UiElement> after)
     {
         var candidates = after.Where(e => e.ResourceId == before.ResourceId && e.PackageName == before.PackageName && e.ClassName == before.ClassName).ToList();
@@ -2169,7 +2180,7 @@ public sealed partial class NativeEngine
             // A list that loads its older rows as it goes stands still while they come: its end is two notches in a row that move nothing.
             for (bool cut = false, still = false, ever = false; ;)
             {
-                var found = Sought(wanted, screen, elements);
+                var found = Sought(wanted, screen, elements, out var behind);
                 var list = ListToSearch(step, aim, screen, elements, vertical);
                 var area = ScrollArea(list, screen);
                 // Half a screen at most, and never more than three quarters of what the list shows: each row stands on two
@@ -2188,7 +2199,12 @@ public sealed partial class NativeEngine
                     return found is not null ? Found() : throw new TimeoutException($"{shown} not reached within {(notches >= most ? most + " notches" : seconds.ToString("0.#", CultureInfo.InvariantCulture) + " s")}, end of the list not seen: same step again to continue");
                 var (from, to) = ScrollPath(direction, aim, area, length, stay: false);
                 run.Sending = true;
-                ScrollOnce(step, from, to, screen, elements);
+                notAPage = behind;
+                try
+                {
+                    ScrollOnce(step, from, to, screen, elements);
+                }
+                finally { notAPage = false; }
                 run.Sent = true;
                 notches++;
                 lastInput = DateTimeOffset.UtcNow;
@@ -2249,7 +2265,9 @@ public sealed partial class NativeEngine
     internal static string Plain(string text) => Regex.Replace(Regex.Replace(text, @"[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]", ""), @"[\u00A0\u2000-\u200A\u202F\u205F\u3000]", " ");
     /// <summary>What a scroll looks for, once it can be pressed where it stands: what Named reads, else words it holds. An
     /// element of that very name comes first.</summary>
-    private static UiElement? Sought(string wanted, NativeScreen screen, List<UiElement> elements)
+    /// <param name="behind">It is there and cannot be pressed: under a bar that floats over the list (the search of Samsung's
+    /// Settings), where one more page would take it away unseen.</param>
+    private static UiElement? Sought(string wanted, NativeScreen screen, List<UiElement> elements, out bool behind)
     {
         var words = NativeSafety.Comparable(wanted);
         var named = Named(wanted);
@@ -2259,7 +2277,9 @@ public sealed partial class NativeEngine
             : !e.Scrollable && !(e.Editable && e.Focused) && (named?.Invoke(e) ?? Says(e, t => NativeSafety.Comparable(t).Contains(words, StringComparison.Ordinal)));
         var keys = Keyboard(screen);
         bool Pressable(UiElement e) => e.Other.Length == 0 && e.Right > e.Left && e.Bottom > e.Top && ClearPoint(e, elements, out _) is { } at && !(keys is { } k && at.X >= k.Left && at.X < k.Right && at.Y >= k.Top && at.Y < k.Bottom);
-        var found = elements.Where(e => Matches(e) && Pressable(e)).ToList();
+        var there = elements.Where(Matches).ToList();
+        var found = there.Where(Pressable).ToList();
+        behind = found.Count == 0 && there.Any(e => e.Other.Length == 0 && e.Right > e.Left && e.Bottom > e.Top);
         return found.FirstOrDefault(e => Says(e, t => NativeSafety.Comparable(t) == words)) ?? found.FirstOrDefault();
     }
     /// <summary>The end of a list still hides part of this element, on the side the scroll brings in.</summary>
@@ -2310,6 +2330,9 @@ public sealed partial class NativeEngine
         }
         return next;
     }
+    // Asleep, the phone moves an unseen list by whole pages: this notch must be the finger's own, the phone awake.
+    private bool notAPage;
+    private static readonly string[] FingerOnly = ["1"];
     /// <summary>A scroll that stops where the finger stops: down, even moves, a hold, a last move on the spot, then up, in one shell.
     /// `input swipe` lifts while still moving, so lists fling on (600 px moved a Settings list ~1,070 px on the Fold;
     /// this moves it ~577, the touch slop aside). Without the last move, some phones take the
@@ -2322,7 +2345,7 @@ public sealed partial class NativeEngine
         var script = "input motionevent DOWN " + P(x1, y1) + "; " + string.Join("; ", moves) + "; sleep " + (Tuning.SteadyHoldMs / 1000.0).ToString("0.###", CultureInfo.InvariantCulture) + "; input motionevent MOVE " + P(x2, y2) + "; input motionevent UP " + P(x2, y2);
         if (hidden)
         {
-            Shell(["input", "scroll", .. new[] { x1, y1, x2, y2 }.Select(n => n.ToString(CultureInfo.InvariantCulture))]);
+            Shell(["input", "scroll", .. new[] { x1, y1, x2, y2 }.Select(n => n.ToString(CultureInfo.InvariantCulture)), .. notAPage ? FingerOnly : []]);
             return;
         }
         string output;

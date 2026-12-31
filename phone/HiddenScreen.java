@@ -750,6 +750,7 @@ final class HiddenScreen {
                 return;
             case "scroll":
                 if (!awake) {
+                    needAwake(at.length < 5, verb);  // a fifth number: a page would jump over what is looked for, a finger does not
                     scroll(at[0], at[1], at[2], at[3]);
                     return;
                 }

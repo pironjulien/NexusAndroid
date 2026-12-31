@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.10] - 2026-12-31
+
+### Fixed
+- `act`: the empty part of a scrolling container no longer passes for a cover. In Google Maps, the search field could not be pressed: the
+  container of the sheet at the bottom is as large as the screen. A point given there is judged on what stands under it.
+- `act`: a button drawn twice in one place (the modes of Samsung's camera) is pressed instead of being told ambiguous or covered.
+- `scroll` with `until`, in the background, phone asleep: lists then move by whole pages, and a row hidden by a bar that floats over the
+  list (the search of Samsung's Settings) could be jumped over and told missing. That notch is now the finger's own.
+
 ## [1.6.9] - 2026-12-31
 
 ### Added
@@ -2563,7 +2572,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.9...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.10...HEAD
+[1.6.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.9...v1.6.10
 [1.6.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.8...v1.6.9
 [1.6.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.6...v1.6.7

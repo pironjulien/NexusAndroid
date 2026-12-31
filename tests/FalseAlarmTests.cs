@@ -12,6 +12,69 @@ public sealed partial class ActReportTests
         return screen with { State = screen.State.Replace(App, package, StringComparison.Ordinal), Xml = screen.Xml.Replace(App, package, StringComparison.Ordinal) };
     }
 
+    // Fold, 2026-12-31, Google Maps: the container of its sheet is as large as the screen and drawn over the search field, but the
+    // sheet stands at the bottom: a finger on the field goes through, as an aim at the point does.
+    [Theory]
+    [InlineData("id:search", 1600, "", true)]
+    [InlineData("300,90", 1600, "", true)]
+    [InlineData("id:search", 0, "", false)]  // the sheet is up, over the field
+    [InlineData("id:search", 1600, "clickable='true'", false)]  // its empty part takes the finger
+    [InlineData("id:search", -1, "", false)]  // nothing says where its content is
+    public void TheEmptyPartOfASheetsContainerHidesNothing(string target, int sheet, string extra, bool reached)
+    {
+        var content = sheet < 0 ? "" : $"<node class='android.widget.FrameLayout' package='com.example.maps' bounds='[0,{sheet}][1080,1900]' enabled='true'>{Node("Nearby", 0, Math.Max(sheet, 1600), 1080, 1800)}</node>";
+        var field = $"<node class='android.widget.FrameLayout' package='com.example.maps' bounds='[0,0][1080,1900]' enabled='true' drawing-order='1'>{Node("Search here", 30, 20, 1000, 150, Edit, "search")}</node>";
+        var over = $"<node class='android.widget.ScrollView' package='com.example.maps' bounds='[0,0][1080,1900]' enabled='true' scrollable='true' drawing-order='2' {extra}>{content}</node>";
+        var (engine, _, adb, _) = Start((inputs, _) => In("com.example.maps", inputs > 0 ? Node("Results", 0, 200, 1080, 300) : field + over));
+        engine.Execute("look", new System.Text.Json.Nodes.JsonObject { ["show"] = "both" });
+        var report = Act(engine, $$"""[{"do": "tap", "target": "{{target}}"}]""");
+        Assert.True((reached ? 1 : 0) == adb.Sent.Count(), report);
+        Assert.Equal(!reached, report.Contains("covered by another element (ScrollView", StringComparison.Ordinal));
+    }
+
+    // Fold, 2026-12-31: the modes of the camera are drawn twice.
+    [Theory]
+    [InlineData("VIDEO", "", "", true)]
+    [InlineData("VIDEO", "", "by name", true)]
+    [InlineData("", "", "", false)]            // it says nothing
+    [InlineData("", "Pay 20 €", "", false)]    // it says something else
+    [InlineData("", "", "checkable='true'", false)]
+    [InlineData("", "", "elsewhere", false)]   // not the same frame
+    public void TheSameButtonDrawnTwiceIsNotCovered(string text, string desc, string extra, bool pressed)
+    {
+        var moved = extra == "elsewhere";
+        var twin = Node(text, 600, 1700, moved ? 820 : 800, 1800, id: "mode_full", desc: desc, extra: "clickable='true' drawing-order='2' " + (moved || extra == "by name" ? "" : extra));
+        var (engine, _, adb, _) = Start((inputs, _) => In("com.example.camera", inputs > 0 ? Node("Recording", 0, 200, 1080, 300)
+            : $"<node class='android.widget.RelativeLayout' package='com.example.camera' bounds='[600,1700][820,1800]' enabled='true'>{Node("VIDEO", 600, 1700, 800, 1800, id: "mode", extra: "clickable='true' drawing-order='1'")}{twin}</node>"));
+        Look(engine);
+        var report = Act(engine, $$"""[{"do": "tap", "target": "{{(extra == "by name" ? "VIDEO" : "id:mode")}}"}]""");
+        Assert.True((pressed ? 1 : 0) == adb.Sent.Count(), report);
+        Assert.Equal(!pressed, report.Contains("covered by another element", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AButtonOverAListIsNotCoveredByIt()
+    {
+        // The tabs of Samsung's clock, over the list of alarms: the tab itself is in front, and is not its own cover.
+        var (engine, _, adb, _) = Start((inputs, _) => In("com.example.clock", inputs > 0 ? Node("Lap", 0, 200, 1080, 300)
+            : Node("", 0, 0, 1080, 1900, "android.widget.ScrollView", "alarms", "scrollable='true' drawing-order='1'", inside: Node("", 0, 700, 1080, 1900, "android.widget.GridView", "rows", ""))
+                + $"<node class='android.widget.FrameLayout' package='com.example.clock' bounds='[0,1700][1080,1900]' enabled='true' drawing-order='2'>{Node("Timer", 600, 1700, 800, 1800)}</node>"));
+        var report = Act(engine, """[{"do": "tap", "target": "Timer"}]""");
+        Assert.True(adb.Sent.Count() == 1, report);
+    }
+
+    // Judged on what it touches: a button that sends, under the empty part of a sheet's container.
+    [Fact]
+    public void APointUnderASheetsContainerIsJudgedOnTheButtonThere()
+    {
+        var send = $"<node class='android.widget.FrameLayout' package='com.example.maps' bounds='[0,0][1080,1900]' enabled='true' drawing-order='1'>{Node("Send", 30, 20, 1000, 150)}</node>";
+        var over = $"<node class='android.widget.ScrollView' package='com.example.maps' bounds='[0,0][1080,1900]' enabled='true' scrollable='true' drawing-order='2'>{Node("Nearby", 0, 1600, 1080, 1800)}</node>";
+        var (engine, _, adb, _) = Start((_, _) => In("com.example.maps", send + over));
+        engine.Execute("look", new System.Text.Json.Nodes.JsonObject { ["show"] = "both" });
+        Assert.Contains(Asked, Act(engine, """[{"do": "tap", "target": "300,90"}]"""));
+        Assert.Empty(adb.Sent);
+    }
+
     // Fold, 2026-12-31: a message of several lines typed in Google Messages asked for an agreement, though a line break is
     // pasted there, never pressed as Enter. Pasted in a terminal, it runs the line.
     [Theory]

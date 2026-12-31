@@ -51,8 +51,16 @@ public sealed record UiElement(
     // One of the replies Android suggests on a notification: pressed, it is sent.
     bool SuggestedReply = false,
     // All the text of the field is selected, as the phone helper reads it.
-    bool AllSelected = false
-);
+    bool AllSelected = false,
+    // The frames of what a scrolling container holds, when it says nothing and takes no press itself.
+    string Holds = ""
+)
+{
+    /// <summary>A finger there goes through: a sheet's container is as large as the screen, its sheet is not (Google Maps, whose
+    /// search field stands under it).</summary>
+    public bool LetsThrough(int x, int y) => Holds.Length > 0 && Holds.Split(' ').Select(ScreenParser.ParseBounds).All(b => x < b.Left || x >= b.Right || y < b.Top || y >= b.Bottom);
+    public bool IsAt(int x, int y) => x >= Left && x < Right && y >= Top && y < Bottom && !LetsThrough(x, y);
+}
 
 public static class ScreenParser
 {
@@ -190,7 +198,8 @@ public static class ScreenParser
                         top?.Attribute("package")?.Value is { } owner && owner != under ? owner : "",
                         parent is null || node.Elements("node").Any() || parent.Elements("node").Count() != 2 ? "" : parent.Attribute("bounds")?.Value ?? "",
                         node.Ancestors("node").Any(a => a.Attribute("resource-id")?.Value.Contains("smart_reply", StringComparison.Ordinal) == true),
-                        node.Attribute("all-selected")?.Value == "true"
+                        node.Attribute("all-selected")?.Value == "true",
+                        !scrollable || clickable || editable || node.Attribute("web") is not null || node.Attribute("long-clickable")?.Value == "true" || !string.IsNullOrWhiteSpace(text + desc) ? "" : string.Join(' ', node.Elements("node").Select(n => n.Attribute("bounds")?.Value ?? "").Where(b => b.Length > 0))
                     ));
                 }
             }
