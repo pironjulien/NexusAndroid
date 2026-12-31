@@ -45,6 +45,38 @@ public sealed partial class NativeEngine
         }
         return NativeSafety.Mask(string.Join('\n', output), personal, codes: false);
     }
+    /// <summary>The text of a web page: a code often stands a few lines away from the words that name it, or in a list under them, so
+    /// the lines around are judged together: three after such a line and one before, and on through a list of codes.</summary>
+    private static string CleanPage(string text)
+    {
+        static bool Names(string line)
+        {
+            var said = Regex.Replace(NativeSafety.Normalize(NativeSafety.WithoutSourceCode(line)), @"\bcodes? (?:postal|postaux|promo)\b|\b(?:postal|zip|area|qr|bar|promo|discount) codes?\b", " ");
+            return NativeSafety.HasCodeKeyword(said) || Regex.IsMatch(said, @"\bcodes?\b");
+        }
+        var lines = text.Split('\n');
+        var filled = Enumerable.Range(0, lines.Length).Where(i => !string.IsNullOrWhiteSpace(lines[i])).ToList();
+        var left = 0;
+        for (var at = 0; at < filled.Count; at++)
+        {
+            var line = NativeSafety.Mask(lines[filled[at]], true);
+            var names = Names(line);
+            var before = at + 1 < filled.Count && Names(lines[filled[at + 1]]);
+            if (names)
+                left = 4;
+            if (left > 0 || before)
+            {
+                var masked = NativeSafety.MaskCodes(line, context: true);
+                // Nothing but codes on it: the next line may hold more.
+                if (masked != line && !Regex.IsMatch(masked.Replace("[masked code]", "", StringComparison.Ordinal), @"\p{L}{3}"))
+                    left = Math.Max(left, 2);
+                line = masked;
+            }
+            left = Math.Max(0, left - 1);
+            lines[filled[at]] = line;
+        }
+        return NativeSafety.Mask(string.Join('\n', lines), true, codes: false);
+    }
     // Page text as it reads: the default encoder writes every accented or non-Latin letter as \uXXXX, six characters
     // for one, inside a text the agent reads as is.
     private static readonly JsonSerializerOptions Readable = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -186,7 +218,7 @@ public sealed partial class NativeEngine
         static string Short(string text) => text.Length > 200 ? text[..200] + "…" : text;
         string Rows()
         {
-            var rows = tabs.Select((t, i) => $"[{i + 1}] {t.Package}{(t.Package == front ? " (in front)" : "")} · " + (ProtectedSite(Str(t.Tab, "url")) ? "[protected site, not read]" : $"{Short(CleanAdvancedText(Str(t.Tab, "title"), true))} · {Short(NativeSafety.Mask(Str(t.Tab, "url"), true))}")).ToList();
+            var rows = tabs.Select((t, i) => $"[{i + 1}] {t.Package}{(t.Package == front ? " (in front)" : "")} · " + (ProtectedSite(Str(t.Tab, "url")) ? "[protected site, not read]" : $"{Short(CleanPage(Str(t.Tab, "title")))} · {Short(NativeSafety.Mask(Str(t.Tab, "url"), true))}")).ToList();
             var used = 0;
             var kept = rows.TakeWhile(r => (used += r.Length + 1) <= TextBudget).ToList();
             return string.Join('\n', kept) + (kept.Count < rows.Count ? $"\n… {rows.Count - kept.Count} more tabs not shown" : "")
@@ -247,8 +279,8 @@ public sealed partial class NativeEngine
                 var value = result["result"]?["result"]?["value"]?.AsObject() ?? throw new IOException("Page read failed");
                 if (ProtectedSite(Str(value, "url")))
                     throw new InvalidOperationException("Page moved to a protected or unidentified site; nothing returned");
-                var text = CleanAdvancedText(Str(value, "text"), true);
-                var title = CleanAdvancedText(Str(value, "title"), true);
+                var text = CleanPage(Str(value, "text"));
+                var title = CleanPage(Str(value, "title"));
                 var address = NativeSafety.Mask(Str(value, "url"), true);
                 var filter = Str(args, "query");
                 if (filter.Length > 0)
@@ -263,7 +295,7 @@ public sealed partial class NativeEngine
                 if (value["links"] is JsonArray rawLinks)
                     foreach (var link in rawLinks.OfType<JsonArray>().Where(l => l.Count >= 2 && !l[1]!.ToString().StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)).Take(60))
                     {
-                        var row = new JsonArray(CleanAdvancedText(link[0]?.ToString() ?? "", true), NativeSafety.Mask(link[1]?.ToString() ?? "", true));
+                        var row = new JsonArray(CleanPage(link[0]?.ToString() ?? ""), NativeSafety.Mask(link[1]?.ToString() ?? "", true));
                         room -= row.ToJsonString(Readable).Length + 1;
                         if (room < 0)
                             break;
@@ -363,8 +395,10 @@ public sealed partial class NativeEngine
         var document = XDocument.Parse(screen.Xml);
         var packages = document.Descendants("node").Select(n => n.Attribute("package")?.Value ?? "").Where(p => p.Length > 0).Append(package).ToHashSet();
         var activity = Shell("dumpsys", "activity", "activities");
-        // The user's screen comes first; an app of a background screen is not what was looked at.
-        if (Regex.Match(activity, @"(?ms)^Display #0\b.*?(?=^Display #|\z)") is { Success: true } theirs)
+        // On a background screen, its own state names the activity; else the section of the user's screen, whatever the order.
+        if (hidden)
+            activity = "topResumedActivity " + Regex.Match(screen.State, @"mFocusedApp=[^\r\n]*").Value;
+        else if (Regex.Match(activity, @"(?ms)^Display #0\b.*?(?=^Display #|\z)") is { Success: true } theirs)
             activity = theirs.Value;
         var component = Regex.Match(activity, @"topResumedActivity[^\r\n]*?\s([\w.]+/[\w.$]+)").Groups[1].Value;
         if (component.Length > 0)

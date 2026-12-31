@@ -142,7 +142,7 @@ public sealed partial class NativeEngine
             }
             var own = lastInput;
             var state = ReadAwakeState();
-            if (AwakeMatches(state) && state[nameof(last)]?.GetValue<double>() is double lastSeconds)
+            if (AwakeMatches(state) && state["input"]?.GetValue<double>() is double lastSeconds)
                 own = DateTimeOffset.FromUnixTimeMilliseconds((long)(lastSeconds * 1000)) > own ? DateTimeOffset.FromUnixTimeMilliseconds((long)(lastSeconds * 1000)) : own;
             // The agent looked at the screen after the user's last touch: it acts on what it saw, so only a live touch
             // (3 s) holds it. Otherwise the user may be reading what the agent has not seen: 15 s.
@@ -211,6 +211,14 @@ public sealed partial class NativeEngine
     /// lock screen, whatever is sent, until the phone is uncovered.</summary>
     private static bool Covered(NativeScreen screen) => Locked(screen) && screen.Xml.Contains("com.android.systemui:id/unintentional_", StringComparison.Ordinal);
     private const string CoveredReason = "The phone is in a pocket, face down or covered: its protection against accidental touches hides the screen. Ask the user to uncover it";
+    /// <summary>When an input was last really sent, for the other engines of the PC: a look keeps the screen on too, but is no touch that
+    /// the phone would tell, and must not hide one of the user's.</summary>
+    private void NoteInput(JsonObject state)
+    {
+        var sent = lastInput.ToUnixTimeMilliseconds() / 1000.0;
+        if (sent > (state["input"]?.GetValue<double>() ?? 0))
+            state["input"] = sent;
+    }
     private void KeepScreenAwake(NativeScreen screen)
     {
         if (hidden || Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE") == "0" || Locked(screen))
@@ -224,6 +232,7 @@ public sealed partial class NativeEngine
             {
                 var used = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
                 state[nameof(last)] = used;
+                NoteInput(state);
                 state["poked"] = used;
                 WriteAwakeState(state);
                 awakeTimer?.Change(TimeSpan.FromSeconds(AwakeIdle), Timeout.InfiniteTimeSpan);
@@ -250,6 +259,7 @@ public sealed partial class NativeEngine
             state["raised"] = current;
             state["raising"] = RaisedTimeout;
             state[nameof(last)] = now;
+            NoteInput(state);
             state["poked"] = now;
             state["pid"] = Environment.ProcessId;
             state["serial"] = adb.SelectedSerial;
@@ -413,6 +423,7 @@ public sealed partial class NativeEngine
         {
             Shell("input", "keyevent", "KEYCODE_WAKEUP");
             lastInput = DateTimeOffset.UtcNow;
+            NoteInput(state);
             state["poked"] = now;
         }
         state[nameof(last)] = now;

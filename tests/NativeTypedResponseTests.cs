@@ -40,9 +40,9 @@ public sealed class NativeTypedResponseTests
         ["info"] = "7d99f7efa32ebbc7eb3ae79c397c41b2355612a265c8922a437e0db7de614f18",
         ["settings"] = "6382efe4845ef85fba101b9bbcaa90aa25bb5d4d9709a117de4eb0c24d81df0d",
         ["functions"] = "a4ce35eff685ec003ed5e4906f10598f8bf1442d1ae6ca37b074afdaecbed3ec",
-        ["web"] = "2fe5a7b72fd5df1a6669ab5acc5e484dbf06e390cbed2693c5d43f81f317be3c",
+        ["web"] = "2384de364f62ecd34536018a9a93e8f8abd72652931bc3069e85da0b0ccfbb69",
         ["apps"] = "71207c5a942cb2e068dd918ed0f95075401d52f3dce45c6e47cb75cce3c272a2",
-        ["map"] = "d87234e167de8866a3a383f77ef6fa485de24f66218b4cf0f07c4864cda89e54",
+        ["map"] = "6f419dcca4894104181fbccafcfa44f90594cfec4d3c9ae91b5e150539e1d75a",
         ["phone"] = "626789b3a61210943eb40086d478b9f45c76c5b49f5c2158562258b686e81248",
         ["checkup"] = "3cdb88cf8c80eab944d9b38533b4ba070a949e55237d972b2e2d540c497ce031",
     };

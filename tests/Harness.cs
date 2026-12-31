@@ -26,6 +26,8 @@ internal static class TestPaths
         Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "0");
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_ADB_DOWNLOAD", "0");
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_ADB_SOCKET", "0");  // the adb server of this PC is never spoken to
+        // Dates of a fixed year stay without it whatever day the tests run.
+        NativeEngine.Today = () => new DateTime(2026, 12, 31);
         Directory.CreateDirectory(Root);
         Directory.CreateDirectory(Transfers);
     }

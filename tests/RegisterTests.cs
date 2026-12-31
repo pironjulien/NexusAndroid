@@ -81,6 +81,36 @@ public sealed class RegisterTests : IDisposable
     // ------------------------------------------------------------------ scenarios
 
     [Fact]
+    public void CodexKeepsWhatTheUserAddedAndEveryTableOfTheirs()
+    {
+        var folder = Path.Join(Register.Home, ".codex");
+        Directory.CreateDirectory(folder);
+        var file = Path.Join(folder, "config.toml");
+        const string hook = "[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = \"check\"\n";
+        File.WriteAllText(file, $"[[hooks.PreToolUse]]\nmatcher = \"a\"\n{hook}[[hooks.PreToolUse]]\nmatcher = \"b\"\n{hook}[mcp_servers.nexus-android]\ncommand = 'C:\\old\\NexusAndroid.exe'\nargs = [\n  \"--mcp\",\n]\nenabled = false\n[mcp_servers.nexus-android.env]\nNEXUS_JOURNAL = \"0\"\n");
+        Assert.Equal("declared", Register.Codex());
+        var text = File.ReadAllText(file);
+        Assert.Equal(2, text.Split(hook).Length - 1);
+        Assert.Contains("args = [\"--mcp\"]\nstartup_timeout_sec = 60\nenabled = false\n", text);
+        Assert.Contains("[mcp_servers.nexus-android.env]\nNEXUS_JOURNAL = \"0\"", text);
+        Assert.DoesNotContain("\n]", text);
+        Assert.Equal("already declared", Register.Codex());
+    }
+
+    [Fact]
+    public void WhatTheUserAddedToOurEntryOutlivesAnUpdate()
+    {
+        var file = Path.Join(Register.Home, "user-entry.json");
+        File.WriteAllText(file, """{"mcpServers": {"nexus-android": {"command": "C:\\old\\NexusAndroid.exe", "args": ["--mcp"], "env": {"NEXUS_JOURNAL": "0"}, "disabled": true}}}""");
+        Assert.Equal("declared", Register.SetJsonServer(file, Register.Entry()));
+        var entry = JsonNode.Parse(File.ReadAllText(file))!["mcpServers"]!["nexus-android"]!;
+        Assert.Equal("0", entry["env"]!["NEXUS_JOURNAL"]!.ToString());
+        Assert.True(entry["disabled"]!.GetValue<bool>());
+        Assert.Equal(Register.Command, entry["command"]!.ToString());
+        Assert.Equal("already declared", Register.SetJsonServer(file, Register.Entry()));
+    }
+
+    [Fact]
     public void NothingInstalled()
     {
         Assert.Empty(Register.DeclareAll());

@@ -18,7 +18,7 @@ Take the route that does the whole job, then, among those, the least visible one
 `files`, `functions`, `settings`, `web`...), else the app in the background (default), else the user's screen
 (`screen="phone"`), when they ask to see it, when a fingerprint or a code is needed, or when an app refuses the background.
 The answer says where you are: `background screen (the user does not see it)`. When it names the screen (`b1a2b3`), give
-`screen="b1a2b3"` to every `look`, `act` and `launch` of the same work: other conversations have theirs.
+`screen="b1a2b3"` to every `look`, `act`, `launch`, `web` and `map` of the same work: other conversations have theirs.
 - It works with the phone asleep and locked, and while the user is using it: do not wake, unlock or wait.
 - It is the user's own app, with its tabs and its place: what they left half-written there is theirs, do not erase it. The app
   they have in front is refused: try later.

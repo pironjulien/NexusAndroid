@@ -292,4 +292,75 @@ public sealed partial class ActReportTests
         Assert.Contains("✓ tap: 3 of 3 changed", Act(whole, steps));
         Assert.Equal(3, all.Sent.Count());
     }
+
+    private sealed class Restored(Action undo) : IDisposable
+    {
+        public void Dispose() => undo();
+    }
+
+    [Fact]
+    public void ALookNeverPassesForOurOwnTouch()
+    {
+        // Our tap raises the screen timeout; the agent looks; the user then touches the phone, 0.6 s after that look: held for them.
+        var kept = Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE");
+        Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", null);
+        using var back = new Restored(() => Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", kept));
+        var touched = false;
+        var (engine, phone, adb, _) = Start((_, _) => Screen(Open) with { Idle = touched ? 0.4 : 60, ReadAt = DateTimeOffset.UtcNow });
+        Act(engine, """[{"do": "tap", "target": "Open"}]""");
+        Thread.Sleep(1200);
+        Look(engine);
+        Thread.Sleep(600);
+        touched = true;
+        adb.Idle = "lastUserActivityTime=1 (60000 ms ago)";
+        adb.Commands.Clear();
+        Act(engine, """[{"do": "tap", "target": "Open"}]""");
+        Assert.Contains(adb.Commands, c => c.Contains("lastUserActivityTime", StringComparison.Ordinal));  // asked again: it waited
+        Assert.True(phone.Inputs > 0);
+    }
+
+    [Fact]
+    public void AStopWhileTheEffectIsReadSaysThatTheGestureLeft()
+    {
+        var stopped = false;
+        var (engine, phone, _, _) = Start((inputs, _) =>
+        {
+            if (inputs == 0 || stopped)
+                return Screen(Open);
+            stopped = true;
+            throw new NativeSafety.EmergencyStop("Emergency stop requested");
+        });
+        var report = Act(engine, """[{"do": "tap", "target": "Open"}]""");
+        Assert.Contains("? tap: sent", report);
+        Assert.Contains("Emergency stop requested", report);
+        Assert.Equal(1, phone.Inputs);
+    }
+
+    [Fact]
+    public void ACaptureSaysWhenItsCodesCouldNotAllBeMasked()
+    {
+        var picture = ImageChain.EncodePng(PixelBuffer.CreateSyntheticScreen(1080, 1920));
+        var (engine, _, adb, _) = Start((_, _) => Screen(Open) with { Image = picture });
+        adb.Answer = c => c == "dumpsys window" ? Windows.Behind($"mCurrentFocus=Window{{1 u0 {App}/.Main}}") : null;
+        engine.OcrReader = _ => throw new IOException("No Windows OCR language installed");
+        var saved = Text(engine.Execute("capture", new JsonObject { ["action"] = "screenshot", ["unmasked"] = true, ["dest"] = TestPaths.Transfers, ["confirm"] = true }));
+        Assert.Contains("codes NOT all masked: Windows OCR unavailable", saved);
+        engine.OcrReader = _ => [];
+        Assert.Contains("(codes masked)", Text(engine.Execute("capture", new JsonObject { ["action"] = "screenshot", ["dest"] = TestPaths.Transfers, ["confirm"] = true })));
+    }
+
+    [Fact]
+    public void AStopBetweenTwoNotchesSaysThatOneLeft()
+    {
+        // The screen is read again after the first notch: the stop comes there.
+        var (engine, phone, _, _) = Start((inputs, _) => inputs == 0 ? Screen(Page, Rows(0)) : throw new NativeSafety.EmergencyStop("Emergency stop requested"));
+        string report;
+        try
+        {
+            report = Act(engine, """[{"do": "scroll", "amount": 3}]""", "none");
+        }
+        catch (NativeSafety.EmergencyStop e) { report = e.Message; }
+        Assert.Contains("? scroll: sent", report);
+        Assert.Equal(1, phone.Inputs);
+    }
 }

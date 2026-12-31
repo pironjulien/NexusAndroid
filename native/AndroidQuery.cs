@@ -200,6 +200,26 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             catch (SocketException) {/* stale forward: try the next one */}
         }
         port = 0;
+        // A link that dropped takes its forwards along, not the helper: the one still running keeps the background screens.
+        foreach (Match running in Regex.Matches(adb.Shell("pgrep -af '[N]exusQuery nexus-query-' || true"), "(?m)" + Prefix + "-([0-9a-f]{32}) \\d+ \\1\\s*$"))
+        {
+            token = running.Groups[1].Value;
+            port = int.Parse(adb.RunAdb("forward tcp:0 localabstract:" + Prefix + "-" + token).Stdout.Trim(), CultureInfo.InvariantCulture);
+            try
+            {
+                Request();
+                return;
+            }
+            catch (Exception e) when (e is IOException or SocketException)
+            {
+                try
+                {
+                    adb.RunAdb("forward --remove tcp:" + port);
+                }
+                catch (Exception gone) when (gone is IOException or InvalidOperationException or TimeoutException) {/* already gone */}
+            }
+        }
+        port = 0;
         var local = LocalHelper(HelperFolder);
         var remote = "/data/local/tmp/" + Prefix + ".dex";
         adb.RunAdb($"push \"{local}\" {remote}");

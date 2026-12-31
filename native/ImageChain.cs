@@ -407,6 +407,17 @@ public static class ImageChain
         return true;
     }
 
+    /// <summary>Nothing but black between the system bars: a protected window, whose capture Android leaves empty.</summary>
+    internal static bool Black(byte[] encoded)
+    {
+        var image = Decode(encoded);
+        for (var y = image.Height / 10; y < image.Height * 9 / 10; y += 3)
+            for (var at = y * image.Width * 4; at < (y + 1) * image.Width * 4; at += 12)
+                if ((image.Bgra[at] | image.Bgra[at + 1] | image.Bgra[at + 2]) != 0)
+                    return false;
+        return true;
+    }
+
     public static PixelBuffer Decode(ReadOnlySpan<byte> imageBytes) => GdiPlusInterop.DecodeImage(imageBytes);
 
     /// <summary>

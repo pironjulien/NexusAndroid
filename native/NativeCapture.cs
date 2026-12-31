@@ -204,8 +204,11 @@ public sealed partial class NativeEngine
     /// or a transition has no "package/" in mCurrentFocus, and mFocusedApp still names the app behind it), and every app with a
     /// window on the screen, since the other half of a split screen, a floating window or picture-in-picture has no focus.
     /// Null when either cannot be read.</summary>
-    internal static HashSet<string>? FilmedApps(string dump)
+    /// <param name="unseen">The displays of the background screens: nobody sees them, no video shows them.</param>
+    internal static HashSet<string>? FilmedApps(string dump, IReadOnlyCollection<string>? unseen = null)
     {
+        if (unseen is { Count: > 0 })
+            dump = Regex.Replace(dump, @"(?ms)^  Display: mDisplayId=(\d+)\b.*?(?=^  Display: mDisplayId=|^WINDOW MANAGER |^  Window #|\z)", m => unseen.Contains(m.Groups[1].Value) ? "" : m.Value);
         var apps = Regex.Matches(dump, @"(?:mCurrentFocus|mFocusedApp)=[^\r\n]*?\s([\w.]+)/").Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
         if (apps.Count == 0)
             return null;
@@ -219,6 +222,8 @@ public sealed partial class NativeEngine
         {
             // An empty line ends the list: what follows the last window is about others.
             var window = Regex.Split(block, @"\n\r?\n")[0];
+            if (unseen?.Contains(Regex.Match(window, @"\smDisplayId=(\d+)").Groups[1].Value) == true)
+                continue;
             var package = Regex.Match(window, @"\spackage=([\w.]+)");
             var shown = Regex.Matches(window, @"\b(?:isOnScreen|isVisible)=(true|false)");
             // Android 8.0 writes neither.
@@ -243,6 +248,12 @@ public sealed partial class NativeEngine
         bool Large(string window) => Regex.Match(window, @"Requested w=(\d+) h=(\d+)") is not { Success: true } size
             || !displays.TryGetValue(Regex.Match(window, @"\smDisplayId=(\d+)").Groups[1].Value, out var screen)
             || Side(size.Groups[1]) * Side(size.Groups[2]) >= 0.25 * screen;
+    }
+    /// <summary>The background screens among the displays of this dump, by the name the helper gives them. Any other display counts.</summary>
+    private List<string> Unseen(string dump, int timeoutMs)
+    {
+        var others = Regex.Matches(dump, @"(?m)^  Display: mDisplayId=(\d+)").Select(m => m.Groups[1].Value).Where(id => id is not ("0" or "1")).ToHashSet();
+        return others.Count == 0 ? [] : Regex.Matches(adb.Shell("dumpsys display", timeoutMs), @"""nexus-hidden"", displayId (\d+)").Select(m => m.Groups[1].Value).Where(others.Contains).Distinct().ToList();
     }
     private void ObserveRecording(NativeScreen screen)
     {
@@ -329,7 +340,8 @@ public sealed partial class NativeEngine
                 HashSet<string>? apps = null;
                 try
                 {
-                    apps = FilmedApps(adb.Shell("dumpsys window", 5000));
+                    var dump = adb.Shell("dumpsys window", 5000);
+                    apps = FilmedApps(dump, Unseen(dump, 5000));
                 }
                 catch (TimeoutException) {/* asked below, like a list that cannot be read */}
                 if (apps is null)
@@ -348,16 +360,17 @@ public sealed partial class NativeEngine
             Directory.CreateDirectory(folder);
             var name = CaptureName(Str(args, "name"), false);
             var boxes = elements.Where(Sensitive).Select(e => (e.Left, e.Top, e.Right, e.Bottom)).ToList();
+            var unmasked = elements.All(e => e.Window > 0) ? "the screen could not be read" : "";
             try
             {
                 boxes.AddRange(DrawnSecrets(screen.Image, elements).Boxes);
             }
-            catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { if (!Bool(args, "unmasked")) throw new IOException("OCR unavailable: unmasked=true only on explicit agreement to save a capture without drawn-code masking", e); }
+            catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { if (!Bool(args, "unmasked")) throw new IOException("OCR unavailable: unmasked=true only on explicit agreement to save a capture without drawn-code masking", e); unmasked = "Windows OCR unavailable"; }
             var image = ImageChain.ProcessEncodedImage(screen.Image, maxEdge: 16384, maxBytes: 64 * 1024 * 1024, preferredLosslessFormat: "png", maxRawPixels: 64 * 1024 * 1024, blackouts: boxes);
             var bytes = Path.GetExtension(name).ToLowerInvariant() is ".jpg" or ".jpeg" ? ImageChain.EncodeLossyJpeg(ImageChain.Decode(image.Bytes), 90) : image.Bytes;
             var target = FreePath(NativeSafety.PcPath(Path.Join(folder, name), Bool(args, "confirm")));
             File.WriteAllBytes(target, bytes);
-            return Text("Screenshot saved (codes masked): " + target, new JsonObject { ["path"] = target });
+            return Text("Screenshot saved (" + (unmasked.Length > 0 ? "codes NOT all masked: " + unmasked : "codes masked") + "): " + target + (ImageChain.Black(screen.Image) ? "\n" + BlackImage : ""), new JsonObject { ["path"] = target });
         }
         if (action != "start")
             throw new ArgumentException("Unknown capture action");
@@ -386,7 +399,8 @@ public sealed partial class NativeEngine
         if (Locked(screen) || !LockKnown(screen) || ProtectedShown(screen, stateDevice).Count > 0)
             throw new InvalidOperationException("Foreground changed to a locked or protected screen; no video started");
         // The watch would refuse at its first read what these windows show: said here instead of recorded, then erased.
-        var filmed = FilmedApps(adb.Shell("dumpsys window", 5000)) ?? throw new InvalidOperationException("The apps shown on the phone cannot be read, so a protected one would not be seen: no video started");
+        var windows = adb.Shell("dumpsys window", 5000);
+        var filmed = FilmedApps(windows, Unseen(windows, 5000)) ?? throw new InvalidOperationException("The apps shown on the phone cannot be read, so a protected one would not be seen: no video started");
         if (ProtectedAmong(filmed, stateDevice) is { } unsafeApp)
             throw new InvalidOperationException($"Video of protected apps and sites refused: {unsafeApp} is on the screen, or just leaving it. No video started");
         video = recorder(videoRemote, seconds, screen);
@@ -422,7 +436,7 @@ public sealed partial class NativeEngine
                     var state = adb.Shell("dumpsys window", (int)Math.Clamp(VideoBlindMs - Blind(), 500, 3000));
                     if (!Filming(running, hold))
                         break;
-                    var apps = FilmedApps(state);
+                    var apps = FilmedApps(state, Unseen(state, 3000));
                     if (apps is null)
                     {
                         hold.Refuse(VideoRefusal.Unreadable);

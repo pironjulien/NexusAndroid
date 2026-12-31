@@ -269,6 +269,7 @@ public partial class AdbClient
             proofSerial = "";
             proofHardware = "";
             SelectedSerial = null;
+            dropped = stale is not null;
             selectedExplicitly = false;
             absentUntil = 0;
             if (stale is not null && IsWirelessSerial(stale))

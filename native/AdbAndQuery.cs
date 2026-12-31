@@ -86,7 +86,23 @@ public partial class AdbClient
             return known is not null && File.Exists(known) ? known : (foundAdb = FindAdb()) ?? "adb.exe";
         }
     }
-    public string? SelectedSerial { get; set; }
+    public string? SelectedSerial
+    {
+        get;
+        set
+        {
+            field = value;
+            dropped &= value is null;
+        }
+    }
+    // The phone in use was lost and none has been selected since: left to itself, adb.exe would hand the rest of the call to whichever
+    // other device is plugged in.
+    private bool dropped;
+    private void NotToAnother()
+    {
+        if (dropped && string.IsNullOrEmpty(SelectedSerial))
+            throw new IOException("Link to the phone lost: nothing sent");
+    }
     public string ConnectionStatePath { get; }
     /// <summary>The adb server spoken to directly, null to run adb.exe for everything. Never set for an adb given by the
     /// caller, nor for a NEXUS_ANDROID_ADB that is not a Platform Tools copy sharing that server: such a program is
@@ -359,6 +375,7 @@ public partial class AdbClient
 
     public virtual byte[] ExecOut(string command, int timeoutMs = 15000)
     {
+        NotToAnother();
         if (Server is { } server && SelectedSerial is { Length: > 0 } serial && AdbServer.Takes(command)
             && NotingLoss(() => OnServer(token => server.ExecAsync(serial, command, token), timeoutMs)) is { } answer)
             return answer.ExitCode == 0 ? answer.Output : throw new AdbReadFailure(answer.ExitCode, Encoding.UTF8.GetString(answer.Error));
@@ -394,6 +411,7 @@ public partial class AdbClient
 
     public virtual string Shell(string command, int timeoutMs = 15000)
     {
+        NotToAnother();
         if (NotingLoss(() => ServerShell(SelectedSerial, command, timeoutMs)) is { } answer)
             return answer;
         // One argument, escaped for Windows by the runtime: adb.exe hands the phone's shell the command as written. Passed

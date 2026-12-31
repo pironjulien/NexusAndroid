@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-31
+
+### Fixed
+- `web`: a code is masked when it stands a few lines away from the words that name it, in a list (backup codes) or made of letters and digits.
+  It was given in clear.
+- A look no longer passes for the agent's own touch: a gesture on the user's screen could leave while they had the phone in hand.
+- `[N]`: a number never passes to another row that the answer does not show (`query`, image alone). It could press that row.
+- `act`: a routine names a row by its text when several share its id, instead of an id that cannot be replayed or names another row.
+- `act`: the name of who wrote (`sender`) no longer passes for a Send button, which asked for an agreement to open a mail.
+- `act`: a gesture sent just before the emergency stop is told as sent, effect unknown, instead of failed.
+- Background screen: a link that drops no longer closes it with its apps; a service that restarts gives back what its sessions had open;
+  another version of the phone helper asks for the apps back before it takes over.
+- `web` and `map` (`note`) follow the background screen, and take its name (`screen`). `web` failed after a `launch` in Claude Code, and
+  `note` kept the page the user had in front.
+- `capture`: a banking app open on a background screen no longer ends the video of the user's screen nor blocks a screenshot.
+- `capture` and `look` say when an image is black because the app forbids captures, and `capture` when codes could not all be masked.
+- `notifications`: an indented line in the text of one no longer hides those after it.
+- `messages`, `notifications`, `info`: a date of another year says its year. `messages` finds a number that is in no address book.
+- `settings`: Wi-Fi turned off by the airplane mode reads off.
+- After a lost link, the rest of the call never goes to another device plugged into the PC.
+- Setup and updates keep what the user added to the entry of an AI app (`env`, `disabled`). Setup started from the stable launcher works for
+  the installed version, which the clean-up no longer removes.
+
 ## [1.6.1] - 2026-12-31
 
 ### Fixed
@@ -2477,7 +2500,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.5...v1.6.0
 [1.5.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.4...v1.5.5

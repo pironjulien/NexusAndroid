@@ -9,6 +9,8 @@
 //   screen <name> none|full                                  same answer as `screen`
 //   input <name> tap|swipe|scroll|draganddrop|pinch|keyevent|keycombination <numbers or keys>
 //   type <name> <package> <expected content> <text>          same as `type`
+//   closeall -                                               the same for all, and waits for it: before another copy of the
+//                                                            helper takes over
 //   close <name>                                             closes it: its apps go back behind the user's screen, still open
 // Errors the PC understands: "unsupported:" (no hidden screen on this phone), "in-use:" (the user has
 // this app in front, or "in-use elsewhere:", another conversation has it), "closed:" (no such screen any more), "asleep:" (nothing sent: Android drops touches while the
@@ -114,6 +116,16 @@ final class HiddenScreen {
             NexusQuery.lastScreen = System.currentTimeMillis();
             HiddenScreen screen = OPEN.get(argv[2]);
             try {
+                if ("closeall".equals(argv[1])) {
+                    for (String open : new ArrayList<>(OPEN.keySet())) {
+                        OPEN.remove(open).close();
+                    }
+                    for (long end = SystemClock.uptimeMillis() + CLOSE_WAIT_MS + CLOSE_REST_MS;
+                            CLOSING.get() > 0 && SystemClock.uptimeMillis() < end; ) {
+                        SystemClock.sleep(50);
+                    }
+                    return NexusQuery.empty();
+                }
                 if ("close".equals(argv[1])) {
                     if (screen != null) {
                         OPEN.remove(argv[2]);

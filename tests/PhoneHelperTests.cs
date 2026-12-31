@@ -25,6 +25,8 @@ public sealed class PhoneHelperTests : IDisposable
         private string launched = "", token = "";
         public string Current = "", Listing = "";
         public int PushesLost, Launches;
+        /// <summary>What the phone lists of the helpers still running there.</summary>
+        public string Running = "", Relinked = "";
         public readonly List<string> Commands = [];
         public override DeviceInfo? PickDevice() => new(SelectedSerial = Current, "device", "Fixture", true);
         public override (string Stdout, string Stderr) RunAdb(string arguments, int timeoutMs = 15000)
@@ -36,10 +38,12 @@ public sealed class PhoneHelperTests : IDisposable
                 throw new IOException("adb: error: failed to copy: device offline");
             if (arguments.StartsWith("forward --remove tcp:", StringComparison.Ordinal))
                 Listing = string.Join('\n', Listing.Split('\n').Where(line => !line.Contains(arguments[17..] + " ", StringComparison.Ordinal)));
-            return arguments.StartsWith("forward tcp:0 ", StringComparison.Ordinal) ? (Forward(Current, launched, token).ToString(CultureInfo.InvariantCulture), "") : ("", "");
+            return arguments.StartsWith("forward tcp:0 ", StringComparison.Ordinal) ? (Forward(Current, launched, Relinked.Length > 0 ? Relinked : token).ToString(CultureInfo.InvariantCulture), "") : ("", "");
         }
         public override string Shell(string command, int timeoutMs = 15000)
         {
+            if (command.Contains("pgrep", StringComparison.Ordinal))
+                return Running;
             var start = Regex.Match(command, @"NexusQuery (\S+) 600 ([0-9a-f]{32})");
             (launched, token) = (start.Groups[1].Value, start.Groups[2].Value);
             Launches++;
@@ -107,6 +111,19 @@ public sealed class PhoneHelperTests : IDisposable
         // Its own helper is still adopted, without another start.
         Assert.EndsWith("refused: 110.0.0.5:5555", Answering("110.0.0.5:5555"));
         Assert.Equal(2, adb.Launches);
+    }
+
+    [Fact]
+    public void AHelperThatOutlivedItsLinkIsFoundAgainNotReplaced()
+    {
+        Answering("PHONE-A");
+        var name = Regex.Match(adb.Listing, @"localabstract:(nexus-query-[0-9a-f]{12}-([0-9a-f]{32}))");
+        // The Wi-Fi link dropped: its forwards are gone and the phone comes back at another address.
+        adb.Listing = "";
+        adb.Running = $"20143 app_process / NexusQuery {name.Groups[1].Value} 600 {name.Groups[2].Value}\r\n";
+        adb.Relinked = name.Groups[2].Value;
+        Assert.EndsWith("refused: PHONE-A2", Answering("PHONE-A2"));
+        Assert.Equal(1, adb.Launches);
     }
 
     [Fact]

@@ -363,4 +363,21 @@ public sealed class HiddenScreenTests
         Assert.StartsWith("draganddrop 100 150 100 950", Hidden(result)[^1]);
         UserLeftAlone(result);
     }
+
+    [Fact]
+    public void WebAndMapNoteFollowTheScreenOfTheirConversation()
+    {
+        var phone = Phone(new() { ["xml"] = Page(Node("Unseen row", 100)) });
+        phone["state"] = "mWakefulness=Awake\nisKeyguardShowing=false\nmCurrentFocus=Window{user u0 com.example.chat/.Main}";
+        var desk = new Desk(phone);
+        var name = System.Text.RegularExpressions.Regex.Match(desk.Call("stateless-claude", "launch", Launch), "screen=\"(b[0-9a-f]{6})\"").Groups[1].Value;
+        Assert.Contains("Which screen?", desk.Call("stateless-claude", "web", "{}"));
+        // Neither the list of tabs nor a numbered tab is on a screen.
+        Assert.DoesNotContain("Which screen?", desk.Call("stateless-claude", "web", """{"action": "tabs"}"""));
+        Assert.DoesNotContain("Which screen?", desk.Call("stateless-claude", "web", "{\"screen\": \"" + name + "\"}"));
+        // The page of the agent, never the chat the user has in front.
+        var noted = desk.Call("s1", "launch", Launch) + desk.Call("s1", "map", """{"action": "note", "path": "Settings > Example"}""");
+        Assert.DoesNotContain("example.chat", noted);
+        Assert.Contains("noted", noted);
+    }
 }

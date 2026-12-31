@@ -20,7 +20,7 @@ namespace NexusAndroid;
 internal static partial class OldVersions
 {
     /// <summary>Folders holding versions: get.ps1's releases\&lt;version&gt;, install.ps1's native\&lt;fingerprint&gt;.</summary>
-    private static readonly string[] Roots = ["releases", "native"];
+    internal static readonly string[] Roots = ["releases", "native"];
 
     /// <summary>A folder younger than this stays: an install in progress, engine.txt not yet pointing to it.</summary>
     internal static readonly TimeSpan Fresh = TimeSpan.FromHours(1);
@@ -66,6 +66,9 @@ internal static partial class OldVersions
         if (!Same(recorded, running))
             return removed;
         var keep = Path.GetDirectoryName(Path.GetFullPath(running))!;
+        // The stable launcher is no version: which one it stands for is not told, so none is old.
+        if (!Roots.Any(root => Same(Path.GetDirectoryName(keep) ?? "", Path.Join(state, root))))
+            return removed;
         var retired = Folders(state, "retired-*");
         var old = Roots.SelectMany(root => Folders(Path.Join(state, root), "*"))
             .Where(folder => !Same(folder, keep) && now - Directory.GetCreationTimeUtc(folder) >= Fresh).ToList();

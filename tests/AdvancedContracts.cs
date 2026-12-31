@@ -138,7 +138,7 @@ internal static class AdvancedContracts
         });
         Test("Web query runs after masking and cannot reveal masked-line membership", () =>
         {
-            using var page = new DevToolsFixture("https://example.org/article", "https://example.org/article", "Contact fixtureperson@example.org\nVotre code :\n482913\nPublic value 1889");
+            using var page = new DevToolsFixture("https://example.org/article", "https://example.org/article", "Contact fixtureperson@example.org\nVotre code :\n482913\nSome text\nMore text\nPublic value 1889");
             adb.Port = page.Port;
             foreach (var secret in new[] { "fixtureperson", "482913" })
                 Check(Text(engine.Execute("web", new JsonObject { ["tab"] = 1, ["query"] = secret })) == "com.android.chrome · Fixture article\nhttps://example.org/article\n(no line matches the query)", "masked query inferred secret line");

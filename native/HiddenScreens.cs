@@ -23,9 +23,9 @@ public sealed partial class NativeEngine
     private readonly Dictionary<string, DateTimeOffset> hiddenWritten = [];
     // An app started while the phone sleeps takes longer to draw its first page.
     private const int HiddenArrivalSeconds = 10;
-    private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to every look, act and launch of this work" : " · background screen (the user does not see it)";
+    private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to every look, act, launch, web and map of this work" : " · background screen (the user does not see it)";
     /// <summary>The same, in the words of an answer that may come without a view.</summary>
-    private string HiddenGiven => hidden && hiddenId.Length > 0 ? $" Give screen=\"{hiddenId}\" to every look, act and launch of this work." : "";
+    private string HiddenGiven => hidden && hiddenId.Length > 0 ? $" Give screen=\"{hiddenId}\" to every look, act, launch, web and map of this work." : "";
     private static bool Stateless => NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) == true;
     private string HiddenBase => (NativeSafety.Session.Value ?? "stdio") + "\0" + stateDevice;
     private string HiddenKey => HiddenBase + (hiddenId.Length > 0 ? "\0" + hiddenId : "");
@@ -83,7 +83,9 @@ public sealed partial class NativeEngine
     {
         // map(action="open") opens a page as launch does; web reads the page of the app one works in.
         var opens = tool is "launch" or "draft" || tool is "map" or "phone_map" && Str(args, "action") == "open";
-        if (!opens && tool is not ("look" or "act" or "web"))
+        // map(action="note") keeps the page the agent is showing. A tab named by its number, or the list of tabs, is on no screen.
+        var notes = tool is "map" or "phone_map" && Str(args, "action") == "note";
+        if (!opens && !notes && tool is not ("look" or "act" or "web") || tool == "web" && (Str(args, "action") == "tabs" || args["tab"] is not null))
             return false;
         var asked = Str(args, "screen");
         if (asked is not ("" or "background" or "phone") && !System.Text.RegularExpressions.Regex.IsMatch(asked, @"^b[0-9a-f]{6}\z"))
@@ -301,7 +303,15 @@ public sealed partial class NativeEngine
             var (name, element) = items[i];
             if (i > 0)
             {
-                NativeSafety.StopGuard();
+                try
+                {
+                    NativeSafety.StopGuard();
+                }
+                catch (NativeSafety.EmergencyStop)
+                {
+                    run.Reports.Add($"Pressed {i} of {items.Count} before the emergency stop");
+                    throw;
+                }
                 // As between two notches of a scroll: a finger must have had the time to come after our own touch, to be told from it.
                 if (!hidden && lastInput.AddMilliseconds(3 * Tuning.OwnInputMs) - DateTimeOffset.UtcNow is { Ticks: > 0 } early)
                     Thread.Sleep(early);

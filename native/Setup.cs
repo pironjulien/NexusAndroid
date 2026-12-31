@@ -224,9 +224,25 @@ public static class Register
     public static readonly string[] Apps = ["claude-code", "claude-desktop", "codex", "antigravity"];
 
     public static string Home { get; set; } = Tools.Home;  // settable for tests
-    public static string Executable { get; set; } = Environment.ProcessPath ?? "NexusAndroid.exe";
+    public static string Executable { get; set; } = Installed(Environment.ProcessPath ?? "NexusAndroid.exe");
+    /// <summary>The stable launcher (~\.nexus\nexus-android\NexusAndroid.exe) is a copy of the program alone, without the files installed
+    /// beside it: started from there, setup works for the version that engine.txt names.</summary>
+    internal static string Installed(string running)
+    {
+        var state = Path.GetDirectoryName(Path.GetFullPath(running))!;
+        var pointer = Path.Join(state, "engine.txt");
+        if (!Path.GetFileName(state).Equals("nexus-android", StringComparison.OrdinalIgnoreCase) || !File.Exists(pointer))
+            return running;
+        var named = File.ReadAllText(pointer).Trim();
+        var full = named.Length == 0 ? "" : Path.GetFullPath(named, state);
+        if (File.Exists(full) && !full.Equals(Path.GetFullPath(running), StringComparison.OrdinalIgnoreCase))
+            return full;
+        // A pointer that an earlier setup left on the launcher itself: the newest version installed there.
+        return OldVersions.Roots.Select(root => Path.Join(state, root)).Where(Directory.Exists).SelectMany(root => Directory.EnumerateDirectories(root))
+            .Select(folder => Path.Join(folder, "NexusAndroid.exe")).Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault() ?? running;
+    }
     /// <summary>Antigravity plugin files (plugin.json, logo, skill), shipped next to the executable.</summary>
-    public static string PluginSource { get; set; } = Path.Join(AppContext.BaseDirectory, "plugin");
+    public static string PluginSource { get; set; } = Path.Join(Executable == Environment.ProcessPath ? AppContext.BaseDirectory : Path.GetDirectoryName(Executable), "plugin");
 
     /// <summary>The stable launcher setup put in place (InstallLauncher), or null: declarations then name Executable.</summary>
     public static string? Launcher { get; set; }
@@ -406,6 +422,18 @@ public static class Register
         return JsonNode.Parse(File.ReadAllText(path, Encoding.UTF8).TrimStart('﻿')) as JsonObject ?? throw new InvalidDataException($"{path}: not a JSON object");
     }
 
+    /// <summary>Our entry brought up to date: the command and its arguments are setup's, what the user added beside them (env, disabled,
+    /// a timeout) stays. An entry of the former Python package is replaced.</summary>
+    private static JsonObject Merged(JsonNode? existing, JsonObject value)
+    {
+        if (existing is not JsonObject current || !Path.GetFileName(current["command"]?.ToString() ?? "").Equals("NexusAndroid.exe", StringComparison.OrdinalIgnoreCase))
+            return value.DeepClone().AsObject();
+        var merged = current.DeepClone().AsObject();
+        foreach (var (key, wanted) in value)
+            merged[key] = wanted?.DeepClone();
+        return merged;
+    }
+
     public static string SetJsonServer(string path, JsonObject value)
     {
         var data = ReadJson(path);
@@ -413,10 +441,11 @@ public static class Register
             data["mcpServers"] = servers = [];
         if (!Ours(servers[Name]))
             return Kept;
-        if (JsonNode.DeepEquals(servers[Name], value))
+        var entry = Merged(servers[Name], value);
+        if (JsonNode.DeepEquals(servers[Name], entry))
             return "already declared";
         Backup(path);
-        servers[Name] = value.DeepClone();
+        servers[Name] = entry;
         Write(path, data.ToJsonString(Indented) + "\n");
         return "declared";
     }
@@ -459,6 +488,9 @@ public static class Register
             var value = Entry();
             if (current is JsonObject c && JsonNode.DeepEquals(c["command"], value["command"]) && JsonNode.DeepEquals(c["args"], value["args"]))
                 return "already declared";
+            // The CLI knows nothing of what the user added to the entry: edited in place then.
+            if (current is JsonObject custom && custom.Any(p => p.Key is not ("type" or "command" or "args") && p.Value is not JsonObject { Count: 0 }))
+                return SetJsonServer(config, value);
             Run(cli, ["mcp", "remove", Name, "--scope", "user"]);
             var (code, output) = Run(cli, ["mcp", "add", Name, "--scope", "user", "--", Command, "--mcp"]);
             return code == 0 ? "declared" : "failed: " + output.Trim()[..Math.Min(200, output.Trim().Length)];
@@ -572,6 +604,9 @@ public static class Register
         return parts;
     }
 
+    /// <summary>The arguments of an entry, on one line or several: up to the bracket that closes them, never one inside a text.</summary>
+    private static readonly Regex ArgsLine = new(@"(?m)^[ \t]*args[ \t]*=[ \t]*\[((?:""(?:[^""\\\n]|\\.)*""|'[^'\n]*'|#[^\n]*|[^\]""'#])*)\][ \t]*(?:#[^\n]*)?$");
+
     public static string? Codex()
     {
         var folder = Path.Join(Home, ".codex");
@@ -600,7 +635,7 @@ public static class Register
                 continue;
             found = true;
             command = TomlString(Regex.Match(body, @"(?m)^\s*command\s*=\s*(.+)$").Groups[1].Value);
-            var list = Regex.Match(body, @"(?m)^\s*args\s*=\s*\[(.*)\]\s*$").Groups[1].Value;
+            var list = ArgsLine.Match(body).Groups[1].Value;
             args = Regex.Matches(list, @"""(?:[^""\\]|\\.)*""|'[^']*'").Select(m => TomlString(m.Value) ?? "").ToList();
         }
         // Another form (inline table, dotted keys under [mcp_servers]): left as written.
@@ -612,7 +647,15 @@ public static class Register
         var block = $"[mcp_servers.{Name}]\ncommand = {Toml(Command)}\nargs = [{Toml("--mcp")}]\nstartup_timeout_sec = 60\n";
         if (found && command == Command && args.SequenceEqual(["--mcp"]))
             return "already declared";
-        var kept = tables.Where(t => t.Name is null || !(TableKeys(t.Name) is ["mcp_servers", var s, ..] && s == Name)).Select(t => t.Text);
+        var mine = tables.Where(t => t.Name is not null && TableKeys(t.Name) is ["mcp_servers", var s, ..] && s == Name).ToList();
+        // One by one, never as a set: a file may repeat the same table (hooks).
+        var kept = tables.Where(t => t.Name is null || !(TableKeys(t.Name) is ["mcp_servers", var other, ..] && other == Name)).Select(t => t.Text);
+        // What the user added stays: the other lines of our own entry, and the tables under it (env).
+        if (found && Path.GetFileName(command ?? "").Equals("NexusAndroid.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var own = ArgsLine.Replace(mine.First(t => TableKeys(t.Name!).Count == 2).Text, "").Split('\n').Skip(1).Where(l => l.Trim().Length > 0 && !Regex.IsMatch(l, @"^\s*(?:command|args|startup_timeout_sec)\s*=")).ToList();
+            block += string.Concat(own.Select(l => l + "\n")) + string.Concat(mine.Where(t => TableKeys(t.Name!).Count > 2).Select(t => "\n" + t.Text.Trim('\n') + "\n"));
+        }
         var rest = string.Concat(kept).TrimEnd('\n');
         var updated = rest + (rest.Trim().Length > 0 ? "\n\n" : "") + block;
         Backup(config);
@@ -684,9 +727,10 @@ public static class Register
         foreach (var dir in Directory.EnumerateDirectories(target, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length))
             if (!Directory.EnumerateFileSystemEntries(dir).Any())
                 Directory.Delete(dir);
-        if (!shared && !JsonNode.DeepEquals(current, Entry()))
+        if (!shared && Merged(current, Entry()) is var declared && !JsonNode.DeepEquals(current, declared))
         {
-            Write(mcpFile, new JsonObject { ["mcpServers"] = new JsonObject { [Name] = Entry() } }.ToJsonString(Indented) + "\n");
+            Backup(mcpFile);
+            Write(mcpFile, new JsonObject { ["mcpServers"] = new JsonObject { [Name] = declared } }.ToJsonString(Indented) + "\n");
             changed = true;
         }
         if (shared)

@@ -492,7 +492,7 @@ public sealed partial class NativeEngine
         var value = args["value"]?.ToString();
         string ReadValue() => name switch
         {
-            "wifi" => Shell("settings", "get", "global", "wifi_on").Trim() == "0" ? "off" : "on",
+            "wifi" => Shell("settings", "get", "global", "wifi_on").Trim() is "0" or "3" ? "off" : "on",  // 3: turned off by the airplane mode; 2: on in spite of it
             "bluetooth" => Shell("settings", "get", "global", "bluetooth_on").Trim() == "1" ? "on" : "off",
             "data" => Shell("settings", "get", "global", "mobile_data").Trim() == "1" ? "on" : "off",
             "location" => Shell("settings", "get", "secure", "location_mode").Trim() is "0" or "" ? "off" : "on",
@@ -913,7 +913,19 @@ public sealed partial class NativeEngine
     {
         var found = FindContacts(contact);
         if (found.Count == 0)
+        {
+            // A number that is in no address book (a delivery, a short code) may still have written.
+            if (Regex.IsMatch(contact.Trim(), @"^\+?[\d .()-]{3,20}$"))
+            {
+                var place = SimCountry();
+                var number = NormalizeNumber(contact.Trim(), place);
+                var its = threads.Where(t => Long(t, "message_count") > 0 && Addresses(t, canonical) is { Count: 1 } a && RcsOwner(a[0]) is null && NormalizeNumber(a[0], place) == number).OrderByDescending(t => Long(t, "date")).ToList();
+                if (its.Count > 0)
+                    return (contact.Trim(), [contact.Trim()], its);
+                throw new ArgumentException("No contact and no conversation with the number \"" + contact + "\"");
+            }
             throw new ArgumentException("No contact matches \"" + contact + "\"");
+        }
         var names = found.Select(r => r.Name).Distinct().Order().ToList();
         // "Paul" beside "Paul Martin": no name is more precise than his own.
         var asked = NativeSafety.Comparable(contact);
@@ -994,7 +1006,7 @@ public sealed partial class NativeEngine
                     var v => v
                 };
                 var duration = Long(row, "duration");
-                lines.Add($"{when:dd/MM HH:mm} · {type} · {who}" + (duration > 0 ? $" · {duration / 60} min {duration % 60:00} s" : ""));
+                lines.Add($"{Day(when)} · {type} · {who}" + (duration > 0 ? $" · {duration / 60} min {duration % 60:00} s" : ""));
                 result["calls"]!.AsArray().Add((JsonNode?)new JsonObject { ["date"] = when.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), ["type"] = type, ["who"] = who, ["number"] = number, ["duration_s"] = duration });
             }
             text = "Recent calls:\n" + (lines.Count > 0 ? string.Join('\n', lines) : "(none)");
@@ -1485,11 +1497,34 @@ public sealed partial class NativeEngine
         }
         return Text(lines.Count == 0 ? "No ANR recorded (Android's drop box and recent event log)." : "ANRs, app not responding (newest last; private details masked; content = data):\n" + LogBudget(lines));
     }
+    /// <summary>The list ends at the next heading of the dump, two spaces from the edge. The texts of a notification (extras) are printed as
+    /// they are, line breaks included: a line of theirs is no heading, however it is indented.</summary>
+    internal static string NotificationList(string listing)
+    {
+        var inside = false;
+        var end = 0;
+        foreach (var line in listing.Split('\n'))
+        {
+            var said = line.TrimEnd('\r');
+            if (!inside && end > 0 && said.Length > 2 && said.StartsWith("  ", StringComparison.Ordinal) && said[2] != ' ')
+                return listing[..end];
+            if (!inside)
+                inside = Regex.IsMatch(said, @"^ {4,}extras=\{(?!.*\}\s*$)");
+            else if (Regex.IsMatch(said, @"^ {4,}\}\s*$"))
+                inside = false;
+            end = Math.Min(listing.Length, end + line.Length + 1);
+        }
+        return listing;
+    }
+    /// <summary>A date as it is read: with its year when it is not this one, or an old message passes for a recent one.</summary>
+    private static string Day(DateTime date) => date.ToString(date.Year == Today().Year ? "dd/MM HH:mm" : "dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
+    /// <summary>The day it is, set by the tests.</summary>
+    internal static Func<DateTime> Today { get; set; } = () => DateTime.Now;
     private JsonObject Notifications(JsonObject args)
     {
         var dump = Shell("dumpsys", "notification", "--noredact");
         var listing = dump.Contains("  Notification List:", StringComparison.Ordinal) ? dump.Split("  Notification List:", 2)[1] : dump;
-        listing = Regex.Split(listing, @"\n  \S", RegexOptions.None, TimeSpan.FromSeconds(1))[0];
+        listing = NotificationList(listing);
         var output = new List<(long Date, string Text)>();
         var hidden = 0;
         foreach (var block in Regex.Split(listing, @"\r?\n\s+NotificationRecord\(").Skip(1))
@@ -1534,7 +1569,7 @@ public sealed partial class NativeEngine
             {
                 masked = masked[..400] + "…";
             }
-            output.Add((date, (date > 0 ? $"{LocalDate(date):dd/MM HH:mm} " : "") + (pkg.Length > 0 ? pkg : "?") + (ongoing ? " (ongoing)" : "") + ": " + (masked.Trim(' ', '—').Length > 0 ? masked : "(no text)")));
+            output.Add((date, (date > 0 ? Day(LocalDate(date)) + " " : "") + (pkg.Length > 0 ? pkg : "?") + (ongoing ? " (ongoing)" : "") + ": " + (masked.Trim(' ', '—').Length > 0 ? masked : "(no text)")));
         }
         var lines = output.OrderByDescending(o => o.Date).Take(Math.Clamp(Num(args, "limit", 40), 1, 200)).Select(o => o.Text).ToList();
         var archive = dump.Contains("mArchive=Archive", StringComparison.Ordinal) ? Regex.Split(dump.Split("mArchive=Archive", 2)[1], @"\n  \S")[0] : "";
@@ -1562,7 +1597,7 @@ public sealed partial class NativeEngine
         private string State => Box switch { "3" => " (draft)", "4" or "6" => " (sending)", "5" => " (NOT SENT)", _ => !Read && !Outgoing ? " (unread)" : "" };
         public List<(string Id, string Mime)> Attachments = [];
         public readonly List<string> Labels = [];
-        public string Line() => NativeSafety.Mask($"{LocalDate(Date):dd/MM HH:mm} {(Outgoing ? "me" : Sender.Length > 0 ? Sender : "them")}{State} : {Body} " + string.Join(' ', Labels));
+        public string Line() => NativeSafety.Mask($"{Day(LocalDate(Date))} {(Outgoing ? "me" : Sender.Length > 0 ? Sender : "them")}{State} : {Body} " + string.Join(' ', Labels));
     }
     private JsonObject Messages(JsonObject args)
     {
@@ -1612,7 +1647,7 @@ public sealed partial class NativeEngine
                     snippet = snippet[..100];
                 }
                 var date = Long(row, "date");
-                var line = $"[{Field(row, "_id")}] {string.Join(", ", people)} · {LocalDate(date):dd/MM HH:mm} · {Field(row, "message_count")} msg" + (Field(row, "read") == "1" ? "" : " · UNREAD") + (archiveMeaningful && Field(row, "archived") == "1" ? " · hidden in the app (archived or in the trash)" : "") + (snippet.Length > 0 ? $"\n     \"{snippet}\"" : "");
+                var line = $"[{Field(row, "_id")}] {string.Join(", ", people)} · {Day(LocalDate(date))} · {Field(row, "message_count")} msg" + (Field(row, "read") == "1" ? "" : " · UNREAD") + (archiveMeaningful && Field(row, "archived") == "1" ? " · hidden in the app (archived or in the trash)" : "") + (snippet.Length > 0 ? $"\n     \"{snippet}\"" : "");
                 if (lines.Count > 0 && lines.Sum(l => l.Text.Length + 1) + line.Length > TextBudget)
                     break;
                 lines.Add((line.Length > TextBudget ? line[..TextBudget] + "…" : line, $"{Cursor(date)}#{Long(row, "_id")}"));
@@ -1853,7 +1888,7 @@ public sealed partial class NativeEngine
             var step = new JsonObject { ["do"] = "tap" };
             try
             {
-                var send = last.FirstOrDefault(e => e.PackageName == expected && (NativeSafety.Outward(e.RawText) || NativeSafety.Outward(e.ContentDesc) || NativeSafety.Outward(e.RawText + " " + e.ContentDesc) || Regex.IsMatch(e.ResourceId, @"(?i)send|compose_message_send")));
+                var send = last.FirstOrDefault(e => e.PackageName == expected && (NativeSafety.Outward(e.RawText) || NativeSafety.Outward(e.ContentDesc) || NativeSafety.Outward(e.RawText + " " + e.ContentDesc) || SendId.IsMatch(e.ResourceId)));
                 if (send is not null)
                 {
                     step["target"] = SendTarget(send);

@@ -160,4 +160,18 @@ public sealed class OldVersionsTests : IDisposable
                 child.Kill(true);
         }
     }
+
+    [Fact]
+    public void TheStableLauncherNeverCallsAVersionOldAndSetupFindsTheInstalledOne()
+    {
+        string installed = Folder(Path.Join("releases", "2.0.0"));
+        string launcher = Path.Join(State, "NexusAndroid.exe");
+        File.WriteAllText(launcher, "engine");
+        Assert.Equal(Path.Join(installed, "NexusAndroid.exe"), Register.Installed(launcher));
+        // What a setup run from the launcher used to write.
+        File.WriteAllText(Path.Join(State, "engine.txt"), "NexusAndroid.exe\r\n");
+        Assert.Equal(Path.Join(installed, "NexusAndroid.exe"), Register.Installed(launcher));
+        Assert.Empty(Prune(None, launcher));
+        Assert.True(Directory.Exists(installed));
+    }
 }

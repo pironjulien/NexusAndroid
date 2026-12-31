@@ -109,11 +109,14 @@ public sealed partial class NativeEngine
         "sh" => args.Any(a => a.Contains("input ", StringComparison.Ordinal)),
         _ => false,
     };
+    // A first input of the step in progress has left: a stop between two of them (notches, a tap then its text) is no plain failure.
+    private bool inputLeft;
     private string Shell(params string[] args)
     {
         if (hidden && args[0] == "input")
         {
             HiddenGesture(args[1..]);
+            inputLeft = true;
             return "";
         }
         if (hidden && args[0] == "sh" && Mutating(args))
@@ -124,7 +127,9 @@ public sealed partial class NativeEngine
         NativeJournal.ViaDefault("adb:shell");
         try
         {
-            return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
+            var said = adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
+            inputLeft = true;
+            return said;
         }
         // The command may have reached the phone before the link dropped: its effect is unknown, not a plain failure.
         catch (Exception e) when (e is TimeoutException or IOException || e is InvalidOperationException && AdbClient.LinkLost(e.Message))
@@ -585,11 +590,14 @@ public sealed partial class NativeEngine
         }
         if (moving && show == "image")
             show = "both";
+        var told = Str(args, "query").Length == 0 && show != "image" && (hidden || !Stateless) && elements.Count <= ListedElements;
         var assigned = new List<UiElement>();
         var used = new HashSet<string>();
         foreach (var element in elements)
         {
-            var candidates = previous.Where(p => p.ResourceId == element.ResourceId && p.ClassName == element.ClassName && p.PackageName == element.PackageName && p.Left == element.Left && p.Top == element.Top && !used.Contains(p.Id)).ToList();
+            // What stands at the same place under another text is another row, unless this answer shows it: a number the agent holds must not
+            // change its meaning unseen.
+            var candidates = previous.Where(p => (told || p.RawText == element.RawText && p.RawDescription == element.RawDescription) && p.ResourceId == element.ResourceId && p.ClassName == element.ClassName && p.PackageName == element.PackageName && p.Left == element.Left && p.Top == element.Top && !used.Contains(p.Id)).ToList();
             var id = candidates.Count == 1 ? candidates[0].Id : "e" + NextId();
             used.Add(id);
             assigned.Add(element with
@@ -677,6 +685,8 @@ public sealed partial class NativeEngine
             var marks = Str(args, "marks", "auto");
             var badges = show == "both" && marks != "none" ? elements.Where(e => marks == "all" || (e.Clickable && string.IsNullOrWhiteSpace(e.Text))).Select(e => (int.Parse(e.Id[1..], CultureInfo.InvariantCulture), e.CenterX, e.CenterY)).ToList() : null;
             var result = ImageChain.ProcessEncodedImage(screen.Image, maxBytes: Tuning.LookImageMaxBytes, preferredLosslessFormat: Tuning.LookLosslessFormat, blackouts: blackouts, badges: badges);
+            if (ImageChain.Black(screen.Image))
+                output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "text", ["text"] = BlackImage });
             // Same session, same marks, same geometry and same full screen content (system bar included, text read by OCR
             // included), and the same colour print: the image the agent already holds is not sent again.
             var key = string.IsNullOrEmpty(screen.Error) && elements.Count > 0 ? string.Join('#', ContentPrint(elements, seen, Foreground(screen)), screen.Width, screen.Height, result.Width, result.Height, string.Join(',', badges?.Select(b => b.Item1) ?? [])) : null;
@@ -698,6 +708,7 @@ public sealed partial class NativeEngine
         }
         return output;
     }
+    private const string BlackImage = "The image is black: the app forbids captures (FLAG_SECURE), or shows nothing. The [N] elements stay readable.";
     // The names of the icons of each app, as its fonts give them; empty while they are not read or when it has none.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (Dictionary<int, string> Names, DateTime Until)> icons = [];
     // An id already says what the button is ("navigation.header.back").
@@ -1148,6 +1159,8 @@ public sealed partial class NativeEngine
             lines.Add("attachments: " + Some(attached, 8));
         return string.Join("; ", lines);
     }
+    // "sender", the name of who wrote, sends nothing.
+    private static readonly Regex SendId = new(@"(?i)send(?!er(?:s|_|$|\W|(?-i:[A-Z])))", RegexOptions.CultureInvariant);
     private const string Calls = @"(?i)dialer|telecom|incallui";
     private const string Conversations = @"(?i)messag|messenger|chat|mail|sms|dialer|telecom|incallui|whatsapp|telegram|discord|instagram|twitter|facebook|slack|teams";
     // The apps for mail, messages, meetings and posts whose package says none of those words. Many of their screens send nothing:
@@ -1268,7 +1281,7 @@ public sealed partial class NativeEngine
         // A glyph of an icon font tells Send from Back only to the eye: both ask, but only where a message can be written.
         // A long text names no button, but says the row is not a picture alone.
         var onlyGlyph = writes && pressed is { Clickable: true, Editable: false } && !HasName(label) && !InnerLabels(pressed, elements, int.MaxValue).Any(HasName);
-        var unnamedSend = gesture is not ("scroll" or "zoom") && target is not null && !target.Editable && (suggestedReply || Regex.IsMatch(target.ResourceId + " " + owner?.ResourceId, @"(?i)send|compose_message_send|send_message_button|send_button") || onlyGlyph || target.Clickable && label.Trim().Length == 0 && Regex.IsMatch(pkg, Conversations));
+        var unnamedSend = gesture is not ("scroll" or "zoom") && target is not null && !target.Editable && (suggestedReply || SendId.IsMatch(target.ResourceId + " " + owner?.ResourceId) || onlyGlyph || target.Clickable && label.Trim().Length == 0 && Regex.IsMatch(pkg, Conversations));
         var declines = parts.All(part => Declines.IsMatch(NativeSafety.Comparable(part)));
         // In a call shown over the app, any button but the one that declines may take it ("Video", "Join").
         var overCall = target is { Window: > 0, Editable: false } && gesture is not ("scroll" or "zoom") && (gesture is "tap" or "long_press" or "double_tap" || target.Clickable || slides)
@@ -1450,7 +1463,7 @@ public sealed partial class NativeEngine
                 // An input left for the app and the step still failed: say so when the app crashed meanwhile.
                 // The link dropped while an input was being sent: it may have arrived. "?" and no crash lookup (no link).
                 // Same once it has left and the screen can no longer be read: not a failure of the gesture.
-                var after = run.Sent && ex is not (NativeSafety.GuardRefusal or NativeSafety.UserActive or NativeSafety.EmergencyStop or OperationCanceledException);
+                var after = (run.Sent || inputLeft && ex is NativeSafety.EmergencyStop) && ex is not (NativeSafety.GuardRefusal or NativeSafety.UserActive or OperationCanceledException);
                 if (ex is NativeSafety.LinkLost || after)
                 {
                     run.Reports.Add("? " + action + (after ? ": sent, but the screen could not be read afterwards, effect unknown" : ": link lost during the gesture, effect unknown") + "; look before redoing it, never repeat blindly (" + ex.Message + ")");
@@ -1553,6 +1566,7 @@ public sealed partial class NativeEngine
     {
         run.Sending = false;
         run.Sent = false;
+        inputLeft = false;
         if (action is not ("type" or "clear"))
         {
             edited = null;
@@ -1625,6 +1639,7 @@ public sealed partial class NativeEngine
             return true;
         }
         run.Sending = true;
+        inputLeft = false;
         var named = aim.Element;
         (screen, elements) = SendStep(step, action, aim, screen, elements, keyCodes);
         run.Sent = true;
@@ -1662,9 +1677,9 @@ public sealed partial class NativeEngine
         record.Remove("confirm");
         record.Remove("accord");
         if (step["target"] is not null && aim.Element is not null)
-            record["target"] = StableTarget(aim.Element);
+            record["target"] = StableTarget(aim.Element, elements, Str(step, "do"));
         if (step["to"] is not null && aim.EndElement is not null)
-            record["to"] = StableTarget(aim.EndElement);
+            record["to"] = StableTarget(aim.EndElement, elements, Str(step, "do"));
         if (record["target"]?.ToString() is { Length: 0 } || record["to"]?.ToString() is { Length: 0 })
             run.UnstableTarget = true;
         // A list scrolled or a picture zoomed from a point is so from its centre too.
@@ -2067,7 +2082,11 @@ public sealed partial class NativeEngine
         {
             if (n > 0)
             {
-                NativeSafety.StopGuard();
+                try
+                {
+                    NativeSafety.StopGuard();
+                }
+                catch (NativeSafety.EmergencyStop e) { throw new NativeSafety.EmergencyStop($"{e.Message} (after {n} of {amount} notches {direction})"); }
                 // Read at once, nothing but our own swipe could be seen: a finger must have had the time to come after it.
                 if (lastInput.AddMilliseconds(3 * Tuning.OwnInputMs) - DateTimeOffset.UtcNow is { Ticks: > 0 } early)
                     Thread.Sleep(early);
@@ -2520,9 +2539,26 @@ public sealed partial class NativeEngine
     }
     // The id of a line read on the image is only its rank. A text such as "3,50", "[2]" or "id:..." would be replayed as a point,
     // a rank or an id. A masked text is never written to a file, and would not be found again.
-    private static string StableTarget(UiElement element) => element.ResourceId.Length > 0 && !element.IsOcr ? "id:" + element.ResourceId
-        : !string.IsNullOrWhiteSpace(element.RawText) && element.Text == element.RawText && !IsPoint(element.RawText) && !Regex.IsMatch(element.RawText, @"^(?:\[\d+\]$|id:|desc:)") ? element.RawText
-        : !string.IsNullOrWhiteSpace(element.RawDescription) && element.ContentDesc == element.RawDescription ? "desc:" + element.RawDescription : "";
+    /// <summary>The id when it names this element alone (every row of a list often shares one), else its text, else its description, each
+    /// under the same condition; nothing when none does.</summary>
+    private static string StableTarget(UiElement element, List<UiElement> elements, string gesture)
+    {
+        // As Resolve tells them apart: a button and the label inside it are one, a window of another app does not count.
+        bool Alone(Func<UiElement, bool> says)
+        {
+            var matches = elements.Where(says).ToList();
+            if (matches.Any(e => e.Other.Length == 0))
+                matches.RemoveAll(e => e.Other.Length > 0);
+            return (matches.Count == 1 ? matches[0] : OneBranch(matches, gesture) ?? OnePlace(matches)) is { } one && (ReferenceEquals(one, element) || SameNode(one, element) && SamePlace(one, element));
+        }
+        if (element.ResourceId.Length > 0 && !element.IsOcr && Alone(e => e.ResourceId == element.ResourceId))
+            return "id:" + element.ResourceId;
+        var words = NativeSafety.Comparable(element.RawText);
+        if (!string.IsNullOrWhiteSpace(element.RawText) && element.Text == element.RawText && !IsPoint(element.RawText) && !Regex.IsMatch(element.RawText, @"^(?:\[\d+\]$|id:|desc:)")
+            && Alone(e => words.Length > 0 ? NativeSafety.Comparable(e.Text) == words || NativeSafety.Comparable(e.ContentDesc) == words : e.RawText.Trim() == element.RawText.Trim()))
+            return element.RawText;
+        return !string.IsNullOrWhiteSpace(element.RawDescription) && element.ContentDesc == element.RawDescription && Alone(e => Plain(e.RawDescription) == Plain(element.RawDescription)) ? "desc:" + element.RawDescription : "";
+    }
     // After a gesture the app answers within a few frames (dialog, new screen, typed text): read until its effect shows,
     // not merely until something moved (a spinner, a focus ring, the clock came first and the gesture passed for "~").
     // A screen that shows no effect is returned after 600 ms; one that comes back empty is given 1.5 s to redraw.

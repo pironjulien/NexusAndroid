@@ -399,6 +399,10 @@ public sealed class McpServer
                 listener.Stop();
             }
             catch (SocketException) { /* best-effort cleanup: listener may already be stopped */ }
+            // The clients of these sessions open new ones, which could not take back what stays on a background screen of the old.
+            // Antigravity comes back under the same id, and stateless clients have none.
+            foreach (var key in httpSessions.Keys.Where(k => agents.GetValueOrDefault(k) != "antigravity"))
+                CloseSession(key);
         }
     }
 

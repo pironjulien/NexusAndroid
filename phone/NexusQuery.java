@@ -62,6 +62,7 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -103,6 +104,7 @@ public final class NexusQuery {
     private static final int MAX_ARGS = 128;
     private static final int MAX_ARG_BYTES = 256 * 1024;  // clipboard text included
     private static final long QUERY_WAIT_MS = 8_000;  // below the PC's 10 s: a frozen provider gives an error, not a cut
+    private static final int GIVE_BACK_MS = 6_000;
     private static final int SHELL_UID = 2000;
     private static final int USER_SYSTEM = 0;
 
@@ -586,11 +588,44 @@ public final class NexusQuery {
     private static boolean stopOthers() {
         try {
             int self = (int) Class.forName("android.os.Process").getMethod("myPid").invoke(null);
+            giveBack(self);
             Process stop = new ProcessBuilder("sh", "-c", "n=1; for p in $(pgrep -f '[N]exusQuery nexus-query-'); do "
                     + "[ $p = " + self + " ] || { kill $p && n=0; }; done; [ $n = 0 ] && sleep 0.2; exit $n").start();
             return stop.waitFor() == 0;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /** Asks the other copies to give the apps of their hidden screens back first: killed with them, Android closes those apps. A copy
+     *  too old to know the request answers so at once. */
+    private static void giveBack(int self) throws Exception {
+        Process list = new ProcessBuilder("pgrep", "-af", "[N]exusQuery nexus-query-").start();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(list.getInputStream(), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                String[] words = line.trim().split("\\s+");
+                int name = Arrays.asList(words).indexOf("NexusQuery") + 1;
+                if (name == 0 || name >= words.length || words[0].equals(String.valueOf(self))) {
+                    continue;
+                }
+                try (LocalSocket other = new LocalSocket()) {
+                    other.connect(new LocalSocketAddress(words[name]));
+                    other.setSoTimeout(GIVE_BACK_MS);
+                    DataOutputStream out = new DataOutputStream(other.getOutputStream());
+                    out.write(MAGIC);
+                    out.writeInt(1);
+                    out.writeInt(3);
+                    for (String word : new String[] {"hidden", "closeall", "-"}) {
+                        text(out, word);
+                    }
+                    out.flush();
+                    while (other.getInputStream().read() >= 0) {
+                        // until it has answered
+                    }
+                } catch (IOException e) {
+                    // ended meanwhile, or silent: stopped below all the same
+                }
+            }
         }
     }
 
