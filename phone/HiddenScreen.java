@@ -65,7 +65,9 @@ final class HiddenScreen {
     private static final int MOST = 4;  // screens open at once
     private static final long IDLE_MS = 20 * 60_000L;  // unused: closed, with its apps
     private static final long STILL_MS = 100, STILL_AT_MOST_MS = 1_000, RESTING_MS = 200;
-    private static final long START_WAIT_MS = 5_500;
+    private static final int STATE_ON = 2;  // Display.STATE_ON
+    private static final long LIGHT_MS = 1_000, RESUME_MS = 1_500;
+    private static final long START_WAIT_MS = 5_500, START_ANSWER_MS = 7_000;
     private static final long ANSWER_MS = 1_500;  // a refusal comes at once; later, the app was busy and may still act
     private static final long FRAME_MS = 50;
     private static final long CLOSE_WAIT_MS = 3_000, CLOSE_REST_MS = 700;
@@ -140,6 +142,7 @@ final class HiddenScreen {
                     return NexusQuery.failure("closed: no such hidden screen");
                 }
                 screen.used = System.currentTimeMillis();
+                screen.lightUp(true);
                 switch (argv[1]) {
                     case "screen":
                         if ("full".equals(argv[3])) {
@@ -185,6 +188,7 @@ final class HiddenScreen {
     // ---------------------------------------------------------------- opening, closing
 
     private static byte[] start(String[] argv, HiddenScreen screen) throws Exception {
+        long begun = SystemClock.uptimeMillis();
         if (Build.VERSION.SDK_INT < FIRST_API) {
             return NexusQuery.failure("unsupported: a hidden screen needs Android 14 or later");
         }
@@ -224,6 +228,7 @@ final class HiddenScreen {
             screen.front = focusedTask(shown);
             screen.shownInstead = "";
         }
+        screen.lightUp(false);  // another page comes: the old one is not waited for
         List<String> command = new ArrayList<>(Arrays.asList("am", "start", "--display", String.valueOf(screen.id), "-f",
                 String.valueOf(START_FLAGS)));
         command.addAll(Arrays.asList(intent));
@@ -246,7 +251,8 @@ final class HiddenScreen {
         });
         reading.setDaemon(true);
         reading.start();
-        reading.join(START_WAIT_MS);
+        // The answer leaves before the 8 s after which nobody reads it any more.
+        reading.join(Math.max(1, Math.min(START_WAIT_MS, begun + START_ANSWER_MS - SystemClock.uptimeMillis())));
         String said;
         synchronized (out) {
             said = new String(out.toByteArray(), StandardCharsets.UTF_8);
@@ -449,6 +455,39 @@ final class HiddenScreen {
         public AttributionSource getAttributionSource() {
             return new AttributionSource.Builder(2000).setPackageName("com.android.shell").build();
         }
+    }
+
+    /** Some makers (Samsung) put this screen in the power group of the phone, whatever its flags: once the phone's own is wholly
+     *  off, no longer showing its clock, this one goes off too and Android stops its apps. It is then turned on alone, the
+     *  phone asleep all the same. Asked again before each request, since every change of the phone's own screen turns it off. */
+    private void lightUp(boolean redrawn) throws Exception {
+        Object manager = service("display", "android.hardware.display.IDisplayManager$Stub");
+        if (lit(manager)) {
+            return;
+        }
+        for (Method method : manager.getClass().getMethods()) {
+            Class<?>[] takes = method.getParameterTypes();
+            if (method.getName().equals("requestDisplayPower") && takes.length == 2 && takes[0] == int.class
+                    && (takes[1] == int.class || takes[1] == boolean.class)) {
+                method.invoke(manager, id, takes[1] == int.class ? (Object) STATE_ON : (Object) true);
+            }
+        }
+        for (long end = SystemClock.uptimeMillis() + LIGHT_MS; !lit(manager) && SystemClock.uptimeMillis() < end; ) {
+            SystemClock.sleep(20);
+        }
+        // Its app was stopped: it starts again and draws. Read before, its page lacks what is not drawn yet.
+        long lit = SystemClock.uptimeMillis();
+        for (long end = lit + RESUME_MS; redrawn && SystemClock.uptimeMillis() < end
+                && !tasks("activities", "Display #" + id + " ").isEmpty()
+                && (drawnAt < lit || SystemClock.uptimeMillis() - drawnAt < STILL_MS || readRoot() == null); ) {
+            SystemClock.sleep(40);
+        }
+    }
+
+    /** Asked of the service itself: Display.getState answers from a copy that this process does not always refresh. */
+    private boolean lit(Object manager) throws Exception {
+        Object info = manager.getClass().getMethod("getDisplayInfo", int.class).invoke(manager, id);
+        return info != null && info.getClass().getField("state").getInt(info) == STATE_ON;
     }
 
     // ---------------------------------------------------------------- reading

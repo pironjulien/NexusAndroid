@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-31
+
+### Fixed
+- Background screen: it keeps working once the phone's own screen is wholly off. A few minutes after the phone fell asleep, on a Samsung, it
+  went off with it, its apps stopped and it read as empty. It is now kept on alone, without waking the phone.
+
 ## [1.6.2] - 2026-12-31
 
 ### Fixed
@@ -2500,7 +2506,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.5.5...v1.6.0
