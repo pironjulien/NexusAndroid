@@ -486,6 +486,83 @@ public sealed class NativeUtilitiesTests
         Assert.DoesNotContain("+33612345678", body);
     }
 
+    /// <summary>The identifier Google Messages gives each RCS message, as read on a Fold on 2026-12-31 (made-up values).</summary>
+    private static string Transaction(string name, string address = "sip:groupchat@rcs-conference.google.com;conference=x")
+    {
+        static byte[] Field(int number, byte[] value)
+        {
+            var size = new List<byte>();
+            for (var left = value.Length; ; left >>= 7)
+            {
+                size.Add((byte)(left > 0x7F ? left & 0x7F | 0x80 : left));
+                if (left <= 0x7F)
+                    break;
+            }
+            return [(byte)(number << 3 | 2), .. size, .. value];
+        }
+        var group = Field(2, [.. Field(1, Encoding.ASCII.GetBytes("0123456789abcdef")), .. Field(2, Encoding.UTF8.GetBytes(name)), .. Field(4, Encoding.ASCII.GetBytes(address))]);
+        return "proto:" + Convert.ToBase64String(Field(1, [.. Field(1, Encoding.ASCII.GetBytes("com.google.android.apps.messaging")), .. Field(2, Field(2, [.. group, 0x18, 0x96, 0x01]))])).TrimEnd('=');
+    }
+
+    [Fact]
+    public void GroupNameIsReadInTheIdentifierOfAMessageAndNowhereElse()
+    {
+        Assert.Equal("Fête d’été", NexusAndroid.NativeEngine.GroupName(Transaction("Fête d’été")));
+        Assert.Equal("two lines", NexusAndroid.NativeEngine.GroupName(Transaction("two\n lines\u202E")));
+        Assert.Equal(101, NexusAndroid.NativeEngine.GroupName(Transaction(new string('a', 300)))!.Length);
+        foreach (var none in new[] { "", "NULL", "proto:", "proto:!!", "T18c2", Transaction(""), Transaction("Alice", "tel:+33612345678"), Transaction("Alice")[6..] })
+            Assert.Null(NexusAndroid.NativeEngine.GroupName(none));
+        // Cut anywhere, it is refused or read, never an error.
+        var whole = Transaction("Handball");
+        for (var length = 0; length < whole.Length; length++)
+            Assert.True(NexusAndroid.NativeEngine.GroupName(whole[..length]) is null or "Handball");
+    }
+
+    private static JsonObject NamedGroups(string contacts = "[]")
+    {
+        var fixture = Conversations();
+        var group = Base32(Encoding.ASCII.GetBytes("\u001f+33612345678\u001fgroup")) + "@rcs.google.com";
+        Queries(fixture)[CanonicalUri] = new JsonArray(new JsonObject { ["_id"] = "1", ["address"] = group }, new JsonObject { ["_id"] = "2", ["address"] = "+33699999999" });
+        Queries(fixture)[ThreadUri] = JsonNode.Parse("""[{"_id": "7", "recipient_ids": "1", "date": "2000", "message_count": "2"}, {"_id": "8", "recipient_ids": "2", "date": "1000", "message_count": "2"}]""");
+        Queries(fixture)["content://mms"] = new JsonArray(new JsonObject { ["_id"] = "3", ["date"] = "2", ["thread_id"] = "7", ["msg_box"] = "1", ["tr_id"] = Transaction("Handball du lundi") });
+        Queries(fixture)["content://mms/addr"] = JsonNode.Parse("""[{"msg_id": "3", "type": "137", "address": "+33699999999"}]""");
+        Queries(fixture)["content://mms/part"] = JsonNode.Parse("""[{"_id": "30", "mid": "3", "ct": "text/plain", "text": "group hello"}]""");
+        Queries(fixture)["content://com.android.contacts/data/phones/filter/*"] = JsonNode.Parse(contacts);
+        return fixture;
+    }
+
+    [Fact]
+    public void RcsGroupIsListedUnderItsName() =>
+        Assert.Contains("[7] RCS group \"Handball du lundi\", +33699999999", Success(Call("messages", new JsonObject(), NamedGroups())));
+
+    [Theory]
+    [InlineData("Handball du lundi")]
+    [InlineData("handball DU lundi")]
+    [InlineData("handball")]
+    public void RcsGroupIsOpenedByItsName(string asked)
+    {
+        var body = Success(Call("messages", new JsonObject { ["contact"] = asked, ["images"] = 0 }, NamedGroups()));
+        Assert.Contains("Conversation [7] with RCS group \"Handball du lundi\"", body);
+        Assert.Contains("group hello", body);
+    }
+
+    [Theory]
+    [InlineData("Handball du lundi", 7)]
+    [InlineData("Handball", 8)]
+    public void RcsGroupOfThatVeryNameComesBeforeAContactItIsOnlyAPartOf(string asked, int conversation)
+    {
+        var fixture = NamedGroups("""[{"display_name": "Paul Handball du lundi", "data1": "+33699999999"}]""");
+        Assert.Contains($"Conversation [{conversation}]", Success(Call("messages", new JsonObject { ["contact"] = asked, ["images"] = 0 }, fixture)));
+    }
+
+    [Fact]
+    public void UnknownNameIsStillRefusedBesideAGroup()
+    {
+        var result = Call("messages", new JsonObject { ["contact"] = "Alice" }, NamedGroups());
+        Assert.True(IsError(result));
+        Assert.Contains("No contact matches", Text(result));
+    }
+
     // ------------------------------------------------------------------ lot of 2026-11-06
 
     [Theory]

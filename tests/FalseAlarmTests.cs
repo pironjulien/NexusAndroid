@@ -12,6 +12,31 @@ public sealed partial class ActReportTests
         return screen with { State = screen.State.Replace(App, package, StringComparison.Ordinal), Xml = screen.Xml.Replace(App, package, StringComparison.Ordinal) };
     }
 
+    // Fold, 2026-12-31: a message of several lines typed in Google Messages asked for an agreement, though a line break is
+    // pasted there, never pressed as Enter. Pasted in a terminal, it runs the line.
+    [Theory]
+    [InlineData("com.google.android.apps.messaging", Edit, false, false)]
+    [InlineData("com.whatsapp", Edit, false, false)]
+    [InlineData("com.samsung.android.app.notes", Edit, false, false)]
+    [InlineData("com.termux", Edit, false, true)]
+    [InlineData("com.server.auditor.ssh.client", Edit, false, true)]
+    [InlineData("com.microsoft.rdc.androidx", Edit, false, true)]
+    [InlineData("com.android.chrome", Edit, false, true)]
+    [InlineData("com.example.chat", Edit, true, true)]
+    [InlineData("com.example.chat", "android.view.View", false, true)]
+    public void ALineBreakAsksOnlyWhereItCouldRunOrSend(string package, string kind, bool page, bool asked)
+    {
+        ScriptedPhone? phone = null;
+        (var engine, phone, _, _) = Start((_, _) =>
+        {
+            var field = Node(phone?.Typed ?? "", 0, 1700, 900, 1800, kind, "entry", "clickable='true' focused='true' editable='true'");
+            return In(package, page ? $"<node class='android.webkit.WebView' package='{package}' bounds='[0,0][1080,1900]' enabled='true'>{field}</node>" : field);
+        });
+        var report = Act(engine, """[{"do": "type", "target": "id:entry", "text": "first\nsecond"}]""");
+        Assert.Equal(asked, report.Contains(Asked, StringComparison.Ordinal));
+        Assert.Equal(asked ? "" : "first\nsecond", phone.Typed);
+    }
+
     // The menu of a file in a chat app.
     [Theory]
     [InlineData("channel_files.search_bar.search.input", "Search", false)]

@@ -306,6 +306,8 @@ internal static class BrowserSites
             node = node?.Elements("node").ElementAtOrDefault(int.Parse(step[(step.IndexOf(':') + 1)..], CultureInfo.InvariantCulture));
         return node;
     }
+    /// <summary>In a web page, or somewhere the tree does not say.</summary>
+    internal static bool OnAPage(XElement? tree, UiElement element) => tree is null || NodeOf(tree, element) is not { } node || InPage(node);
     /// <summary>The element is the address bar itself of a known browser, by its id: not another field of it, nor one of a page.
     /// Firefox edits its address in another element, which is not among these ids: Enter still asks there.</summary>
     internal static bool InAddressBar(XElement? tree, UiElement element) =>

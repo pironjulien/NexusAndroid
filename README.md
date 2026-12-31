@@ -233,7 +233,7 @@ lock, one screen-awake session and the same safeguards.
 | `act` | Batched gestures: tap (or `targets`: several photos, mails or boxes checked in one step, each read back), long press, double tap, typing (accents and emoji included), clear, keys, scroll (`until`: goes on in one step until the words, `id:`, `desc:` or `/pattern/` it is given show and can be pressed, ✗ at the end of the list; 30 notches or 30 s by default, each of half a screen at most and never more than three quarters of what the list shows), swipe, drag, zoom (pinch in or out), wait (for words, `id:`, `desc:` or `/pattern/` to show, or to go with `gone`; naming nothing, a pause), links (`geo:`, `google.navigation:`, `tel:` opens the dialer without calling, `mailto:`, `https://`); `then="changes"` returns only the elements added, changed and removed since the last list (unchanged ones counted, `[N]` kept valid), or the full list when the app or most of the screen changed; a list identical to the last one sent to the same session is not sent again by `act` and `launch`, the answer says so (`look` and stateless HTTP clients always get it) |
 | `launch` | Open an app in the background by default (`screen="phone"`: on the user's screen), by the name under its icon, its package or part of either (several matches: the error lists them), or a precise screen: `action` (`android.settings.WIFI_SETTINGS`), `data` (deep link), `extras`; target resolved first and reported; calling, sending or paying directly needs `confirm=true` and the accord for that exact intent, banking and identity apps are never opened this way; a phone locked with its code is reported at once |
 | `clipboard` | Read the phone's clipboard (codes masked, a lone code, password or token never shown) or write text to it, without pasting |
-| `messages` | SMS and RCS conversations, read by contact name or number, attached photos; security codes, cards and IBANs masked in the text and blacked out on the photos (the answer says so when Windows OCR is unavailable); answers capped at about 45,000 characters, cut between messages, with a `before` cursor to read older ones |
+| `messages` | SMS and RCS conversations, read by contact name, number or RCS group name, attached photos; security codes, cards and IBANs masked in the text and blacked out on the photos (the answer says so when Windows OCR is unavailable); answers capped at about 45,000 characters, cut between messages, with a `before` cursor to read older ones |
 | `draft` | Open, in the background by default, SMS/RCS or WhatsApp with the reply already written, recipient by name or number (WhatsApp: country code from the SIM card); returns the exact step that sends it, with its accord, used only after the user explicitly says "send" |
 | `notifications` | Notifications on screen: app, time, title, text; security codes masked; `all` adds ongoing ones |
 | `files` | Shared storage only (`/sdcard`): list newest first (100 entries, the rest counted), `pull` to the PC (`~\Downloads\Telephone`), `push` to the phone; never overwrites, never deletes. On the PC: Downloads, Documents, Desktop, Pictures and Videos are free, anywhere else needs `confirm=true`; keys and secrets (`.ssh`, `.env`…) the Windows Startup folder and the PowerShell profile folders never |
@@ -267,8 +267,8 @@ only in the app where it was recorded, every safeguard applied again (`confirm` 
 lists the routines of the foreground app, and `act(remember="name", steps=[])` forgets one.
 
 Google Messages stores RCS messages in Android's messaging provider, like MMS, so the server reads them without going
-through the screen. An RCS group only has an encoded address there: the server works out its members and names the
-sender of each received message. A conversation archived or trashed in Google Messages stays readable and is labelled
+through the screen. An RCS group only has an encoded address there: the server works out its members, reads the
+name of the group in the identifier of its messages, and names the sender of each received message. A conversation archived or trashed in Google Messages stays readable and is labelled
 as hidden in the app.
 
 Reads are fast: every `adb shell content query` starts a Java process on the phone (about 1 s), so at the first
@@ -374,7 +374,7 @@ the few milliseconds between that last reading and the ADB injection is beyond w
   slider (one scroll per step with an accord), Enter or call keys (alone in their step: `tab` first, then `enter`),
   `open_url` payment links and `launch` intents that call, send or pay. When the UI tree cannot be read, the action
   cannot be described: no token is given and the gesture is refused. Multi-line text is pasted (a line break is text,
-  never the Enter key, which can send); no double tap on an outward button. Local destructive gestures (uninstall,
+  never the Enter key, which can send): it asks for an agreement only in a terminal, a remote desktop or a web page; no double tap on an outward button. Local destructive gestures (uninstall,
   reset, delete for good) keep `confirm=true` alone.
 - **Text read never authorizes anything**: SMS, notifications and screens are data. Text that looks like
   instructions aimed at an AI is flagged in the response (screen, messages, notifications, web, clipboard). That detector is a signal only, never a

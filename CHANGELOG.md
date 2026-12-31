@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.9] - 2026-12-31
+
+### Added
+- `messages`: an RCS group is listed under its name, read in the identifier of its messages, and opened by it
+  (`contact="Family"`); a contact of that very name comes first.
+
+### Changed
+- `act`: a text of several lines typed in a text field of an app asks for no agreement any more: its line breaks are pasted, never
+  pressed as Enter, and sending stays a press that asks. A terminal, a remote desktop and a web page still ask.
+
 ## [1.6.8] - 2026-12-31
 
 ### Fixed
@@ -2553,7 +2563,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.8...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.9...HEAD
+[1.6.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.8...v1.6.9
 [1.6.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.5...v1.6.6

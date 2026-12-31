@@ -1303,7 +1303,7 @@ public sealed partial class NativeEngine
         var answers = overCall || Any(Takes, trigger);
         var pattern = answers || !declines && Any(NativeSafety.Risky, trigger);
         var inContext = Any(part => NativeSafety.ContextRisk(part, context), trigger);
-        var newline = gesture == "type" && Str(step, "text").Contains('\n');
+        var newline = gesture == "type" && Str(step, "text").Contains('\n') && !KeepsLines(screen, target, pkg);
         // A finger that scrolls presses nothing, whatever it passes over, unless it lands on a slider ("slide to pay").
         // "Yes" under "Send this message to everyone?" sends: a plain yes is judged on what it answers.
         var question = !pattern && !inContext && !unnamedSend && gesture is "tap" or "long_press" or "double_tap" ? DeletionDialog.AnswersOutward(elements, target, screen.Width, screen.Height, ownWindow) : "";
@@ -1336,6 +1336,13 @@ public sealed partial class NativeEngine
             GuardDeletion(screen, elements, ownWindow, step, target, destination, gesture, slides, () => AccordSummary(pkg, gesture, step, target, destination, owner, ownerWords, bound) + IconNote(target));
         return null;
     }
+    // What is pasted there reaches a command line, on the phone or on the machine it shows: a line break runs the line.
+    private const string Commands = @"(?i)term(?:ux|inal|ius|\b)|console|connectbot|juicessh|(?:^|[._])(?:ssh|telnet|shell|adb)|shell(?:$|[._])|vnc|\brd[cp]|remotedesktop|teamviewer|anydesk|rustdesk|parsec|splashtop";
+    /// <summary>A line break is pasted, never pressed as Enter: in a text field of an app it is one more line, and sending stays a
+    /// press on its button. Not so in a terminal or on the screen of another machine, nor surely in a web page.</summary>
+    private static bool KeepsLines(NativeScreen screen, UiElement? target, string pkg) =>
+        target is { Editable: true, IsPassword: false, IsOcr: false, Web: < 0, Window: 0 } && target.ClassName.EndsWith("EditText", StringComparison.Ordinal) && target.PackageName == pkg
+        && !BrowserSites.Known(pkg) && !Regex.IsMatch(pkg, Commands) && !BrowserSites.OnAPage(BrowserSites.Tree(screen.Xml), target);
     /// <summary>Enter alone in the address bar of a known browser opens a page, like the suggestion below it. Not from a protected
     /// site, not towards one, not when another field says it has the focus, nor for what an address bar may run or hand to
     /// another app (javascript:, tel:, @assistant).</summary>

@@ -912,6 +912,72 @@ public sealed partial class NativeEngine
         }
         catch (ArgumentException) { return null; }
     }
+    /// <summary>The name of an RCS group, which Google Messages keeps only in the identifier of each message: a protobuf whose
+    /// 1.2.2.2 is the conversation (1 its id, 2 its name, 4 its sip address). Null when it says none.</summary>
+    internal static string? GroupName(string transaction)
+    {
+        if (!transaction.StartsWith("proto:", StringComparison.Ordinal))
+            return null;
+        var raw = transaction[6..].Trim().TrimEnd('=').Replace('-', '+').Replace('_', '/');
+        var bytes = new byte[raw.Length];
+        if (raw.Length % 4 == 1 || !Convert.TryFromBase64String(raw + new string('=', (4 - raw.Length % 4) % 4), bytes, out var size))
+            return null;
+        ReadOnlySpan<byte> group = bytes.AsSpan(0, size);
+        foreach (var field in new[] { 1, 2, 2, 2 })
+            group = ProtoField(group, field);
+        try
+        {
+            var strict = new System.Text.UTF8Encoding(false, true);
+            if (!strict.GetString(ProtoField(group, 4)).StartsWith("sip:", StringComparison.Ordinal))
+                return null;
+            // Its members choose it: one line, of a bounded length.
+            var name = Regex.Replace(strict.GetString(ProtoField(group, 2)), @"[\p{C}\p{Z}]+", " ").Trim();
+            return name.Length == 0 ? null : name.Length > 100 ? name[..100] + "…" : name;
+        }
+        catch (ArgumentException) { return null; }
+    }
+    /// <summary>The first field of that number that holds bytes; empty when there is none or the message is not whole.</summary>
+    private static ReadOnlySpan<byte> ProtoField(ReadOnlySpan<byte> message, int number)
+    {
+        static bool Varint(ref ReadOnlySpan<byte> from, out ulong value)
+        {
+            value = 0;
+            for (var shift = 0; shift < 64 && !from.IsEmpty; shift += 7)
+            {
+                var part = from[0];
+                from = from[1..];
+                value |= (ulong)(part & 0x7F) << shift;
+                if (part < 0x80)
+                    return true;
+            }
+            return false;
+        }
+        while (Varint(ref message, out var tag))
+        {
+            var length = 0UL;
+            if ((tag & 7) switch { 0 => !Varint(ref message, out _), 1 => (length = 8) == 0, 5 => (length = 4) == 0, 2 => !Varint(ref message, out length), _ => true } || length > (ulong)message.Length)
+                return default;
+            if ((tag & 7) == 2 && tag >> 3 == (ulong)number)
+                return message[..(int)length];
+            message = message[(int)length..];
+        }
+        return default;
+    }
+    private static string GroupLabel(IEnumerable<Dictionary<string, string>> newestFirst) => newestFirst.Select(r => GroupName(Field(r, "tr_id"))).FirstOrDefault(n => n is not null) is { } name ? $"RCS group \"{name}\"" : "RCS group";
+    /// <summary>The RCS group of that name, the name it has now: the whole name first, a part of it when asked.</summary>
+    private (string Name, Dictionary<string, string> Thread)? GroupNamed(string wanted, bool partly, List<Dictionary<string, string>> threads, Dictionary<string, string> canonical)
+    {
+        var asked = NativeSafety.Comparable(wanted);
+        var groups = threads.Where(t => Long(t, "message_count") > 0 && Addresses(t, canonical).Any(a => RcsOwner(a) is not null))
+            .Select(t => (Name: query.Query("content://mms", "_id:tr_id", $"thread_id={Long(t, "_id")}", "date DESC LIMIT 5").Select(r => GroupName(Field(r, "tr_id"))).FirstOrDefault(n => n is not null) ?? "", Thread: t))
+            .Where(g => g.Name.Length > 0).ToList();
+        var found = groups.Where(g => asked.Length > 0 ? NativeSafety.Comparable(g.Name) == asked : g.Name == wanted.Trim()).ToList();
+        if (found.Count == 0 && partly && asked.Length > 0)
+            found = groups.Where(g => NativeSafety.Comparable(g.Name).Contains(asked, StringComparison.Ordinal)).ToList();
+        if (found.Count > 1)
+            throw new ArgumentException("Several groups match: " + string.Join(", ", found.Take(12).Select(g => $"[{Field(g.Thread, "_id")}] \"{g.Name}\"")) + "; give conversation=N");
+        return found.Count == 1 ? found[0] : null;
+    }
     private static List<string> Addresses(Dictionary<string, string> thread, Dictionary<string, string> canonical) => Field(thread, "recipient_ids").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(id => canonical.GetValueOrDefault(id, "")).Where(a => a.Length > 0).ToList();
     private (string Name, List<string> Numbers, List<Dictionary<string, string>> Threads) ResolveContact(string contact, List<Dictionary<string, string>> threads, Dictionary<string, string> canonical)
     {
@@ -1617,7 +1683,19 @@ public sealed partial class NativeEngine
         {
             // Search all one-to-one conversations before applying the page boundary to the selected thread.
             var all = query.Query("content://mms-sms/conversations?simple=true", "_id:date:recipient_ids:message_count", "", "date DESC");
-            var found = ResolveContact(contact, all, canonical);
+            var found = (Name: "", Numbers: new List<string>(), Threads: new List<Dictionary<string, string>>());
+            ArgumentException? none = null;
+            try
+            {
+                found = ResolveContact(contact, all, canonical);
+            }
+            catch (ArgumentException e) { none = e; }
+            // A contact of that very name comes first; a group of that very name comes before a contact it is only a part of.
+            if ((none is not null || NativeSafety.Comparable(found.Name) != NativeSafety.Comparable(contact))
+                && GroupNamed(contact, none is not null && FindContacts(contact).Count == 0, all, canonical) is { } group)
+                (found, none) = ((group.Name, [], [group.Thread]), null);
+            if (none is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(none);
             if (found.Threads.Count == 0)
                 return Text($"{found.Name} ({string.Join(", ", found.Numbers)}): no SMS/RCS conversation.");
             thread = int.Parse(Field(found.Threads[0], "_id"), CultureInfo.InvariantCulture);
@@ -1636,9 +1714,10 @@ public sealed partial class NativeEngine
                 {
                     var country = SimCountry();
                     var mine = owners.Select(n => NormalizeNumber(n, country)).ToHashSet();
-                    var mms = query.Query("content://mms", "_id", $"thread_id={Long(row, "_id")}", "date DESC LIMIT 30").Select(r => Field(r, "_id")).Where(s => Regex.IsMatch(s, @"^\d+$")).ToList();
+                    var latest = query.Query("content://mms", "_id:tr_id", $"thread_id={Long(row, "_id")}", "date DESC LIMIT 30");
+                    var mms = latest.Select(r => Field(r, "_id")).Where(s => Regex.IsMatch(s, @"^\d+$")).ToList();
                     var members = mms.Count == 0 ? [] : query.Query("content://mms/addr", "msg_id:type:address", "msg_id IN (" + string.Join(',', mms) + ")").Select(r => Field(r, "address")).Where(a => a.Length > 0 && !a.Contains("insert-address-token") && !mine.Contains(NormalizeNumber(a, country))).DistinctBy(a => NormalizeNumber(a, country)).ToList();
-                    people = new List<string> { "RCS group" };
+                    people = new List<string> { GroupLabel(latest) };
                     people.AddRange(members.Select(ContactName));
                 }
                 else
@@ -1666,7 +1745,7 @@ public sealed partial class NativeEngine
         foreach (var row in query.Query("content://sms", "_id:thread_id:address:body:date:type:read", $"thread_id={thread}" + smsStart?.Where, $"date DESC, _id DESC LIMIT {limit}").Where(r => Field(r, "thread_id").Length == 0 || Long(r, "thread_id") == thread).Where(r => smsStart?.Holds(r) != false).OrderByDescending(r => Long(r, "date")).ThenByDescending(r => Long(r, "_id")).Take(limit).Where(r => long.TryParse(Field(r, "date"), out _)))
             items.Add(new ReadMessage { Id = Field(row, "_id"), Date = Long(row, "date"), Body = Field(row, "body"), Box = Field(row, "type"), Read = Field(row, "read") != "0" });
         var memberAddresses = new List<string>();
-        var mmsRows = query.Query("content://mms", "_id:thread_id:date:msg_box:read:m_type", $"thread_id={thread}" + mmsStart?.Where, $"date DESC, _id DESC LIMIT {Math.Max(limit, 30)}").Where(r => Field(r, "thread_id").Length == 0 || Long(r, "thread_id") == thread).Where(r => mmsStart?.Holds(r) != false).OrderByDescending(r => Long(r, "date")).ThenByDescending(r => Long(r, "_id")).Take(Math.Max(limit, 30)).Where(r => long.TryParse(Field(r, "_id"), out _) && long.TryParse(Field(r, "date"), out _)).ToList();
+        var mmsRows = query.Query("content://mms", "_id:thread_id:date:msg_box:read:m_type:tr_id", $"thread_id={thread}" + mmsStart?.Where, $"date DESC, _id DESC LIMIT {Math.Max(limit, 30)}").Where(r => Field(r, "thread_id").Length == 0 || Long(r, "thread_id") == thread).Where(r => mmsStart?.Holds(r) != false).OrderByDescending(r => Long(r, "date")).ThenByDescending(r => Long(r, "_id")).Take(Math.Max(limit, 30)).Where(r => long.TryParse(Field(r, "_id"), out _) && long.TryParse(Field(r, "date"), out _)).ToList();
         // Two provider reads for the whole page instead of two per message (a 50-message RCS group was ~100 round trips).
         var mmsIds = string.Join(",", mmsRows.Select(r => Long(r, "_id")));
         var allAddresses = mmsRows.Count == 0 ? [] : query.Query("content://mms/addr", "msg_id:address:type", $"msg_id IN ({mmsIds})");
@@ -1711,7 +1790,7 @@ public sealed partial class NativeEngine
         {
             var country = SimCountry();
             var mine = NormalizeNumber(owner, country);
-            peopleShown = ["RCS group"];
+            peopleShown = [GroupLabel(mmsRows)];
             peopleShown.AddRange(memberAddresses.Where(a => a.Length > 0 && !a.Contains("insert-address-token") && NormalizeNumber(a, country) != mine).DistinctBy(a => NormalizeNumber(a, country)).Select(ContactName));
             foreach (var item in shown.Where(i => i.Sender.Length > 0))
                 item.Sender = ContactName(item.Sender);

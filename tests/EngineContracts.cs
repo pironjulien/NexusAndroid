@@ -375,6 +375,8 @@ internal static class EngineContracts
         Test("newline typing agreement is consumed once across focus revalidation", () =>
         {
             fixture.FieldText = "input";
+            // A terminal: elsewhere a line break asks for nothing.
+            fixture.Package = "com.example.terminal";
             var a = Obj("{\"steps\":[{\"do\":\"type\",\"target\":\"id:field\",\"text\":\"hello\\nworld\",\"confirm\":true}]}");
             var p = engine.Execute("act", a);
             var token = Regex.Match(Text(p), @"accord=([a-f0-9]{48})").Groups[1].Value;
@@ -382,6 +384,7 @@ internal static class EngineContracts
             a["steps"]![0]!["accord"] = token;
             var r = engine.Execute("act", a);
             Assert(fixture.FieldText.Contains("hello\nworld") && ReadBack(r), "agreement consumed twice");
+            fixture.Package = "com.example.app";
             fixture.FieldText = "input";
         });
         Test("passwords never appear in outward agreement summaries", () =>

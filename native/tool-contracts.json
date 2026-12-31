@@ -542,7 +542,7 @@
   },
   {
     "name": "messages",
-    "description": "The phone's SMS and RCS messages. No argument: recent conversations [N] with contact, date, unread count.\nconversation=N, or contact=\"Alice\" (address book name, or a number): the last `limit` messages (up to 500), with the\n`images` most recent photos attached (0 for none; videos and files are only mentioned), codes, cards and\nIBANs blacked out.\nbefore: ISO date given at the end of a response (\"older: …\") to read the next, older page. Response\nlimited to about 45,000 characters, cut between two messages.",
+    "description": "The phone's SMS and RCS messages. No argument: recent conversations [N] with contact, date, unread count.\nconversation=N, or contact=\"Alice\" (address book name, number, or name of an RCS group): the last `limit` messages (up to 500), with the\n`images` most recent photos attached (0 for none; videos and files are only mentioned), codes, cards and\nIBANs blacked out.\nbefore: ISO date given at the end of a response (\"older: …\") to read the next, older page. Response\nlimited to about 45,000 characters, cut between two messages.",
     "inputSchema": {
       "properties": {
         "conversation": {
