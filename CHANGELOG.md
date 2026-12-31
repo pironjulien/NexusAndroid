@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.8] - 2026-12-31
+
+### Fixed
+- `draft`: the step given to send the draft always names the Send button. A message of the conversation that said "send" could be
+  named in its place: pressing it sent nothing.
+
 ## [1.6.7] - 2026-12-31
 
 ### Fixed
@@ -2547,7 +2553,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.7...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.8...HEAD
+[1.6.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.4...v1.6.5

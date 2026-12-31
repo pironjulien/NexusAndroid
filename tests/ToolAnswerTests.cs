@@ -166,6 +166,35 @@ public sealed class ToolAnswerTests
     public void DraftNamesTheButtonByItsWordsWhenItsIdIsShared() =>
         Assert.Equal("Envoyer", SendStep($"<hierarchy>{Field}{SendButton()}{SendButton(left: "400", text: "Émoji")}</hierarchy>")["target"]!.ToString());
 
+    private const string Written = "<node text='draft text' package='com.example.sms' resource-id='compose_message_text' class='android.widget.EditText' bounds='[100,1800][700,2000]' clickable='true' editable='true' enabled='true'/>";
+    private static string Bubble(string text, int top, bool clickable) => $"<node text='{text}' package='{App}' resource-id='message_text' class='android.widget.TextView' bounds='[50,{top}][800,{top + 100}]' clickable='{(clickable ? "true" : "false")}' enabled='true'/>";
+
+    /// <summary>Fold, 2026-12-31, Google Messages: a message of the conversation that said "envoyer" was given as the button
+    /// that sends the draft, instead of Compose:Draft:Send, whose name is on the picture it holds.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DraftNeverTakesAMessageOfTheConversationForTheSendButton(bool clickable)
+    {
+        const string send = $"<node text='' package='{App}' resource-id='Compose:Draft:Send' class='android.view.View' bounds='[900,1850][1060,1990]' clickable='true' enabled='true'><node text='' content-desc='Envoyer un message' package='{App}' class='android.view.View' bounds='[930,1880][1030,1960]' enabled='true'/></node>";
+        Assert.Equal("id:Compose:Draft:Send", SendStep($"<hierarchy>{Bubble("Envoyer", 300, clickable)}{Bubble("Tu peux m’envoyer la photo ?", 500, clickable)}{Written}{send}</hierarchy>")["target"]!.ToString());
+    }
+
+    [Fact]
+    public void DraftFindsASendButtonWithoutAnIdUnderTheMessages()
+    {
+        const string send = $"<node text='' content-desc='Envoyer le SMS' package='{App}' class='android.widget.ImageButton' bounds='[900,1850][1060,1990]' clickable='true' enabled='true'/>";
+        Assert.Equal("desc:Envoyer le SMS", SendStep($"<hierarchy>{Bubble("Envoyer", 300, true)}{Written}{send}</hierarchy>")["target"]!.ToString());
+    }
+
+    [Fact]
+    public void DraftGivesNoStepWhenOnlyAMessageSaysSend()
+    {
+        var body = Text(Engine(new Adb(Launchable), new Phone { Xml = $"<hierarchy>{Bubble("Envoyer", 300, true)}{Written}</hierarchy>" }).Execute("draft", Obj("""{"to": "36179", "text": "draft text"}""")));
+        Assert.Contains("exact text read back", body);
+        Assert.DoesNotContain("accord=", body);
+    }
+
     // ------------------------------------------------------------------ apps by name
 
     private static Phone Apps() => new()

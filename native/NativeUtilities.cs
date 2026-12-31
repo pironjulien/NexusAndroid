@@ -1892,7 +1892,7 @@ public sealed partial class NativeEngine
             var step = new JsonObject { ["do"] = "tap" };
             try
             {
-                var send = last.FirstOrDefault(e => e.PackageName == expected && (NativeSafety.Outward(e.RawText) || NativeSafety.Outward(e.ContentDesc) || NativeSafety.Outward(e.RawText + " " + e.ContentDesc) || SendId.IsMatch(e.ResourceId)));
+                var send = SendButton(expected, text);
                 if (send is not null)
                 {
                     step["target"] = SendTarget(send);
@@ -1910,6 +1910,17 @@ public sealed partial class NativeEngine
         }
         view["content"]!.AsArray().Insert(0, new JsonObject { ["type"] = "text", ["text"] = NativeSafety.Mask(notes + HiddenGiven + Warning() + " Verify recipient before approving this exact draft.\n" + output) });
         return view;
+    }
+    /// <summary>The Send button of the draft written: level with its field or under it, by its id first, else by its words. A
+    /// message of the conversation, above the field, may say "send" too, and is not a button.</summary>
+    private UiElement? SendButton(string package, string text)
+    {
+        if (last.LastOrDefault(e => e.PackageName == package && e.Editable && e.RawText == text) is not { } field)
+            return null;
+        return last.Where(e => e.PackageName == package && !e.Editable && e.CenterY >= field.Top)
+            .Select(e => (Element: e, ById: SendId.IsMatch(e.ResourceId)))
+            .Where(c => c.ById || NativeSafety.Outward(c.Element.RawText + " " + c.Element.ContentDesc))
+            .OrderByDescending(c => c.ById).ThenByDescending(c => c.Element.Clickable).FirstOrDefault().Element;
     }
     /// <summary>How to name the Send button in the step that sends the draft: its resource id, else its own words, when they
     /// designate it alone, both of which outlive the 60 seconds of a [N].</summary>
