@@ -918,6 +918,15 @@ public sealed class NativeUtilitiesTests
         Assert.Contains("reason not shown", body);
     }
 
+    /// <summary>grep ends with 1 when it finds nothing: with no freeze recorded, the whole call failed.</summary>
+    [Fact]
+    public void NoFreezeRecordedIsAnAnswer()
+    {
+        var result = Call("logs", Json("""{"kind": "anr"}"""), new JsonObject { ["shell"] = new JsonObject { ["dumpsys dropbox"] = "", ["logcat"] = "" } });
+        Success(result);
+        Assert.Contains("; done; true", Assert.Single(Commands(result), c => c.Contains("dumpsys dropbox", StringComparison.Ordinal)));
+    }
+
     /// <summary>An app started again that freezes again within the minute: two ANRs, the first was the only one told.</summary>
     [Fact]
     public void AnrsOfTwoProcessesOfOneAppAreBothGiven()

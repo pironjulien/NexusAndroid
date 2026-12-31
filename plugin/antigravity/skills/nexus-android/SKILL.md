@@ -18,7 +18,8 @@ Take the route that does the whole job, then, among those, the least visible one
 `files`, `functions`, `settings`, `web`...), else the app in the background (default), else the user's screen
 (`screen="phone"`), when they ask to see it, when a fingerprint or a code is needed, or when an app refuses the background.
 The answer says where you are: `background screen (the user does not see it)`. When it names the screen (`bkdtqmz`), give
-`screen="bkdtqmz"` to every `look`, `act`, `launch`, `web` and `map` of the same work: other conversations have theirs.
+`screen="bkdtqmz"` to every `look`, `act`, `launch`, `draft`, `web` and `map` of the same work: other conversations
+have theirs.
 - It works with the phone asleep and locked, and while the user is using it: do not wake, unlock or wait.
 - It is the user's own app, with its tabs and its place: what they left half-written there is theirs, do not erase it. The app
   they have in front is refused: try later.
@@ -31,7 +32,8 @@ The answer says where you are: `background screen (the user does not see it)`. W
   is over 1 MB.
 - Several photos, mails or boxes: `long_press` the first to start the selection, then one
   `{"do":"tap","targets":["[4]","[5]",...]}` for all the others on the screen, read back together. Check everything that is
-  visible, then `scroll` (it stops where the finger stops, about a third of the screen); never a `swipe`, which flings the list past rows.
+  visible, then `scroll` (it stops where the finger stops, about a third of the screen); never a `swipe`, which flings the list past rows
+  and turns a sleeping screen on.
 
 ## Fast loop
 1. `phone` once if unsure the link is up (USB or paired Wi-Fi, model, screen, foreground app).

@@ -1445,7 +1445,7 @@ public sealed partial class NativeEngine
     private JsonObject AnrLogs(string pkg, DateTime? since, string wanted, int year)
     {
         var records = new List<AnrRecord>();
-        var drop = Shell("sh", "-c", "for t in data_app_anr system_app_anr; do dumpsys dropbox --print $t | grep -E '^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} [a-z_]+_anr |Process: |PID: |Subject: )'; done");
+        var drop = Shell("sh", "-c", "for t in data_app_anr system_app_anr; do dumpsys dropbox --print $t | grep -E '^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} [a-z_]+_anr |Process: |PID: |Subject: )'; done; true");  // no freeze recorded: grep finds nothing, and says 1
         DateTime? stamp = null;
         string process = "", pid = "", reason = "";
         void Keep()

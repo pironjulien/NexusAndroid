@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-31
+
+### Changed
+- Background screen: an app another conversation is at work in is waited for (40 s at most) instead of refused at once. It comes as soon as
+  that conversation closes it, or leaves it alone for 30 s. One that was over, or a script that had failed, kept it for 20 minutes.
+
+### Fixed
+- `act`, `scroll` with `until`: a list that loads its older rows as it goes (a long conversation) no longer passes for ended while they
+  come. The element looked for was told missing.
+- Background screen: an app already open on a screen of the same client is named with that screen, to go on
+  there at once. The answer blamed another conversation and said to try again.
+- Background screen: a client with sessions that gives the name of a screen gets an error. The name was ignored, and the call could go to
+  the user's screen.
+- `logs` (`anr`) answers that there is none when no app froze, instead of failing.
+
 ## [1.6.4] - 2026-12-31
 
 ### Fixed
@@ -2513,7 +2528,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.5...HEAD
+[1.6.5]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.1...v1.6.2

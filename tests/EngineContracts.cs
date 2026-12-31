@@ -914,7 +914,7 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
     /// <summary>"hidden": {xml, xml_after_input, state…}: a phone that can hold a hidden screen, with what stands there. "asleep":
     /// how many gestures it drops before it is awake; "refused": why it opens none.</summary>
     private JsonObject? Unseen => Configuration["hidden"]?.AsObject();
-    public readonly List<string> HiddenCalls = [];
+    public readonly List<string> HiddenCalls = [], HiddenNames = [];
     private bool hiddenInput, hiddenOpen;
     private int hiddenAsleep;
     public bool HasHidden => Unseen is not null;
@@ -923,7 +923,13 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
         if (Unseen!["refused"]?.ToString() is { } why)
             throw new HiddenUnsupportedException(why);
         if (Unseen["busy"]?.GetValue<bool>() == true)
-            throw new InvalidOperationException("Another conversation is working in this app");
+            throw new HiddenElsewhereException(HiddenNames.FirstOrDefault() ?? "0123456789abcdef", 9);
+        if (Unseen["busy_for"]?.GetValue<int>() is > 0 and var tries)
+        {
+            Unseen["busy_for"] = tries - 1;
+            throw new HiddenElsewhereException(HiddenNames.FirstOrDefault() ?? "0123456789abcdef", 9);
+        }
+        HiddenNames.Add(name);
         HiddenCalls.Add("start " + package + " " + string.Join(' ', arguments));
         hiddenOpen = true;
         return "Starting: Intent";

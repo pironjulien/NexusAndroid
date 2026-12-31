@@ -13,7 +13,7 @@
 //                                                            helper takes over
 //   close <name>                                             closes it: its apps go back behind the user's screen, still open
 // Errors the PC understands: "unsupported:" (no hidden screen on this phone), "in-use:" (the user has
-// this app in front, or "in-use elsewhere:", another conversation has it), "closed:" (no such screen any more), "asleep:" (nothing sent: Android drops touches while the
+// this app in front, or "in-use elsewhere:<name>:<seconds unused>", another hidden screen has it, or none any more but time ran out), "closed:" (no such screen any more), "asleep:" (nothing sent: Android drops touches while the
 // phone sleeps, and no accessibility action does the same thing there).
 //
 // Asleep, the phone drops every touch: a press, a long press and a scroll then go through the accessibility action of the
@@ -50,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,10 +65,12 @@ final class HiddenScreen {
     private static final int DENSITY = 420;
     private static final int MOST = 4;  // screens open at once
     private static final long IDLE_MS = 20 * 60_000L;  // unused: closed, with its apps
+    private static final long HELD_MS = 30_000L;  // unused for longer, a screen gives its app to who asks for it
     private static final long STILL_MS = 100, STILL_AT_MOST_MS = 1_000, ALIKE_AT_MOST_MS = 300, RESTING_MS = 200;
     private static final int STATE_ON = 2;  // Display.STATE_ON
     private static final long LIGHT_MS = 1_000, RESUME_MS = 1_500;
-    private static final long START_WAIT_MS = 5_500, START_ANSWER_MS = 7_000;
+    private static final long START_WAIT_MS = 5_500, START_ANSWER_MS = 7_000, START_LATEST_MS = 4_500;
+    private static final String IN_FRONT = "in-use: the user has this app in front";
     private static final long ANSWER_MS = 1_500;  // a refusal comes at once; later, the app was busy and may still act
     private static final long FRAME_MS = 50;
     private static final long CAPTURE_REST_MS = 10_000;  // a capture without an answer takes seconds: the frames until then
@@ -125,10 +128,7 @@ final class HiddenScreen {
                     for (String open : new ArrayList<>(OPEN.keySet())) {
                         OPEN.remove(open).close();
                     }
-                    for (long end = SystemClock.uptimeMillis() + CLOSE_WAIT_MS + CLOSE_REST_MS;
-                            CLOSING.get() > 0 && SystemClock.uptimeMillis() < end; ) {
-                        SystemClock.sleep(50);
-                    }
+                    awaitClosed();
                     return NexusQuery.empty();
                 }
                 if ("close".equals(argv[1])) {
@@ -196,16 +196,37 @@ final class HiddenScreen {
             return NexusQuery.failure("unsupported: a hidden screen needs Android 14 or later");
         }
         String[] intent = Arrays.copyOfRange(argv, 4, argv.length);
+        String[] apps = argv[3].split(",");
+        // A screen being closed takes its apps back to the user's: one started meanwhile would leave with them.
+        awaitClosed();
         String shown = inFront();
-        boolean theirs = false;
-        for (String app : argv[3].split(",")) {
-            theirs |= !app.isEmpty() && shown.contains(" " + app + "/");
-        }
+        boolean theirs = names(shown, apps);
         if (theirs && awake()) {
-            return NexusQuery.failure("in-use: the user has this app in front");
+            return NexusQuery.failure(IN_FRONT);
         }
-        if (elsewhere(argv[3].split(","), screen)) {
-            return NexusQuery.failure("in-use elsewhere: another conversation works in this app");
+        Set<String> holders = elsewhere(apps, screen);
+        for (String holder : holders) {
+            long unused = System.currentTimeMillis() - OPEN.get(holder).used;
+            if (unused < HELD_MS) {
+                return NexusQuery.failure("in-use elsewhere:" + holder + ":" + unused / 1000);
+            }
+        }
+        if (!holders.isEmpty()) {
+            // Left alone (a conversation that is over, a script that failed), they block nobody. Closed, and not only emptied: their next
+            // call must hear so, never press on the page of the other.
+            for (String holder : holders) {
+                OPEN.remove(holder).close();
+            }
+            awaitClosed();
+            // The app the user had left in front is back there.
+            shown = inFront();
+            theirs = names(shown, apps);
+            if (theirs && awake()) {
+                return NexusQuery.failure(IN_FRONT);
+            }
+        }
+        if (SystemClock.uptimeMillis() - begun > START_LATEST_MS) {
+            return NexusQuery.failure("in-use elsewhere::0");  // no time left to start it and say so: asked again
         }
         boolean opened = screen == null;
         if (opened) {
@@ -270,35 +291,52 @@ final class HiddenScreen {
         return NexusQuery.table(new String[] {"output"}, Collections.singletonList(new String[] {said}));
     }
 
+    private static boolean names(String shown, String[] apps) {
+        for (String app : apps) {
+            if (!app.isEmpty() && shown.contains(" " + app + "/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void awaitClosed() {
+        for (long end = SystemClock.uptimeMillis() + CLOSE_WAIT_MS + CLOSE_REST_MS;
+                CLOSING.get() > 0 && SystemClock.uptimeMillis() < end; ) {
+            SystemClock.sleep(50);
+        }
+    }
+
     private static String focusedTask(String shown) {
         Matcher task = Pattern.compile("mFocusedApp=.* t(\\d+)[ }]").matcher(shown);
         return task.find() ? task.group(1) : "";
     }
 
-    /** Another conversation has one of these apps on its own hidden screen: starting it here would take it from there. */
-    private static boolean elsewhere(String[] apps, HiddenScreen here) throws Exception {
-        Set<String> others = new HashSet<>();
-        for (HiddenScreen open : new ArrayList<>(OPEN.values())) {
-            if (open != here) {
-                others.add("Display #" + open.id + " ");
+    /** The names of the other hidden screens that have one of these apps: starting it here would take it from there. */
+    private static Set<String> elsewhere(String[] apps, HiddenScreen here) throws Exception {
+        Map<String, String> others = new HashMap<>();
+        for (Map.Entry<String, HiddenScreen> open : new ArrayList<>(OPEN.entrySet())) {
+            if (open.getValue() != here) {
+                others.put("Display #" + open.getValue().id + " ", open.getKey());
             }
         }
+        Set<String> holders = new HashSet<>();
         if (others.isEmpty()) {
-            return false;
+            return holders;
         }
-        boolean theirs = false;
+        String holder = null;
         for (String line : NexusQuery.dump("activity", new String[] {"Display #", "ActivityRecord{"}, "activities").split("\n")) {
             if (line.startsWith("Display #")) {
-                theirs = others.contains(line.substring(0, line.indexOf(' ', 9) + 1));
+                holder = others.get(line.substring(0, line.indexOf(' ', 9) + 1));
             }
             for (String app : apps) {
                 // The activities of the tasks alone: general lines on every display follow the last section.
-                if (theirs && !app.isEmpty() && line.contains("* Hist ") && line.contains(" " + app + "/")) {
-                    return true;
+                if (holder != null && !app.isEmpty() && line.contains("* Hist ") && line.contains(" " + app + "/")) {
+                    holders.add(holder);
                 }
             }
         }
-        return false;
+        return holders;
     }
 
     /** What the user's screen shows: the focus, and every app at work there (both halves of a split screen, the app under a

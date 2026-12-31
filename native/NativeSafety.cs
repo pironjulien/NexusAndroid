@@ -34,6 +34,15 @@ public static partial class NativeSafety
     public static readonly AsyncLocal<string?> Device = new();
     private static readonly ConcurrentDictionary<string, (string Session, string Action, DateTimeOffset Until)> Accords = new();
     private static readonly byte[] SealKey = RandomNumberGenerator.GetBytes(32);
+    [ThreadStatic] private static (string Token, (string Session, string Action, DateTimeOffset Until) Accord)? spent;
+    /// <summary>The only gesture of the call was refused by the phone, nothing started: the user's yes still stands, for the same time.</summary>
+    public static void GiveAccordBack()
+    {
+        if (spent is { } unused)
+            Accords[unused.Token] = unused.Accord;
+        spent = null;
+    }
+    public static void NoAccordSpent() => spent = null;
     public static void ForgetSession(string session) { foreach (var item in Accords.Where(p => p.Value.Session == session)) Accords.TryRemove(item.Key, out _); }
     public static string Seal(string text) => Convert.ToHexString(HMACSHA256.HashData(SealKey, Encoding.UTF8.GetBytes(text)))[..20];
     public static string Comparable(string value) => Regex.Replace(string.Concat(value.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.Format))).ToLowerInvariant(), @"[^\p{L}\p{N}]+", " ").Trim();
@@ -216,7 +225,10 @@ public static partial class NativeSafety
             return;
         var supplied = args["accord"]?.GetValue<string>();
         if (args["confirm"]?.GetValue<bool>() == true && supplied is not null && Accords.TryGetValue(supplied, out var known) && known.Session == (Session.Value ?? "stdio") && Accords.TryRemove(supplied, out var saved) && saved.Until >= DateTimeOffset.UtcNow && saved.Action == exactAction)
+        {
+            spent = (supplied, saved);
             return;
+        }
         foreach (var stale in Accords.Where(x => x.Value.Until < DateTimeOffset.UtcNow))
             Accords.TryRemove(stale.Key, out _);
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();

@@ -150,7 +150,7 @@ public sealed partial class NativeEngine
         CallForeground.Value = null;
         try
         {
-            var result = Run(name, args);
+            var result = RunOnceFree(name, args);
             // An act stopped by a failed or refused step did not do what was asked: the call says so, with the step's
             // cause, instead of "~" (not read back).
             var outcome = call.StepError is not null ? "✗" : call.Unverified ? "~" : "✓";
@@ -481,7 +481,7 @@ public sealed partial class NativeEngine
     }
     private static bool NoWindow(NativeScreen screen) => screen.Error.Contains("null root node", StringComparison.Ordinal);
     /// <summary>Why the screen could not be read, in words that say what to do.</summary>
-    private string Unreadable(NativeScreen screen) => NoWindow(screen) ? hidden ? "The background screen shows no app (it closed, or is still opening): look again, or launch it." : "No window can be read at this moment (an app opening, the phone waking): look again." : NativeSafety.Mask(screen.Error);
+    private string Unreadable(NativeScreen screen) => NoWindow(screen) ? hidden ? "The background screen shows no app (it closed, is still opening, or was taken by the user or by another conversation): look again, or launch it." : "No window can be read at this moment (an app opening, the phone waking): look again." : NativeSafety.Mask(screen.Error);
     /// <summary>The active window names something: words of a notification over it say nothing of it.</summary>
     private static bool Named(List<UiElement> elements) => elements.Any(e => e.Window == 0 && (e.Text.Length > 0 || e.ContentDesc.Length > 0));
     /// <summary>What a gesture on these ends is judged on: their own windows, the active one when there is no target.</summary>
@@ -2141,7 +2141,8 @@ public sealed partial class NativeEngine
         elements = Elements(screen);
         try
         {
-            for (var cut = false; ;)
+            // A list that loads its older rows as it goes stands still while they come: its end is two notches in a row that move nothing.
+            for (bool cut = false, still = false, ever = false; ;)
             {
                 var found = Sought(wanted, screen, elements);
                 var list = ListToSearch(step, aim, screen, elements, vertical);
@@ -2177,7 +2178,17 @@ public sealed partial class NativeEngine
                 run.Sent = false;
                 StillOurs(next, run.Package);
                 if (!moved)
-                    return found is not null ? Found() : throw new InvalidOperationException($"{shown} not found: {(notches == 1 ? "nothing moved, already at the end or not a list" : "end of the list")} ({direction})");
+                {
+                    if (found is not null)
+                        return Found();
+                    if (still || list is null && !ever || most == 1)
+                        throw new InvalidOperationException($"{shown} not found: {(ever ? "end of the list" : "nothing moved, already at the end or not a list")} ({direction})");
+                    Thread.Sleep(Tuning.SettleNoChangeMs);
+                    next = ReadWords();
+                    StillOurs(next, run.Package);
+                }
+                still = !moved;
+                ever |= moved;
                 (screen, elements) = (next, Elements(next));
             }
         }

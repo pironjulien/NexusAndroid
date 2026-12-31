@@ -39,10 +39,10 @@ public sealed partial class ActReportTests
         var reads = 0;
         var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, Node($"{reads++} s", 0, 0, 1080, 100, "android.widget.TextView", extra: ""), Rows(inputs * 900, 20)));
         var report = Act(engine, """[{"do": "scroll", "until": "Nowhere"}, {"do": "tap", "target": "Row 19"}]""");
-        Assert.Contains("Scrolled 3 notches down, then:", report);
+        Assert.Contains("Scrolled 4 notches down, then:", report);
         Assert.Contains("✗ scroll: \"Nowhere\" not found: end of the list (down)", report);
         Assert.Contains("1 later step(s) not run", report);
-        Assert.Equal(3, adb.Sent.Count());
+        Assert.Equal(4, adb.Sent.Count());  // the last two moved nothing
         var (fixedPage, _, once, _) = Start((_, _) => Screen(Page, Open));
         Assert.Contains("nothing moved", Act(fixedPage, """[{"do": "scroll", "until": "Nowhere"}]"""));
         Assert.Single(once.Sent);
@@ -116,13 +116,34 @@ public sealed partial class ActReportTests
         string Tick(int i) => i == 18 ? $"Download {reads += 7} kB" : "Row " + i;
         var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, Rows(inputs * 900, 20, Tick)));
         Assert.Contains("✗ scroll: \"Nowhere\" not found: end of the list (down)", Act(engine, """[{"do": "scroll", "until": "Nowhere"}]"""));
-        Assert.Equal(3, adb.Sent.Count());
+        Assert.Equal(4, adb.Sent.Count());
         // Pages that take each other's place, all but a word the same: that is no end.
         var (pages, _, turned, _) = Start((inputs, _) => Screen(Page, Node("", 0, 200, 1080, 1920, "androidx.viewpager.widget.ViewPager", "pager", "scrollable='true'",
             inside: Node("Photo " + Math.Min(inputs, 5), 0, 300, 1080, 400) + Node("Like", 0, 1000, 300, 1100) + Node("Comment", 300, 1000, 600, 1100) + Node("Share", 600, 1000, 900, 1100))));
         Assert.Contains("✓ scroll: \"Photo 4\" found", Act(pages, """[{"do": "scroll", "until": "Photo 4"}]"""));
         Assert.Contains("end of the list", Act(pages, """[{"do": "scroll", "until": "Photo 9"}]"""));
-        Assert.Equal(6, turned.Sent.Count());
+        Assert.Equal(7, turned.Sent.Count());
+    }
+
+    [Fact]
+    public void AListThatLoadsItsNextRowsLateIsNotAtItsEnd()
+    {
+        // Twenty rows at first; the others come only once a notch has found the end of those, twice in the way.
+        var (engine, _, adb, _) = Start((inputs, _) => Screen(Page, inputs switch
+        {
+            <= 3 => Rows(Math.Min(inputs, 2) * 900, 20),
+            <= 6 => Rows(Math.Min(inputs - 1, 4) * 900, 40),
+            _ => Rows((inputs - 2) * 900),
+        }));
+        Assert.Contains("✓ scroll: \"Row 41\" found", Act(engine, """[{"do": "scroll", "until": "Row 41"}]"""));
+        Assert.InRange(adb.Sent.Count(), 8, 9);
+        // The search starts where the former one stopped, on the last row there is.
+        var (edge, _, _, _) = Start((inputs, _) => Screen(Page, inputs <= 1 ? Rows(9999, 20) : Rows((inputs + 1) * 900)));
+        Assert.Contains("✓ scroll: \"Row 41\" found", Act(edge, """[{"do": "scroll", "until": "Row 41"}]"""));
+        // A list that never moves is said so, after its second notch.
+        var (still, _, twice, _) = Start((_, _) => Screen(Page, Rows(0)));
+        Assert.Contains("nothing moved, already at the end", Act(still, """[{"do": "scroll", "until": "Nowhere"}]"""));
+        Assert.Equal(2, twice.Sent.Count());
     }
 
     [Fact]
@@ -236,7 +257,7 @@ public sealed partial class ActReportTests
         engine.OcrReader = _ => [new("Level " + page, 400, 900, 700, 1000)];
         Assert.Contains("✓ scroll: \"level 3\" found, OCR \"Level 3\", after 3 notches down", Act(engine, """[{"do": "scroll", "until": "level 3"}]"""));
         Assert.Contains("end of the list", Act(engine, """[{"do": "scroll", "until": "Level 9"}]"""));
-        Assert.Equal(6, adb.Sent.Count());
+        Assert.Equal(7, adb.Sent.Count());
     }
 
     [Fact]

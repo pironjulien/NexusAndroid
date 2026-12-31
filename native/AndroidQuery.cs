@@ -97,7 +97,16 @@ public interface IAndroidQuery
 /// <summary>This phone cannot open a hidden screen (Android 12 or older, or its maker refuses it): nothing started.</summary>
 public sealed class HiddenUnsupportedException(string message) : InvalidOperationException(message);
 /// <summary>The hidden screen is gone: closed, unused for too long, or the phone restarted.</summary>
-public sealed class HiddenClosedException() : InvalidOperationException("The background screen is closed (its app did not open, it was unused for 20 minutes, or the phone helper restarted): nothing sent; launch the app again (screen=\"phone\" for the user's own screen)");
+public sealed class HiddenClosedException() : InvalidOperationException("The background screen is closed (its app did not open, it was unused for 20 minutes, another conversation needed its app after 30 s without use, or the phone helper restarted): nothing sent; launch the app again (screen=\"phone\" for the user's own screen)");
+/// <summary>The app is open on another background screen. Holder: the name of that screen on the phone.</summary>
+public sealed class HiddenElsewhereException(string holder, int unused) : InvalidOperationException($"Another conversation is at work in this app in the background{Since(unused)}: nothing started. Launch again: the app comes here once that conversation has closed it, or left it alone for 30 s")
+{
+    public string Holder => holder;
+    public int Unused => unused;
+    /// <summary>The name drawn for the screen that asked, kept by the next try.</summary>
+    public string Asker { get; set; } = "";
+    internal static string Since(int unused) => unused >= 5 ? $", unused for {unused} s" : ", in use";
+}
 public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
 {
     private int port;
@@ -414,7 +423,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             "closed" => new HiddenClosedException(),
             "unsupported" => new HiddenUnsupportedException(NativeSafety.Mask(why)),
             "in-use" => new InvalidOperationException("The user has this app in front of them: nothing started, it stays with them. Try again once they have left it"),
-            "in-use elsewhere" => new InvalidOperationException("Another conversation is working in this app in the background: nothing started, it keeps its page. Try again later"),
+            "in-use elsewhere" => new HiddenElsewhereException(why.Split(':')[1], int.Parse(why.Split(':')[2], CultureInfo.InvariantCulture)),
             "asleep" => new HiddenAsleepException(),
             _ => new IOException("Phone background screen: " + NativeSafety.Mask(why)),
         };

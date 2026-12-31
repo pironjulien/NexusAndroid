@@ -13,6 +13,38 @@ public sealed partial class NativeEngine
     /// <summary>Which one, for a client without a session of its own (stateless HTTP): the conversations of an AI app share one key there.
     /// Empty otherwise.</summary>
     private string hiddenId = "";
+    /// <summary>The call opens an app and does nothing else; its caller wants it on a screen of its own, whoever has it; the name of that
+    /// screen was drawn by this call.</summary>
+    private bool hiddenOpens, hiddenAny, hiddenDrawn;
+    /// <summary>Names drawn for a launch that was refused.</summary>
+    private readonly HashSet<string> hiddenEmpty = [];
+    [ThreadStatic] private static string? hiddenAgain;
+    internal double HeldAppSeconds { get; init; } = 40;
+    /// <summary>An app another conversation is at work in is waited for, the phone left to that one meanwhile: it comes once closed there,
+    /// or left alone for the 30 s after which the phone gives it.</summary>
+    private JsonObject RunOnceFree(string name, JsonObject args)
+    {
+        var held = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            while (true)
+                try
+                {
+                    NativeSafety.NoAccordSpent();
+                    return Run(name, args.DeepClone().AsObject());
+                }
+                catch (HiddenElsewhereException e) when (held.Elapsed.TotalSeconds < HeldAppSeconds)
+                {
+                    hiddenAgain = e.Asker;
+                    NativeSafety.StopGuard();
+                    NativeSafety.Cancellation.Value.WaitHandle.WaitOne(1000);
+                    NativeSafety.StopGuard();
+                    if (NativeJournal.Current.Value is { } call)
+                        call.WaitedMs = held.Elapsed.TotalMilliseconds;
+                }
+        }
+        finally { hiddenAgain = null; }
+    }
     /// <summary>The control the step was judged on: asleep, the phone takes its accessibility action in place of the touch.</summary>
     private UiElement? pressing;
     // The hidden screens opened, by session and phone, and when each was last used. Kept in a file too: the engine is replaced while the
@@ -23,9 +55,9 @@ public sealed partial class NativeEngine
     private readonly Dictionary<string, DateTimeOffset> hiddenWritten = [];
     // An app started while the phone sleeps takes longer to draw its first page.
     private const int HiddenArrivalSeconds = 10;
-    private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to every look, act, launch, web and map of this work" : " · background screen (the user does not see it)";
+    private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to every look, act, launch, draft, web and map of this work" : " · background screen (the user does not see it)";
     /// <summary>The same, in the words of an answer that may come without a view.</summary>
-    private string HiddenGiven => hidden && hiddenId.Length > 0 ? $" Give screen=\"{hiddenId}\" to every look, act, launch, web and map of this work." : "";
+    private string HiddenGiven => hidden && hiddenId.Length > 0 ? $" Give screen=\"{hiddenId}\" to every look, act, launch, draft, web and map of this work." : "";
     private static bool Stateless => NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) == true;
     private string HiddenBase => (NativeSafety.Session.Value ?? "stdio") + "\0" + stateDevice;
     private string HiddenKey => HiddenBase + (hiddenId.Length > 0 ? "\0" + hiddenId : "");
@@ -83,6 +115,7 @@ public sealed partial class NativeEngine
     {
         // map(action="open") opens a page as launch does; web reads the page of the app one works in.
         var opens = tool is "launch" or "draft" || tool is "map" or "phone_map" && Str(args, "action") == "open";
+        (hiddenOpens, hiddenAny, hiddenDrawn) = (opens, opens && Str(args, "screen") == "background", false);
         // map(action="note") keeps the page the agent is showing. A tab named by its number, or the list of tabs, is on no screen.
         var notes = tool is "map" or "phone_map" && Str(args, "action") == "note";
         if (!opens && !notes && tool is not ("look" or "act" or "web") || tool == "web" && (Str(args, "action") == "tabs" || args["tab"] is not null))
@@ -92,12 +125,16 @@ public sealed partial class NativeEngine
             throw new ArgumentException("screen: background, phone, or the name of a background screen as launch gave it");
         if (Stateless && asked.StartsWith('b') && asked != "background")
             hiddenId = asked;
+        // Left aside, the call would go to the screen of this session, or to the user's.
+        if (!Stateless && asked is not ("" or "background" or "phone"))
+            throw new InvalidOperationException("A name of a background screen is for clients without sessions: this session has one background screen and gives no name. Leave screen out: launch(app) opens it, the other calls follow it there");
         if (opens)
         {
             if (asked != "phone")
             {
-                if (Stateless && hiddenId.Length == 0 && query.HasHidden)
-                    hiddenId = "b" + System.Security.Cryptography.RandomNumberGenerator.GetString("cdfghjkmnpqrstvwxz", 6);  // no digit: it would pass for a code, and be masked
+                hiddenDrawn = Stateless && hiddenId.Length == 0 && query.HasHidden;
+                if (hiddenDrawn)
+                    hiddenId = hiddenAgain is { Length: > 0 } drawn ? drawn : "b" + System.Security.Cryptography.RandomNumberGenerator.GetString("cdfghjkmnpqrstvwxz", 6);  // no digit: it would pass for a code, and be masked
                 // Before anything can refuse it: the steps meant for an app that did not open must not go to the user's screen.
                 if (query.HasHidden)
                     KeepHidden(HiddenKey, open: true);
@@ -118,8 +155,10 @@ public sealed partial class NativeEngine
         if (hiddenId.Length > 0)
             throw new HiddenClosedException();
         var mine = Stateless ? HiddenOpen().Where(k => k.Key.StartsWith(HiddenBase + "\0", StringComparison.Ordinal) && DateTimeOffset.UtcNow - k.Value < HiddenRecent).Select(k => k.Key.Split('\0')[^1]).ToList() : [];
+        if (mine.Count > 0 && mine.All(hiddenEmpty.Contains))
+            throw new InvalidOperationException("Nothing sent: the last launch opened nothing. Launch the app again, or give screen=\"phone\" for the user's own");
         if (mine.Count > 0)
-            throw new InvalidOperationException($"Which screen? Give screen=\"{string.Join("\" or \"", mine)}\" (the background screen your launch named; others belong to other conversations), or screen=\"phone\" for the user's own");
+            throw new InvalidOperationException($"Which screen? Give screen=\"{string.Join("\" or \"", mine.Where(m => !hiddenEmpty.Contains(m)))}\" (the background screen your launch named; others belong to other conversations), or screen=\"phone\" for the user's own");
         if (asked == "background")
             throw new InvalidOperationException("Nothing is open in the background in this session: launch(app) opens it there first");
         // A session that has seen nothing yet may follow one that worked in the background: a client opens a new one by itself when the
@@ -160,6 +199,8 @@ public sealed partial class NativeEngine
             catch (Exception e) when (NativeSafety.Recoverable(e)) { NativeJournal.Engine("background screen left to close by itself", e); }
         }
     }
+    /// <summary>The name given to an agent of this client for a screen of the phone, null when it is not one of theirs.</summary>
+    private string? MineAt(string holder) => Stateless ? HiddenOpen().Keys.Where(k => k.StartsWith(HiddenBase + "\0", StringComparison.Ordinal) && HiddenNameOf(k) == holder).Select(k => k.Split('\0')[^1]).FirstOrDefault() : null;
     /// <summary>Starts an activity where the call works. On the user's screen: once they have left the phone, its trusted lock
     /// lifted; Held says that a lock screen stayed. Unseen: none of that matters, and a phone that has no hidden screen
     /// falls back to the user's.</summary>
@@ -174,6 +215,21 @@ public sealed partial class NativeEngine
                 NativeJournal.Via("helper:hidden");
                 var said = query.HiddenStart(HiddenName, package, [.. command.Skip(2)]);
                 return (said, false, new("mWakefulness=Awake\nisKeyguardShowing=false", "<hierarchy/>", 0, 0, null));
+            }
+            catch (HiddenElsewhereException e)
+            {
+                if (hiddenOpens)
+                    NativeSafety.GiveAccordBack();
+                if (hiddenAny || MineAt(e.Holder) is not { } name)
+                {
+                    e.Asker = hiddenId;
+                    throw;
+                }
+                // Still written down, which keeps the next steps off the user's screen; never offered, since nothing is under it.
+                if (hiddenDrawn)
+                    hiddenEmpty.Add(hiddenId);
+                // These conversations share a session: which of them opened it, only the agent knows.
+                throw new InvalidOperationException($"This app is already open on the background screen {name}{HiddenElsewhereException.Since(e.Unused)}: nothing started. If this conversation opened it, go on there with screen=\"{name}\"; else launch with screen=\"background\", which waits for the app");
             }
             catch (HiddenUnsupportedException e)
             {

@@ -170,7 +170,9 @@ public sealed class HiddenScreenTests
         private readonly string folder = Path.Join(TestPaths.Root, "hidden-" + Guid.NewGuid().ToString("N"));
         private NativeEngine? engine;
         public ConfiguredAdb Adb = null!;
-        public void NewEngine() => engine = new(Adb = new(Phone), Phone, folder, () => new ConfiguredControl(Phone));
+        /// <summary>How long an app at work elsewhere is waited for.</summary>
+        public double Held { get; init; }
+        public void NewEngine() => engine = new(Adb = new(Phone), Phone, folder, () => new ConfiguredControl(Phone)) { HeldAppSeconds = Held };
         public NativeEngine? Swap(NativeEngine? other)
         {
             var was = engine;
@@ -222,6 +224,84 @@ public sealed class HiddenScreenTests
         // Said too when no view is asked for: the next step would otherwise not know where it is.
         Assert.Matches("Give screen=\"b[a-z]{6}\"", desk.Call("stateless-claude", "launch", """{"app": "com.example.app", "then": "none"}"""));
         Assert.DoesNotContain("Give screen", desk.Call("s1", "launch", Launch));
+    }
+
+    [Fact]
+    public void AnAppHeldByAScreenOfTheSameClientIsNamedWithItsScreen()
+    {
+        var desk = new Desk(Phone(new() { ["xml"] = Page(Node("Unseen", 100)) }));
+        var name = System.Text.RegularExpressions.Regex.Match(desk.Call("stateless-claude", "launch", Launch), "screen=\"(b[a-z]{6})\"").Groups[1].Value;
+        desk.Phone.Configuration["hidden"]!["busy"] = true;
+        var refused = desk.Call("stateless-claude", "launch", Launch);
+        Assert.Contains($"already open on the background screen {name}, unused for 9 s", refused);
+        Assert.Contains($"screen=\"{name}\"", refused);
+        // Nothing opened under another name: it is not offered.
+        Assert.Contains($"Give screen=\"{name}\" (", desk.Call("stateless-claude", "look", "{}"));
+        // Once the other is closed, the steps meant for the launch that was refused still never go to the user's screen.
+        desk.Call("stateless-claude", "look", """{"screen": "phone"}""");
+        desk.Call("stateless-claude", "act", $$"""{"screen": "{{name}}", "steps": [{"do": "key", "keys": "home"}]}""");
+        Assert.Contains("the last launch opened nothing", desk.Call("stateless-claude", "act", """{"steps": [{"do": "key", "keys": "back"}]}"""));
+        // To anyone else, neither its name nor the way in.
+        foreach (var other in new[] { "stateless-codex", "s1" })
+        {
+            var told = desk.Call(other, "launch", Launch);
+            Assert.Contains("Another conversation is at work in this app in the background, unused for 9 s", told);
+            Assert.Contains("left it alone for 30 s", told);
+            Assert.DoesNotContain(name, told);
+        }
+    }
+
+    [Theory]
+    [InlineData("stateless-claude", "{\"app\": \"com.example.app\", \"screen\": \"background\"}")]
+    [InlineData("stateless-codex", Launch)]
+    [InlineData("s1", Launch)]
+    public void AnAppAtWorkElsewhereIsWaitedForAndOpenedOnceFree(string session, string launch)
+    {
+        var desk = new Desk(Phone(new() { ["xml"] = Page(Node("Unseen", 100)) })) { Held = 40 };
+        desk.Call("stateless-claude", "launch", Launch);
+        desk.Phone.Configuration["hidden"]!["busy_for"] = 3;
+        Assert.Contains("Opened in the background", desk.Call(session, "launch", launch));
+        Assert.Equal(0, desk.Phone.Configuration["hidden"]!["busy_for"]!.GetValue<int>());
+        // One screen was asked for, one name is known, whatever the tries.
+        if (session == "stateless-codex")
+            Assert.DoesNotContain(" or ", desk.Call(session, "look", "{}").Split('(')[0]);
+    }
+
+    [Fact]
+    public void TheUsersYesIsNotSpentByAnAppAtWorkElsewhere()
+    {
+        var desk = new Desk(Phone(new() { ["xml"] = Page(Node("Unseen", 100)) })) { Held = 40 };
+        const string Call = """{"action": "android.intent.action.CALL", "data": "tel:0639980001", "app": "com.example.app", "confirm": true}""";
+        var asked = desk.Call("s1", "launch", Call);
+        var accord = System.Text.RegularExpressions.Regex.Match(asked, "accord=([0-9a-f]{48})").Groups[1].Value;
+        Assert.True(accord.Length > 0, asked);
+        desk.Phone.Configuration["hidden"]!["busy_for"] = 2;
+        var agreed = Call.Replace("}", ", \"accord\": \"" + accord + "\"}", StringComparison.Ordinal);
+        Assert.DoesNotContain("accord=", desk.Call("s1", "launch", agreed));
+        Assert.Single(desk.Phone.HiddenCalls, c => c.Contains("CALL", StringComparison.Ordinal));
+        // Used once started.
+        Assert.Contains("accord=", desk.Call("s1", "launch", agreed));
+        Assert.Single(desk.Phone.HiddenCalls, c => c.Contains("CALL", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("look", "")]
+    [InlineData("launch", ", \"app\": \"com.example.app\"")]
+    [InlineData("act", ", \"steps\": [{\"do\": \"tap\", \"target\": \"Open\"}]")]
+    public void ANameGivenByASessionThatHasNoneNeverLeadsToTheUsersScreen(string tool, string more)
+    {
+        var phone = Phone(new() { ["xml"] = Page(Node("Unseen", 100)) });
+        phone["xml"] = Page(Node("Open", 100));
+        var desk = new Desk(phone);
+        desk.Call("s1", "look", """{"screen": "phone"}""");
+        var said = desk.Call("s1", tool, "{\"screen\": \"bcdfghj\"" + more + "}");
+        Assert.Contains("for clients without sessions", said);
+        Assert.DoesNotContain("Open", said);
+        // Its own screen is no answer either: another was asked for.
+        desk.Call("s1", "launch", Launch);
+        Assert.Contains("for clients without sessions", desk.Call("s1", tool, "{\"screen\": \"bcdfghj\"" + more + "}"));
+        Assert.DoesNotContain(desk.Adb.Commands, c => c.Contains("input' 'tap", StringComparison.Ordinal));
+        Assert.DoesNotContain(desk.Phone.HiddenCalls, c => c.StartsWith("tap", StringComparison.Ordinal));
     }
 
     [Fact]

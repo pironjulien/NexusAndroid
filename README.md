@@ -214,7 +214,8 @@ runs a batch of gestures, re-reading the screen before each one and reporting wh
 memory, one per conversation (a client without sessions is given its name, `bkdtqmz`, to pass as `screen`), where `look` and `act` then work. The user keeps their screen, their keyboard and their
 clipboard, and a phone asleep and locked in a pocket stays so. An app the user left open comes with its place and its tabs;
 `act` with the key `home` closes the screen and leaves the app open behind the user's, as if they had gone home; otherwise that
-happens after 20 minutes without use. The same safeguards,
+happens after 20 minutes without use. An app at work in one conversation is waited for by
+the others: it goes to the next one as soon as it is closed there, or left alone for 30 s. The same safeguards,
 masks and agreements apply there: nothing is sent, paid or deleted for good without the user's yes. Messages,
 notifications, contacts and settings are read through Android's own providers and `dumpsys`, never by scraping the
 screen.
@@ -505,8 +506,8 @@ listed as tested has been run here. Report your device in an
 
 - The background screen needs Android 14 or later; on an older phone, or one whose maker refuses it, the app opens on the
   user's screen and the answer says so. While the phone sleeps, Android drops touches there: presses, long presses, scrolls,
-  typing and keys go through all the same, but a swipe, a drag, a pinch or a button without an accessibility action turns the
-  screen on first (nothing else changes on it).
+  typing and keys go through all the same, but a swipe, a drag, a pinch, a press on a web page or at a bare point, and a button or a
+  list without an accessibility action turn the screen on first (nothing else changes on it).
 - An app is one for both: it is never taken while the user has it in front, and one they open while the agent uses it comes
   back to their screen. Where Android cannot give an app back still open (the call exists on Android 17, not on every version), the one the user had left
   open starts again from what it saved. A fingerprint or a code is asked on the
