@@ -25,7 +25,16 @@
 - `Microsoft.DotNet.ILCompiler` and `Microsoft.NET.ILLink.Tasks` follow the runtime of the SDK pinned by
   `global.json`: they move together and never to a new major alone (Dependabot ignores their majors).
 - The Claude Code hooks (HTTP, `/hook` of the service) are written in `plugin/.claude-plugin/plugin.json`, never in `plugin/hooks/hooks.json`: Codex
-  installs the same folder and reads that file. A hook never waits for the engine's lock, and a lost one leaves the 30 s and 20 minutes of the phone.
+  reads that file when its own manifest names no hooks. A hook never waits for the engine's lock, and a lost one leaves the 30 s and 20 minutes of the phone.
+  It may come in the middle of a gesture: what waits on the screen (`unsent`, `asked`) is judged when another asks for it, never by the hook.
+- Whose call it is, and when its turn ends (`native/HiddenTurns.cs`), seen on Claude Code 2.1.358 and in the source of Codex 0.180.0:
+  - Claude Code: `_meta["claudecode/toolUseId"]` is the `tool_use_id` its PreToolUse hook has just posted (undocumented key; without it, no
+    owner and no refusal). Only `Stop` has `background_tasks`; `Interrupt` and `StopFailure` never do, and `SubagentStop` still lists itself.
+  - Codex: `_meta.threadId` and `sessionId`. The desktop app speaks MCP 2026-07-28 without a session, its command line with one: try both. Its
+    `mcp_tool` hooks call `turn_ended`, whose answer must be an empty text; an interruption gives it 3 s, and `SessionEnd` takes none.
+  - Antigravity: `_meta["antigravity.google/root_conversation_id"]`, one session for all its conversations. Its hook is a command, started in the
+    folder of the plugin: keep that line as it is (`plugin/antigravity/hooks.json`), a change sends the plugin back to review in the Marketplace.
+    The plugin and the engine are updated apart: the script answers `{}` itself, whatever the engine prints.
 - Android allows one accessibility automation client at a time: an empty UI tree on a real phone can mean another
   tool (mobile-mcp, Appium, uiautomator2...) holds it, not an engine bug.
 - Background screen (`phone/HiddenScreen.java`, `native/HiddenScreens.cs`), learnt on a Fold, Android 17:

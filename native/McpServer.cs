@@ -130,6 +130,19 @@ public sealed class McpServer
 
     public JsonObject? HandleRequest(JsonObject req) => HandleRequest(req, "", default);
 
+    private string? AgentOfSession => agents.GetValueOrDefault(NativeSafety.Session.Value ?? stdioSession);
+
+    private const string TurnEndedName = "turn_ended";
+    /// <summary>What the hooks of the Codex plugin call (plugin/.codex-plugin/plugin.json), announced to Codex alone: it hides from its model
+    /// a tool whose visibility leaves the model out, and its hooks reach it all the same.</summary>
+    private static JsonObject TurnEndedTool() => new()
+    {
+        ["name"] = TurnEndedName,
+        ["description"] = "For the hooks of the plugin: the turn is over, its background screen is free for the others.",
+        ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
+        ["_meta"] = new JsonObject { ["ui"] = new JsonObject { ["visibility"] = new JsonArray("app") } },
+    };
+
     /// <param name="connection">Sets apart the requests of one session key that come from several conversations, whose
     /// JSON-RPC ids can be equal (stateless HTTP); empty when the session belongs to one client.</param>
     /// <param name="disconnected">Cancelled when the client that sent the request has gone.</param>
@@ -190,13 +203,16 @@ public sealed class McpServer
 
         if (method == "tools/list")
         {
+            var tools = NativeSchemas.Tools();
+            if (AgentOfSession == "codex")
+                tools.Add((JsonNode)TurnEndedTool());
             return new JsonObject
             {
                 ["jsonrpc"] = "2.0",
                 ["id"] = id?.DeepClone(),
                 ["result"] = new JsonObject
                 {
-                    ["tools"] = NativeSchemas.Tools()
+                    ["tools"] = tools
                 }
             };
         }
@@ -206,10 +222,18 @@ public sealed class McpServer
             var paramsObj = req["params"] as JsonObject;
             string toolName = paramsObj?["name"]?.GetValue<string>() ?? "";
             var args = paramsObj?["arguments"] as JsonObject ?? new JsonObject();
+            var caller = _engine.CallerOf(paramsObj?["_meta"] as JsonObject);
+            // Codex reads any text of its answer as the decision of a hook.
+            if (toolName == TurnEndedName && AgentOfSession == "codex")
+            {
+                if (caller is not null)
+                    _ = _engine.ConversationEvent(NativeEngine.TurnEnded(caller.Id));
+                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["result"] = new JsonObject { ["content"] = new JsonArray((JsonNode)new JsonObject { ["type"] = "text", ["text"] = "" }) } };
+            }
 
             try
             {
-                NativeJournal.Agent.Value = agents.GetValueOrDefault(NativeSafety.Session.Value ?? stdioSession) ?? (NativeSafety.Session.Value == stdioSession ? NativeJournal.Identify(Environment.GetEnvironmentVariable("NEXUS_AGENT")) : null);
+                NativeJournal.Agent.Value = AgentOfSession ?? (NativeSafety.Session.Value == stdioSession ? NativeJournal.Identify(Environment.GetEnvironmentVariable("NEXUS_AGENT")) : null);
                 var requestKey = (NativeSafety.Session.Value ?? stdioSession) + ":" + connection + id?.ToJsonString();
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(disconnected);
                 requests[requestKey] = cancellation;
@@ -218,6 +242,7 @@ public sealed class McpServer
                     cancellation.Cancel();
                 }
                 NativeSafety.Cancellation.Value = cancellation.Token;
+                NativeEngine.Caller.Value = caller;
                 JsonObject toolResult;
                 try
                 {
@@ -659,7 +684,7 @@ public sealed class McpServer
                     return;
                 }
 
-                // The hooks of the Claude Code plugin (plugin/.claude-plugin/plugin.json): the end of a turn or of a conversation.
+                // The hooks of the Claude Code plugin (plugin/.claude-plugin/plugin.json), and the end of a turn of Antigravity (TurnHook).
                 if (path == "/hook" && method == "POST" && offset == contentLength)
                 {
                     if (JsonNode.Parse(Encoding.UTF8.GetString(bodyBytes)) is JsonObject told)

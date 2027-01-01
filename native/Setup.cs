@@ -628,13 +628,14 @@ public static class Register
         }
         string? command = null;
         var args = new List<string>();
-        var found = false;
+        bool found = false, timed = false;
         foreach (var (name, body) in tables)
         {
             if (name is null || TableKeys(name) is not ["mcp_servers", var server] || server != Name)
                 continue;
             found = true;
             command = TomlString(Regex.Match(body, @"(?m)^\s*command\s*=\s*(.+)$").Groups[1].Value);
+            timed = Regex.IsMatch(body, $@"(?m)^\s*{CodexLongCallKey}\s*=");
             var list = ArgsLine.Match(body).Groups[1].Value;
             args = Regex.Matches(list, @"""(?:[^""\\]|\\.)*""|'[^']*'").Select(m => TomlString(m.Value) ?? "").ToList();
         }
@@ -645,7 +646,8 @@ public static class Register
         if (found && !Ours(new JsonObject { ["command"] = command ?? "", ["args"] = new JsonArray(args.Select(a => (JsonNode?)a).ToArray()) }))
             return Kept;
         var block = $"[mcp_servers.{Name}]\ncommand = {Toml(Command)}\nargs = [{Toml("--mcp")}]\nstartup_timeout_sec = 60\n";
-        if (found && command == Command && args.SequenceEqual(["--mcp"]))
+        var longCalls = $"{CodexLongCallKey} = {LongCallSeconds}\n";
+        if (found && timed && command == Command && args.SequenceEqual(["--mcp"]))
             return "already declared";
         var mine = tables.Where(t => t.Name is not null && TableKeys(t.Name) is ["mcp_servers", var s, ..] && s == Name).ToList();
         // One by one, never as a set: a file may repeat the same table (hooks).
@@ -654,8 +656,10 @@ public static class Register
         if (found && Path.GetFileName(command ?? "").Equals("NexusAndroid.exe", StringComparison.OrdinalIgnoreCase))
         {
             var own = ArgsLine.Replace(mine.First(t => TableKeys(t.Name!).Count == 2).Text, "").Split('\n').Skip(1).Where(l => l.Trim().Length > 0 && !Regex.IsMatch(l, @"^\s*(?:command|args|startup_timeout_sec)\s*=")).ToList();
-            block += string.Concat(own.Select(l => l + "\n")) + string.Concat(mine.Where(t => TableKeys(t.Name!).Count > 2).Select(t => "\n" + t.Text.Trim('\n') + "\n"));
+            block += (timed ? "" : longCalls) + string.Concat(own.Select(l => l + "\n")) + string.Concat(mine.Where(t => TableKeys(t.Name!).Count > 2).Select(t => "\n" + t.Text.Trim('\n') + "\n"));
         }
+        else
+            block += longCalls;
         var rest = string.Concat(kept).TrimEnd('\n');
         var updated = rest + (rest.Trim().Length > 0 ? "\n\n" : "") + block;
         Backup(config);
@@ -681,6 +685,10 @@ public static class Register
         }
         return changed;
     }
+
+    /// <summary>A file copy takes up to ten minutes: Antigravity gives up on a call after 180 s, Codex after 300, unless told otherwise.</summary>
+    private const int LongCallSeconds = 900;
+    private const string LongCallKey = "timeoutSeconds", CodexLongCallKey = "tool_timeout_sec";
 
     public static string? Antigravity()
     {
@@ -727,7 +735,9 @@ public static class Register
         foreach (var dir in Directory.EnumerateDirectories(target, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length))
             if (!Directory.EnumerateFileSystemEntries(dir).Any())
                 Directory.Delete(dir);
-        if (!shared && Merged(current, Entry()) is var declared && !JsonNode.DeepEquals(current, declared))
+        var declared = Merged(current, Entry());
+        declared.TryAdd(LongCallKey, LongCallSeconds);
+        if (!shared && !JsonNode.DeepEquals(current, declared))
         {
             Backup(mcpFile);
             Write(mcpFile, new JsonObject { ["mcpServers"] = new JsonObject { [Name] = declared } }.ToJsonString(Indented) + "\n");
@@ -736,7 +746,7 @@ public static class Register
         if (shared)
         {
             var data = ReadJson(mcpFile);
-            if (data["mcpServers"]?[Name] is JsonObject kept && TagAntigravityRoute(kept))
+            if (data["mcpServers"]?[Name] is JsonObject kept && TagAntigravityRoute(kept) | kept.TryAdd(LongCallKey, LongCallSeconds))
             {
                 Backup(mcpFile);
                 Write(mcpFile, data.ToJsonString(Indented) + "\n");

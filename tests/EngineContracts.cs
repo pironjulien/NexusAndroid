@@ -972,6 +972,7 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
     public bool HiddenType(string name, string package, string before, string text)
     {
         HiddenCalls.Add("type " + text);
+        HiddenTouched?.Invoke();
         hiddenInput = true;
         return true;
     }

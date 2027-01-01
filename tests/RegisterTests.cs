@@ -91,7 +91,7 @@ public sealed class RegisterTests : IDisposable
         Assert.Equal("declared", Register.Codex());
         var text = File.ReadAllText(file);
         Assert.Equal(2, text.Split(hook).Length - 1);
-        Assert.Contains("args = [\"--mcp\"]\nstartup_timeout_sec = 60\nenabled = false\n", text);
+        Assert.Contains("args = [\"--mcp\"]\nstartup_timeout_sec = 60\ntool_timeout_sec = 900\nenabled = false\n", text);
         Assert.Contains("[mcp_servers.nexus-android.env]\nNEXUS_JOURNAL = \"0\"", text);
         Assert.DoesNotContain("\n]", text);
         Assert.Equal("already declared", Register.Codex());
@@ -139,16 +139,21 @@ public sealed class RegisterTests : IDisposable
         Assert.Equal("gpt", codex[""]["model"]);
         Assert.Equal(new Dictionary<string, object> { ["command"] = "x" }, codex["mcp_servers.other"]);
         var server = codex["mcp_servers.nexus-android"];
-        Assert.Equal(["args", "command", "startup_timeout_sec"], server.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["args", "command", "startup_timeout_sec", "tool_timeout_sec"], server.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(executable, server["command"]);
         Assert.Equal(new List<string> { "--mcp" }, server["args"]);
         Assert.Equal(60L, server["startup_timeout_sec"]);
+        Assert.Equal(900L, server["tool_timeout_sec"]);
 
         var plugin = At(".gemini", "config", "plugins", "nexus-android");
         Assert.True(File.Exists(Path.Join(plugin, "plugin.json")));
         Assert.True(File.Exists(Path.Join(plugin, "skills", "nexus-android", "SKILL.md")));
         Assert.Equal(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A }, File.ReadAllBytes(Path.Join(plugin, "logo.png"))[..8]);
-        Assert.True(JsonNode.DeepEquals(Entry(), ReadJson(Path.Join(plugin, "mcp_config.json"))["mcpServers"]!["nexus-android"]));
+        var timed = Entry();
+        timed["timeoutSeconds"] = 900;
+        AssertJson(timed.ToJsonString(), ReadJson(Path.Join(plugin, "mcp_config.json"))["mcpServers"]!["nexus-android"]);
+        Assert.True(File.Exists(Path.Join(plugin, "hooks.json")));
+        Assert.True(File.Exists(Path.Join(plugin, "scripts", "turn-ended.cmd")));
         Assert.False(File.Exists(At(".gemini", "config", "mcp_config.json")));  // never a global entry
         Assert.True(JsonNode.DeepEquals(Entry(), ReadJson(Path.Join(store, "claude_desktop_config.json"))["mcpServers"]!["nexus-android"]));
 
@@ -344,6 +349,28 @@ public sealed class RegisterTests : IDisposable
         Assert.Equal(Tagged, kept[key]!.ToString());
         Assert.Equal("Bearer x", kept["headers"]!["Authorization"]!.ToString());
         Assert.DoesNotContain("0.0.1", ReadText(Path.Join(target, "plugin.json")));
+    }
+
+    /// <summary>A file copy takes up to ten minutes: an app cuts a call before unless told otherwise. A time of the user's is kept.</summary>
+    [Theory]
+    [InlineData("\"command\": \"C:\\\\old\\\\NexusAndroid.exe\", \"args\": [\"--mcp\"]", "", 900)]
+    [InlineData("\"url\": \"http://127.0.0.1:16180/mcp?agent=antigravity\"", "", 900)]
+    [InlineData("\"command\": \"C:\\\\old\\\\NexusAndroid.exe\", \"args\": [\"--mcp\"]", "240", 240)]
+    [InlineData("\"url\": \"http://127.0.0.1:16180/mcp?agent=antigravity\"", "-1", -1)]
+    public void LongCallsAreNotCutShort(string entry, string chosen, int expected)
+    {
+        var file = At(".gemini", "config", "plugins", "nexus-android", "mcp_config.json");
+        WriteText(file, "{\"mcpServers\": {\"nexus-android\": {" + entry + (chosen.Length > 0 ? ", \"timeoutSeconds\": " + chosen : "") + "}}}");
+        Assert.Equal("plugin", Register.Antigravity());
+        Assert.Equal(expected, ReadJson(file)["mcpServers"]!["nexus-android"]!["timeoutSeconds"]!.GetValue<int>());
+        Assert.Equal("plugin (already installed)", Register.Antigravity());
+
+        // Codex, an entry of ours already up to date otherwise.
+        var config = At(".codex", "config.toml");
+        WriteText(config, $"[mcp_servers.nexus-android]\ncommand = {JsonSerializer.Serialize(Register.Command)}\nargs = [\"--mcp\"]\nstartup_timeout_sec = 60\n" + (chosen.Length > 0 ? "tool_timeout_sec = 240\n" : ""));
+        Assert.Equal(chosen.Length > 0 ? "already declared" : "declared", Register.Codex());
+        Assert.Equal(chosen.Length > 0 ? 240L : 900L, Toml.Parse(ReadText(config))["mcp_servers.nexus-android"]["tool_timeout_sec"]);
+        Assert.Equal("already declared", Register.Codex());
     }
 
     /// <summary>A route already tagged, or tagged for another agent, is left byte for byte; a route with another query

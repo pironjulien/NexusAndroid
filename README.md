@@ -211,13 +211,14 @@ flowchart LR
 runs a batch of gestures, re-reading the screen before each one and reporting what really happened.
 
 **Out of the user's sight.** `launch` opens the app on a background screen: a display of its own that the phone keeps in
-memory, one per conversation (a client without sessions is given its name, `bkdtqmz`, to pass as `screen`), where `look` and `act` then work. The user keeps their screen, their keyboard and their
+memory, one per conversation (an AI app whose conversations share a session is given its name, `bkdtqmz`, to pass as `screen`; no other
+conversation may work there during the turn), where `look` and `act` then work. The user keeps their screen, their keyboard and their
 clipboard, and a phone asleep and locked in a pocket stays so. An app the user left open comes with its place and its tabs;
 `act` with the key `home` closes the screen and leaves the app open behind the user's, as if they had gone home; otherwise that
 happens after 20 minutes without use. An app at work in one conversation is waited for by
-the others: it goes to the next one as soon as it is closed there, or left alone for 30 s. With the Claude Code plugin, whose hooks tell
-the service that a turn or a conversation is over, it goes to the next one at once after the turn, and the screen is closed with the
-conversation; a text not sent yet, or an action that waits for the user's yes, keeps the 30 s and the 20 minutes. The same safeguards,
+the others: it goes to the next one as soon as it is closed there, or left alone for 30 s. With the plugins of Claude Code, Codex and Antigravity, whose hooks tell
+the service that a turn is over, it goes to the next one at once after the turn (Claude Code also tells the end of the conversation, which
+closes the screen); a text not sent yet, or an action that waits for the user's yes, keeps the 30 s and the 20 minutes. The same safeguards,
 masks and agreements apply there: nothing is sent, paid or deleted for good without the user's yes. Messages,
 notifications, contacts and settings are read through Android's own providers and `dumpsys`, never by scraping the
 screen.

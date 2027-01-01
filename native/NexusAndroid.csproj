@@ -4,7 +4,7 @@
     <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
     <RootNamespace>NexusAndroid</RootNamespace>
     <AssemblyName>NexusAndroid</AssemblyName>
-    <Version>1.6.13</Version>
+    <Version>1.7.0</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -42,6 +42,8 @@
          folder also serves Claude Code (.claude-plugin, .mcp.json) and Codex (.codex-plugin, .codex-mcp.json) from
          the NexusSystem catalog; those files are not shipped with the executable. -->
     <None Include="..\plugin\plugin.json;..\plugin\logo.png" LinkBase="plugin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\plugin\antigravity\hooks.json" LinkBase="plugin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\plugin\antigravity\scripts\turn-ended.cmd" LinkBase="plugin\scripts" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\plugin\skills\**\*" LinkBase="plugin\skills" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

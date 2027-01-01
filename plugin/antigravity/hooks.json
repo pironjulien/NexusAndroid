@@ -1,0 +1,11 @@
+{
+  "nexus-android": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "scripts\\turn-ended.cmd",
+        "timeout": 5
+      }
+    ]
+  }
+}

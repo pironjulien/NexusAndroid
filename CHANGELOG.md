@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.7.0] - 2027-01-01
+
+### Changed
+- `launch` in the background: with the Codex and Antigravity plugins too, the app a conversation opened there goes at once to another one that
+  asks for it, as soon as its turn has ended, and that of the Codex sub-agents that used it. Codex calls the local service itself;
+  Antigravity starts one short program at the end of a turn, which gives the service the id of the conversation and nothing else.
+  In Codex, the plugin's hooks have to be trusted once, as any plugin's.
+- `launch`, `look`, `act`, `draft`, `web`, `map`: each conversation of Codex, Claude Code and Antigravity has its own background screens. Those of
+  Antigravity shared one, and took each other's place. `launch` now names the screen there too; the other calls give that name as `screen`. A
+  conversation is no longer offered the screen of another, and is refused if it names it while the other one is in its turn. An app that
+  Antigravity opened there just before this update has to be launched again: its next call says so, and never goes to your screen instead.
+
+### Fixed
+- `launch` in the background, with the Claude Code plugin: an interrupted turn, or one that ends on an error, now leaves its app to the others at
+  once, or as soon as its last sub-agent has ended. It kept the 30 s. A call of another MCP server still waiting in the background no longer
+  keeps the app either.
+- `files`: with Antigravity and Codex, a copy of up to ten minutes is no longer given up by the AI app after 3 minutes (Antigravity) or 5 (Codex).
+  Setup adds the longer time to an entry that has none; one you chose is kept.
+
 ## [1.6.13] - 2027-01-01
 
 ### Changed
@@ -2612,7 +2631,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.13...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.13...v1.7.0
 [1.6.13]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.12...v1.6.13
 [1.6.12]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.11...v1.6.12
 [1.6.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.10...v1.6.11

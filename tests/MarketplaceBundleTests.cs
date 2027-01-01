@@ -28,6 +28,7 @@ public sealed class MarketplaceBundleTests
         Assert.Equal(["/d", "/c", @"${PLUGIN_ROOT}\scripts\start.cmd"], args.Take(3));
         Assert.Equal("http://127.0.0.1:16180/mcp", args[args.IndexOf("--url") + 1]);
         Assert.Equal("NexusAndroid", args[args.IndexOf("--product") + 1]);
+        Assert.Equal(900, server["timeoutSeconds"]!.GetValue<int>());
         var launcher = File.ReadAllBytes(Plugin(["antigravity", "scripts", "start.cmd"]));
         Assert.Contains("\"%ENGINE%\" --bridge %*", System.Text.Encoding.ASCII.GetString(launcher), StringComparison.Ordinal);
         Assert.Equal(launcher.Count(b => b == (byte)'\n'), launcher.Count(b => b == (byte)'\r'));  // CRLF, as cmd.exe expects

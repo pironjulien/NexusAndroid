@@ -178,7 +178,7 @@ public sealed partial class NativeEngine
         if (action is not ("stop" or "discard") || !videosAside.TryGetValue(me, out var aside))
             return null;
         var newest = video is not null && videoHold?.Owner == me;
-        if (newest && !Stateless)
+        if (newest && !Shared)
             return null;
         videosAside.Remove(me);
         var newer = newest ? $". A newer video of this client was started since and goes on: {action} again if that one is yours" : "";
@@ -582,7 +582,7 @@ public sealed partial class NativeEngine
         var me = NativeSafety.Session.Value ?? "stdio";
         if (!videosAside.TryGetValue(me, out var aside))
             return "";
-        if (Stateless)
+        if (Shared)
             videosAside[me] = aside with { Announced = true };
         else
             videosAside.Remove(me);

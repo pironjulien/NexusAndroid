@@ -42,6 +42,11 @@ public static class Program
             return await StdioBridge.RunConsoleAsync(args[1..]);
         }
 
+        if (args[0] == "--hook")
+        {
+            return await TurnHook.RunConsoleAsync();
+        }
+
         if (args.Contains("status"))
         {
             return RunStatus();
@@ -122,6 +127,7 @@ public static class Program
         Console.WriteLine("                  [--no-wait] [--no-register] [--apps claude-code,claude-desktop,codex,antigravity]");
         Console.WriteLine("  NexusAndroid.exe --bridge      Relay stdio to the shared HTTP daemon (Antigravity Marketplace plugin)");
         Console.WriteLine("                  [--url http://127.0.0.1:16180/mcp] [--product NexusAndroid]");
+        Console.WriteLine("  NexusAndroid.exe --hook antigravity  Tell the service that a turn is over (hook of the Antigravity plugin)");
         Console.WriteLine("  NexusAndroid.exe status        Display connected Android devices");
         Console.WriteLine("  NexusAndroid.exe --version     Print version info");
     }

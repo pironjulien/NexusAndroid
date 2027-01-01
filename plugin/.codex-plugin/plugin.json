@@ -1,6 +1,6 @@
 {
   "name": "nexus-android",
-  "version": "1.6.13",
+  "version": "1.7.0",
   "description": "Android phone over plain ADB (no root, no app): screen, gestures, SMS/RCS, notifications, files, settings. Served by the local NexusAndroid daemon, installed by NexusSystem (or NexusAndroid's get.ps1); needs USB debugging on the phone.",
   "author": {
     "name": "Julien Piron",
@@ -18,6 +18,46 @@
   ],
   "mcpServers": "./.codex-mcp.json",
   "skills": "./skills/",
+  "hooks": {
+    "hooks": {
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "nexus-android",
+              "tool": "turn_ended",
+              "timeout": 3
+            }
+          ]
+        }
+      ],
+      "Interrupt": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "nexus-android",
+              "tool": "turn_ended",
+              "timeout": 3
+            }
+          ]
+        }
+      ],
+      "SubagentStop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "nexus-android",
+              "tool": "turn_ended",
+              "timeout": 3
+            }
+          ]
+        }
+      ]
+    }
+  },
   "interface": {
     "displayName": "NexusAndroid",
     "shortDescription": "Your Android phone over ADB, every gesture read back",

@@ -619,7 +619,7 @@ public sealed partial class NativeEngine
         }
         if (moving && show == "image")
             show = "both";
-        var told = Str(args, "query").Length == 0 && show != "image" && (hidden || !Stateless) && elements.Count <= ListedElements;
+        var told = Str(args, "query").Length == 0 && show != "image" && (hidden || !Shared) && elements.Count <= ListedElements;
         var assigned = new List<UiElement>();
         var used = new HashSet<string>();
         foreach (var element in elements)
@@ -646,8 +646,8 @@ public sealed partial class NativeEngine
         var filtered = asked is { Length: > 0 } q ? elements.Where(e => Plain(e.Text + " " + e.ContentDesc).Contains(Plain(q), StringComparison.OrdinalIgnoreCase)).ToList()
             // The frame of a window over the app is there for the finger, not for the list.
             : elements.Where(e => !repeated.Contains(e.Id) && (e.Window == 0 || e.Clickable || e.Scrollable || e.Editable || e.Text.Length > 0 || e.ContentDesc.Length > 0)).ToList();
-        // Stateless clients share one session per AI app: another conversation may hold the last list or image, not this one.
-        var alone = NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) != true;
+        // Another conversation of the session may hold the last list or image, not this one.
+        var alone = !Shared;
         LoadIcons(elements);
         // A list too long gives no place to what has none on the screen: a web app kept its former page, 240 elements without a size,
         // and the page in front was cut off (shop of the MobileWorld bench, 01/01/2027).
