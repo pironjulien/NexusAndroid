@@ -95,6 +95,23 @@ public sealed class StdioBridgeTests
         Assert.Single(service.Requests);  // no session id given: nothing to close
     }
 
+    /// <summary>The head of a stream comes at once, before the result: a service that ends in between closes it without one,
+    /// and the client would wait for its answer for ever.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(":\n\n")]
+    [InlineData("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")]
+    [InlineData("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"resu")]
+    public async Task AStreamThatEndsWithoutItsResultSaysTheEffectIsUnknown(string stream)
+    {
+        var service = new FakeService(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(stream, Encoding.UTF8, "text/event-stream") });
+        var (lines, _) = await Relay(service, null, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\"}");
+        Assert.Equal(stream.Contains("progress", StringComparison.Ordinal) ? 2 : 1, lines.Count);
+        var reply = JsonNode.Parse(lines[^1])!;
+        Assert.Equal(7, (int)reply["id"]!);
+        Assert.Contains("its effect is unknown", (string)reply["error"]!["message"]!);
+    }
+
     [Fact]
     public async Task AServiceThatIsMissingAnswersEachRequestWithHowToInstallIt()
     {
@@ -153,6 +170,25 @@ public sealed class StdioBridgeTests
         Assert.Contains("its effect is unknown", replies[1]);
         Assert.DoesNotContain("not reachable", replies[1]);
         Assert.Contains("not reachable", replies[2]);  // nothing to undo in a list
+    }
+
+    /// <summary>The connection is reset right after the result: the call is answered, no error follows it.</summary>
+    [Fact]
+    public async Task AStreamCutAfterItsResultIsNotAnsweredTwice()
+    {
+        const string result = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}";
+        var service = new FakeService(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new CutStream(Encoding.UTF8.GetBytes("data: " + result + "\n\n"))) { Headers = { ContentType = new("text/event-stream") } },
+        });
+        var (lines, _) = await Relay(service, "", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\"}");
+        Assert.Equal(result, Assert.Single(lines));
+    }
+
+    private sealed class CutStream(byte[] content) : MemoryStream(content)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Position == Length ? throw new IOException("connection reset") : base.ReadAsync(buffer, cancellationToken);
     }
 
     [Fact]

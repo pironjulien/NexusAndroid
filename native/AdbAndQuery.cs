@@ -307,6 +307,7 @@ public partial class AdbClient
             try
             {
                 proc.Kill();
+                proc.WaitForExit(2000);  // it holds the file it was copying until it has really ended
             }
             catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { /* best-effort: the process may already be gone */ }
             throw Interrupted(timeoutMs);

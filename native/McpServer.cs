@@ -318,6 +318,9 @@ public sealed class McpServer
         return CryptographicOperations.FixedTimeEquals(a, b);
     }
 
+    /// <summary>A stateless (2026-07-28) answer never names a session: its key only groups one agent's view on this side.</summary>
+    private static string SessionHeader() => !Stateless.Value && NativeSafety.Session.Value is { Length: > 0 } session ? $"Mcp-Session-Id: {session}\r\n" : "";
+
     private static async Task WriteHttpResponseAsync(Stream stream, int status, string contentType, byte[] body)
     {
         var statusText = status switch
@@ -333,13 +336,86 @@ public sealed class McpServer
             503 => "Service Unavailable",
             _ => "Status"
         };
-        // A stateless (2026-07-28) answer never names a session: its key only groups one agent's view on this side.
-        var sessionHeader = !Stateless.Value && NativeSafety.Session.Value is { Length: > 0 } session ? $"Mcp-Session-Id: {session}\r\n" : "";
-        var header = $"HTTP/1.1 {status} {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\n{sessionHeader}Connection: close\r\n\r\n";
+        var header = $"HTTP/1.1 {status} {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\n{SessionHeader()}Connection: close\r\n\r\n";
         var headerBytes = Encoding.ASCII.GetBytes(header);
         await stream.WriteAsync(headerBytes);
         if (body.Length > 0)
             await stream.WriteAsync(body);
+    }
+
+    /// <summary>A client that reads event streams gets the head of its tool call's answer at once: some AI apps give up on a
+    /// call that has answered nothing for 60 s, and a copy can take ten minutes. Every other answer stays JSON.</summary>
+    private static bool Streams(JsonObject request, Dictionary<string, string> headers) => request["method"]?.ToString() == "tools/call" &&
+        headers.GetValueOrDefault("accept")?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>Time between two signs of life of a streamed call: Claude drops a call that stays silent for 5 minutes.</summary>
+    internal TimeSpan SignOfLife { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>The event stream that answers one tool call. Its result, its signs of life and the probes of the
+    /// disconnection watcher come from different tasks: each is written whole, one at a time.</summary>
+    private sealed class EventStream(Stream stream) : IDisposable
+    {
+        private static readonly byte[] CommentLine = Encoding.ASCII.GetBytes(":\n\n");
+        private readonly SemaphoreSlim writing = new(1, 1);
+
+        public Task StartAsync() => WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{SessionHeader()}Connection: close\r\n\r\n"));
+        public Task SendAsync(JsonObject message) => WriteAsync(Encoding.UTF8.GetBytes("event: message\ndata: " + message.ToJsonString() + "\n\n"));
+        /// <summary>What a client of event streams skips.</summary>
+        public Task CommentAsync() => WriteAsync(CommentLine);
+
+        private async Task WriteAsync(byte[] bytes)
+        {
+            await writing.WaitAsync();
+            try
+            {
+                await stream.WriteAsync(bytes);
+            }
+            finally { writing.Release(); }
+        }
+
+        public void Dispose() => writing.Dispose();
+    }
+
+    /// <summary>Runs a tool call while its event stream gives signs of life: the progress notifications the client asked
+    /// for (_meta.progressToken), else comments. None follows the end of the call.</summary>
+    private async Task<JsonObject?> WithSignsOfLifeAsync(EventStream events, JsonObject request, Func<Task<JsonObject?>> call)
+    {
+        using var ended = new CancellationTokenSource();
+        var signs = GiveSignsOfLifeAsync(events, request, ended.Token);
+        try
+        {
+            return await call();
+        }
+        finally
+        {
+            ended.Cancel();
+            await signs;
+        }
+    }
+
+    private async Task GiveSignsOfLifeAsync(EventStream events, JsonObject request, CancellationToken ended)
+    {
+        // MCP: a progress token is a string or a number.
+        var token = ((request["params"] as JsonObject)?["_meta"] as JsonObject)?["progressToken"] is JsonValue value && value.GetValueKind() is JsonValueKind.String or JsonValueKind.Number ? value : null;
+        var began = Stopwatch.StartNew();
+        try
+        {
+            using var timer = new PeriodicTimer(SignOfLife);
+            while (await timer.WaitForNextTickAsync(ended))
+            {
+                if (token is null)
+                    await events.CommentAsync();
+                else
+                    await events.SendAsync(new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["method"] = "notifications/progress",
+                        ["params"] = new JsonObject { ["progressToken"] = token.DeepClone(), ["progress"] = Math.Round(began.Elapsed.TotalSeconds, 3), ["message"] = "Still working (seconds elapsed)" },
+                    });
+            }
+        }
+        catch (OperationCanceledException) { /* the call has ended */ }
+        catch (Exception error) when (error is IOException or ObjectDisposedException) { /* the client has gone: the watcher and the answer see it too */ }
     }
 
     public async Task RunHttpAsync(int port = 16180, CancellationToken cancellationToken = default)
@@ -573,7 +649,7 @@ public sealed class McpServer
                         await WriteHttpResponseAsync(stream, 401, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Token refused"));
                         return;
                     }
-                    await WriteHttpResponseAsync(stream, 405, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("This MCP endpoint uses JSON responses; an SSE GET stream is not provided"));
+                    await WriteHttpResponseAsync(stream, 405, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("This MCP endpoint answers POST requests; an SSE GET stream is not provided"));
                     return;
                 }
 
@@ -645,6 +721,13 @@ public sealed class McpServer
                         NativeSafety.Session.Value = session;
                         httpSessions[session] = DateTimeOffset.UtcNow;
                     }
+                    if (Streams(reqObj, headers))
+                    {
+                        using var events = new EventStream(stream);
+                        await events.StartAsync();
+                        await events.SendAsync((await WithSignsOfLifeAsync(events, reqObj, () => Task.FromResult(HandleRequest(reqObj))))!);
+                        return;
+                    }
                     var resp = HandleRequest(reqObj);
                     if (resp is null)
                     {
@@ -691,12 +774,19 @@ public sealed class McpServer
         if (agent is not null)
             agents[key] = agent;
         var method = request["method"]?.ToString();
+        if (Streams(request, headers))
+        {
+            using var events = new EventStream(stream);
+            await events.StartAsync();
+            await events.SendAsync((await WithSignsOfLifeAsync(events, request, () => CallWhileConnectedAsync(stream, request, events.CommentAsync)))!);
+            return;
+        }
         // On stateless HTTP a client cancels by closing its connection. That revision keeps notifications/cancelled for
         // stdio: here its id could name the request of another conversation, so it cancels nothing.
         var response = method switch
         {
             "notifications/cancelled" => null,
-            "tools/call" => await CallWhileConnectedAsync(stream, request),
+            "tools/call" => await CallWhileConnectedAsync(stream, request, () => stream.WriteAsync(InterimResponse).AsTask()),
             _ => HandleStateless(request),
         };
         if (response is null)
@@ -710,11 +800,11 @@ public sealed class McpServer
 
     /// <summary>Runs one tool call while watching its connection: a client that leaves cancels its own call, so no later
     /// step reaches the phone (MCP 2026-07-28, Streamable HTTP).</summary>
-    private async Task<JsonObject?> CallWhileConnectedAsync(Stream stream, JsonObject request)
+    private async Task<JsonObject?> CallWhileConnectedAsync(Stream stream, JsonObject request, Func<Task> probe)
     {
         using var disconnected = new CancellationTokenSource();
         using var answered = new CancellationTokenSource();
-        var watch = WatchDisconnectAsync(stream, disconnected, answered.Token);
+        var watch = WatchDisconnectAsync(stream, probe, disconnected, answered.Token);
         try
         {
             return HandleStateless(request, Guid.NewGuid().ToString("N") + ":", disconnected.Token);
@@ -734,8 +824,9 @@ public sealed class McpServer
     /// HTTP clients do to abort) and closing only its sending side (a client that still waits for the answer) send the
     /// same FIN. Only a write tells them apart: a closed socket answers it with a reset. So an end of stream, and nothing
     /// else, is followed by interim responses (100 Continue, which HTTP lets a server send before any final response and
-    /// clients must skip): the reset they get cancels the call, and a client still reading keeps it.</summary>
-    private static async Task WatchDisconnectAsync(Stream stream, CancellationTokenSource disconnected, CancellationToken answered)
+    /// clients must skip), or by comments once an event stream has started: the reset they get cancels the call, and a
+    /// client still reading keeps it.</summary>
+    private static async Task WatchDisconnectAsync(Stream stream, Func<Task> probe, CancellationTokenSource disconnected, CancellationToken answered)
     {
         try
         {
@@ -746,7 +837,7 @@ public sealed class McpServer
             }
             for (var wait = 50; ; wait = 1000)
             {
-                await stream.WriteAsync(InterimResponse, CancellationToken.None);
+                await probe();
                 await Task.Delay(wait, answered);
             }
         }

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.11] - 2027-01-01
+
+### Fixed
+- Long calls (`files` with a large photo or video over Wi-Fi, installing an app: up to 10 minutes) are no longer silent, which made AI apps
+  such as Claude give up on them: an app that reads event streams gets the start of the answer at once, then a sign of life every 30 s (a
+  progress notification if it asked for progress). The others still get plain JSON.
+- `files`: a copy that is cut or cancelled no longer leaves a truncated file under the real name, on the PC or on the phone. The file is
+  copied under a temporary name, takes its own once whole, and never replaces one that is already there.
+- `files`: a folder whose copy to the PC is cut keeps the files already copied, in a folder named `nexus-….partial`; the error gives its path
+  and says that it is incomplete.
+
 ## [1.6.10] - 2026-12-31
 
 ### Fixed
@@ -2572,7 +2583,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.10...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.11...HEAD
+[1.6.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.10...v1.6.11
 [1.6.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.9...v1.6.10
 [1.6.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.8...v1.6.9
 [1.6.8]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.7...v1.6.8

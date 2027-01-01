@@ -657,9 +657,24 @@ public sealed partial class NativeEngine
             Directory.CreateDirectory(folder);
             // Android accepts characters Windows refuses in a name ("Note 12:30.m4a").
             var name = string.Join('_', source[(source.LastIndexOf('/') + 1)..].Split(Path.GetInvalidFileNameChars()));
-            var target = FreePath(NativeSafety.PcPath(Path.Join(folder, name), confirm));
-            adb.RunAdbArgs(["pull", "-a", source, target], 600000);
-            return Text("Copied to PC: " + target);
+            var target = NativeSafety.PcPath(Path.Join(folder, name), confirm);
+            // A copy cut midway never stands under the name of the file: it gets that name once whole.
+            var partial = Path.Join(Path.GetDirectoryName(target)!, PartialName());
+            var whole = false;
+            try
+            {
+                adb.RunAdbArgs(["pull", "-a", source, partial], 600000);
+                whole = true;
+                return Text("Copied to PC: " + MoveToFree(partial, target));
+            }
+            catch (Exception e) when (NativeSafety.Recoverable(e))
+            {
+                // Hours of photos may already be there: what a folder copy brought stays, under a name that says it is no whole folder.
+                if (whole && Path.Exists(partial) || HoldsFiles(partial))
+                    throw new IOException($"{e.Message}. " + (whole ? $"The copy is whole on the PC, but under its temporary name: {partial}" : $"The folder is incomplete on the PC: the files already copied are kept in {partial} (the last one may be cut short)"), e);
+                ErasePartial(partial);
+                throw;
+            }
         }
         if (action == "push")
         {
@@ -670,11 +685,89 @@ public sealed partial class NativeEngine
             var exists = Shell("sh", "-c", "if [ -e " + NativeSafety.Quote(target) + " ]; then echo exists; fi").Trim();
             if (exists == "exists")
                 throw new IOException("Destination exists: never overwritten");
-            adb.RunAdbArgs(["push", source, target], 600000);
+            var partial = target[..(target.LastIndexOf('/') + 1)] + PartialName();
+            try
+            {
+                adb.RunAdbArgs(["push", source, partial], 600000);
+                // mv -n says nothing when it keeps a file that appeared meanwhile: the copy is then still there.
+                var (from, to) = (NativeSafety.Quote(partial), NativeSafety.Quote(target));
+                if (Shell("sh", "-c", $"if [ -e {to} ]; then echo exists; else mv -n {from} {to} && if [ -e {from} ]; then echo exists; fi; fi").Trim() == "exists")
+                    throw new IOException("Destination exists: never overwritten");
+            }
+            catch (Exception e) when (NativeSafety.Recoverable(e))
+            {
+                if (ErasePhonePartial(partial))
+                    throw;
+                throw new IOException($"{e.Message}. An incomplete copy may be left on the phone: {partial}", e);
+            }
             Shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://" + target);
             return Text("Copied to phone: " + target);
         }
         throw new ArgumentException("Unknown files action");
+    }
+    /// <summary>Letters only: an error can name it, and digits could be masked there as a code or a card number.</summary>
+    private static string PartialName() => "nexus-" + System.Security.Cryptography.RandomNumberGenerator.GetString("abcdefghijklmnopqrstuvwxyz", 24) + ".partial";
+    private static bool HoldsFiles(string folder)
+    {
+        try
+        {
+            return Directory.Exists(folder) && Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any();
+        }
+        catch (Exception unread) when (unread is IOException or UnauthorizedAccessException)
+        {
+            return true;  // not known to be empty: kept
+        }
+    }
+    /// <summary>Gives a finished copy (a file or a folder) its name, or the next free one, never one already taken.</summary>
+    private static string MoveToFree(string partial, string path)
+    {
+        while (true)
+        {
+            var free = FreePath(path);
+            try
+            {
+                if (Directory.Exists(partial))
+                    Directory.Move(partial, free);
+                else
+                    File.Move(partial, free);
+                return free;
+            }
+            catch (IOException) when (File.Exists(free) || Directory.Exists(free)) {/* created in between: the next free name */}
+        }
+    }
+    /// <summary>Erases a file cut midway, or a folder that received no file.</summary>
+    private static void ErasePartial(string partial)
+    {
+        try
+        {
+            if (Directory.Exists(partial))
+                Directory.Delete(partial, true);
+            else
+                File.Delete(partial);
+        }
+        catch (Exception left) when (left is IOException or UnauthorizedAccessException) { NativeJournal.Engine("half a copy left on the PC: its folder does not answer", left); }
+    }
+    /// <summary>False when it may still be there (link lost: nothing is sent to whichever phone answers next).</summary>
+    private bool ErasePhonePartial(string partial)
+    {
+        var previous = NativeSafety.Cancellation.Value;
+        try
+        {
+            // The call may have been cancelled: the erasure has a time of its own.
+            using var erase = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            NativeSafety.Cancellation.Value = erase.Token;
+            adb.Shell("rm -f " + NativeSafety.Quote(partial), 5000);
+            return true;
+        }
+        catch (Exception left) when (NativeSafety.Recoverable(left))
+        {
+            NativeJournal.Engine("half a copy left on the phone: it does not answer", left);
+            return false;
+        }
+        finally
+        {
+            NativeSafety.Cancellation.Value = previous;
+        }
     }
     private static string FreePath(string path)
     {

@@ -20,8 +20,8 @@ internal static class TestPaths
     [ModuleInitializer]
     internal static void Offline()
     {
-        if (Environment.GetCommandLineArgs().Contains("--argv-fixture", StringComparer.Ordinal))
-            return;  // the argv-echo child (Entry.cs) runs no test
+        if (Environment.GetCommandLineArgs().Contains("--argv-fixture", StringComparer.Ordinal) || Entry.SlowCopy(Environment.GetCommandLineArgs()))
+            return;  // the argv-echo and slow copy children (Entry.cs) run no test
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", "0");
         Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "0");
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_ADB_DOWNLOAD", "0");

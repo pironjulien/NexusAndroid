@@ -180,7 +180,10 @@ public sealed class StdioBridge : IDisposable
             var type = response.Content.Headers.ContentType?.MediaType ?? "";
             using var body = new StreamReader(await response.Content.ReadAsStreamAsync().ConfigureAwait(false), Utf8);
             if (type.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase))
-                await RelayEventsAsync(body).ConfigureAwait(false);
+            {
+                if (!await RelayEventsAsync(body).ConfigureAwait(false))
+                    throw new IOException("the answer ended before its result");
+            }
             else
             {
                 var text = (await body.ReadToEndAsync().ConfigureAwait(false)).Trim();
@@ -201,8 +204,9 @@ public sealed class StdioBridge : IDisposable
         }
     }
 
-    /// <summary>Server-sent events: the data lines of each event, joined, become one output line.</summary>
-    private async Task RelayEventsAsync(StreamReader body)
+    /// <summary>Server-sent events: the data lines of each event, joined, become one output line. An event cut by the end
+    /// of the stream is dropped. False when no event was a reply (a service that stopped during the call).</summary>
+    private async Task<bool> RelayEventsAsync(StreamReader body)
     {
         var data = new StringBuilder();
         while (await body.ReadLineAsync().ConfigureAwait(false) is { } row)
@@ -211,12 +215,27 @@ public sealed class StdioBridge : IDisposable
                 data.Append(row.AsSpan(row.Length > 5 && row[5] == ' ' ? 6 : 5));
             else if (row.Length == 0 && data.Length > 0)
             {
-                Write(data.ToString());
+                var text = data.ToString();
+                Write(text);
+                // Nothing follows the reply: a connection cut after it must not add an error to an answered call.
+                if (IsReply(text))
+                    return true;
                 data.Clear();
             }
         }
-        if (data.Length > 0)
-            Write(data.ToString());
+        return false;
+    }
+
+    private static bool IsReply(string text)
+    {
+        try
+        {
+            return JsonNode.Parse(text) is JsonObject message && !message.ContainsKey("method");
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>The reason goes to stderr; a request (id and method) also gets a JSON-RPC error reply. A notification

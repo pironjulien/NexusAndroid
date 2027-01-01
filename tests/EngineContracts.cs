@@ -628,13 +628,14 @@ internal static class EngineContracts
             File.WriteAllText(source, "synthetic");
             adb.ArgumentCalls.Clear();
             engine.Execute("files", new JsonObject { ["action"] = "push", ["path"] = source, ["dest"] = "/sdcard/Download/quoted\"folder", ["confirm"] = true });
-            Assert(adb.ArgumentCalls.Single().SequenceEqual(new[] { "push", source, "/sdcard/Download/quoted\"folder/été 猫.txt" }), "push argv split");
+            Assert(adb.ArgumentCalls.Single().Take(2).SequenceEqual(new[] { "push", source }) && adb.ArgumentCalls.Single()[2].StartsWith("/sdcard/Download/quoted\"folder/nexus-", StringComparison.Ordinal), "push argv split");
             adb.ArgumentCalls.Clear();
             engine.Execute("files", new JsonObject { ["action"] = "pull", ["path"] = "/sdcard/Download/quoted\"folder/été 猫.txt", ["dest"] = Path.Join(root, "returned"), ["confirm"] = true });
-            Assert(adb.ArgumentCalls.Single().SequenceEqual(new[] { "pull", "-a", "/sdcard/Download/quoted\"folder/été 猫.txt", Path.Join(root, "returned", "été 猫.txt") }), "pull argv split");
+            Assert(adb.ArgumentCalls.Single().Take(3).SequenceEqual(new[] { "pull", "-a", "/sdcard/Download/quoted\"folder/été 猫.txt" }) && Path.GetDirectoryName(adb.ArgumentCalls.Single()[3]) == Path.Join(root, "returned"), "pull argv split");
+            Assert(File.Exists(Path.Join(root, "returned", "été 猫.txt")), "the copy has not its name");
             adb.ArgumentCalls.Clear();
             engine.Execute("files", new JsonObject { ["action"] = "pull", ["path"] = "/sdcard/Recordings/Note 12:30 ?.m4a", ["dest"] = Path.Join(root, "returned"), ["confirm"] = true });
-            Assert(adb.ArgumentCalls.Single()[^1] == Path.Join(root, "returned", "Note 12_30 _.m4a"), "a name Windows refuses was not adapted");
+            Assert(File.Exists(Path.Join(root, "returned", "Note 12_30 _.m4a")), "a name Windows refuses was not adapted");
         });
         Test("protected apps refuse local irreversible and anonymous buttons despite confirmation", () =>
         {
@@ -859,6 +860,8 @@ sealed class FakeAdb(FakePhone phone) : AdbClient("fake-adb.exe", ConnectionFixt
     {
         ArgumentCalls.Add(arguments.ToArray());
         Commands.Add(string.Join(" ", arguments));
+        if (arguments[0] == "pull" && arguments[1] == "-a")
+            File.WriteAllText(arguments[3], "synthetic");
         return ("", "");
     }
 }
@@ -979,6 +982,10 @@ sealed class ConfiguredAdb(ConfiguredPhone phone) : AdbClient("fixture-adb.exe",
 {
     public readonly List<string> Commands = [];
     public readonly List<string[]> ArgumentCalls = [];
+    /// <summary>What adb pull and push do, given their arguments; nothing by default.</summary>
+    public Action<string[]>? Copying;
+    /// <summary>A command holding these words finds the link lost.</summary>
+    public string? LostOn;
     public override List<DeviceInfo> GetDevices() => [new("fixture-device", "device", "Fixture Phone", true)];
     public override bool EnsureDevice() => PickDevice()?.State == "device";
     public override DeviceInfo? PickDevice()
@@ -989,6 +996,8 @@ sealed class ConfiguredAdb(ConfiguredPhone phone) : AdbClient("fixture-adb.exe",
     public override string Shell(string command, int timeoutMs = 15000)
     {
         Commands.Add(command);
+        if (LostOn is { } words && command.Contains(words, StringComparison.Ordinal))
+            throw new IOException("Link to the phone lost: nothing sent");
         if (command.Contains("@@NEXUS-STATUS@@"))
         {
             var values = phone.Configuration["shell"]?.AsObject();
@@ -1024,6 +1033,7 @@ sealed class ConfiguredAdb(ConfiguredPhone phone) : AdbClient("fixture-adb.exe",
     {
         ArgumentCalls.Add(arguments.ToArray());
         Commands.Add(string.Join(" ", arguments));
+        Copying?.Invoke([.. arguments]);
         return ("", "");
     }
     public override byte[] ExecOut(string command, int timeoutMs = 15000)
