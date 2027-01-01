@@ -251,7 +251,7 @@ public partial class AdbClient
     public virtual (string Stdout, string Stderr) RunAdbArgs(IReadOnlyList<string> arguments, int timeoutMs = 15000)
     {
         var psi = new ProcessStartInfo(AdbPath);
-        if (SelectedSerial is { Length: > 0 } serial)
+        if ((CopySerial.Value ?? SelectedSerial) is { Length: > 0 } serial)
         {
             psi.ArgumentList.Add("-s");
             psi.ArgumentList.Add(serial);

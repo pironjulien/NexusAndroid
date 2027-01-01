@@ -99,7 +99,7 @@ public sealed class HiddenUnsupportedException(string message) : InvalidOperatio
 /// <summary>Android let go of the finger of a scroll: it may have moved a little, and pressed nothing.</summary>
 public sealed class HiddenDroppedException() : InvalidOperationException("Android dropped this scroll, the page was being drawn anew; the list may have moved a little: look, then scroll again");
 /// <summary>The hidden screen is gone: closed, unused for too long, or the phone restarted.</summary>
-public sealed class HiddenClosedException() : InvalidOperationException("The background screen is closed (its app did not open, it was unused for 20 minutes, another conversation needed its app after 30 s without use, or the phone helper restarted): nothing sent; launch the app again (screen=\"phone\" for the user's own screen)");
+public sealed class HiddenClosedException() : InvalidOperationException("The background screen is closed (its app did not open, it was unused for 20 minutes, another conversation needed its app after 30 s without use or the end of your turn, or the phone helper restarted): nothing sent; launch the app again (screen=\"phone\" for the user's own screen)");
 /// <summary>The app is open on another background screen. Holder: the name of that screen on the phone.</summary>
 public sealed class HiddenElsewhereException(string holder, int unused) : InvalidOperationException($"Another conversation is at work in this app in the background{Since(unused)}: nothing started. Launch again: the app comes here once that conversation has closed it, or left it alone for 30 s")
 {

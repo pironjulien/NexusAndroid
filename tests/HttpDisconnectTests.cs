@@ -100,6 +100,25 @@ public sealed class HttpDisconnectTests : IDisposable
         Assert.False(Tapped, "a step was sent for a client that had left");
     }
 
+    /// <summary>A hook of Claude Code waits for no call in progress; without the token, or from a web page, it is refused.</summary>
+    [Theory]
+    [InlineData(Token, "", "204")]
+    [InlineData("other", "", "401")]
+    [InlineData(Token, "Origin: https://example.com\r\n", "403")]
+    public async Task AHookIsAnsweredAtOnceDuringACall(string token, string header, string status)
+    {
+        using var call = await SendWaitThenTap();
+        const string Body = """{"session_id":"one","hook_event_name":"SessionEnd"}""";
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await socket.ConnectAsync(IPAddress.Loopback, port, Now);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await socket.SendAsync(Encoding.UTF8.GetBytes($"POST /hook HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n{header}Content-Length: {Body.Length}\r\n\r\n{Body}"), Now);
+        Assert.StartsWith("HTTP/1.1 " + status, await Answer(socket), StringComparison.Ordinal);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"answered after {clock.Elapsed}");
+        phone.InputSeen = true;
+        await Answer(call);
+    }
+
     [Fact]
     public async Task AClientThatOnlyClosesItsSendingSideStillGetsItsAnswer()
     {

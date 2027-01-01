@@ -19,6 +19,8 @@ public static partial class NativeSafety
         /// <summary>Which rule refused, from a closed list the journal may keep (never screen text): "pattern",
         /// "context", "unnamed_send", "enter", "newline", "protected_app", "password_field", "keyboard_key", "deletion", "question", "policy".</summary>
         public string? Motif { get; } = motif;
+        /// <summary>The user is to be asked: the screen stands as it is until their yes.</summary>
+        public bool AsksUser { get; init; }
     }
     /// <summary>The user's emergency stop (~\.nexus\stop) halted the call: journaled as "arrêt".</summary>
     public sealed class EmergencyStop(string message) : InvalidOperationException(message);
@@ -220,7 +222,7 @@ public static partial class NativeSafety
             shown = "on phone " + device + ": " + shown;
         }
         if (!outward && args["confirm"]?.GetValue<bool>() != true)
-            throw new GuardRefusal($"Confirmation required for this exact action: {Mask(shown)}. Set confirm=true only on the user's explicit order.", motif);
+            throw new GuardRefusal($"Confirmation required for this exact action: {Mask(shown)}. Set confirm=true only on the user's explicit order.", motif) { AsksUser = true };
         if (!outward)
             return;
         var supplied = args["accord"]?.GetValue<string>();
@@ -233,7 +235,7 @@ public static partial class NativeSafety
             Accords.TryRemove(stale.Key, out _);
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
         Accords[token] = (Session.Value ?? "stdio", exactAction, DateTimeOffset.UtcNow.AddMinutes(10));
-        throw new GuardRefusal($"Exact action requiring the user's agreement: {Mask(shown)}\nSingle-use accord={token}. Show this exact summary to the user, then retry only after their explicit yes. Any changed action invalidates it.", motif);
+        throw new GuardRefusal($"Exact action requiring the user's agreement: {Mask(shown)}\nSingle-use accord={token}. Show this exact summary to the user, then retry only after their explicit yes. Any changed action invalidates it.", motif) { AsksUser = true };
     }
     public static JsonNode? MaskJson(JsonNode? node)
     {

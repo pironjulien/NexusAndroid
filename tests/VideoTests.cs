@@ -108,7 +108,12 @@ public sealed class VideoTests
         public bool WaitForExit(int milliseconds) => HasExited || milliseconds >= 5000 && (HasExited = true);
         /// <summary>What action=record waits for.</summary>
         public Task Ending = Task.CompletedTask;
-        public Task WaitForExitAsync(CancellationToken cancellation) => Ending;
+        public Action? Awaited;
+        public Task WaitForExitAsync(CancellationToken cancellation)
+        {
+            Awaited?.Invoke();
+            return Ending;
+        }
         public void Kill(bool children) => HasExited = true;
         public void Dispose() { }
     }
@@ -146,6 +151,182 @@ public sealed class VideoTests
             Assert.Equal([given], started);
             Assert.Contains("Video saved", Capture(engine, "stop"));
         }
+    }
+
+    private static T As<T>(string session, Func<T> call)
+    {
+        var before = NativeSafety.Session.Value;
+        NativeSafety.Session.Value = session;
+        try
+        {
+            return call();
+        }
+        finally { NativeSafety.Session.Value = before; }
+    }
+
+    /// <summary>A finished video that its client never came for refused every other one, for 27 minutes or without end.</summary>
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("discard")]
+    public void AFinishedVideoLeavesRoomForAnotherAndStaysItsClients(string late)
+    {
+        var first = new Recorder();
+        List<Recorder> recorders = [first, new()];
+        var adb = new Adb();
+        var engine = new NativeEngine(adb, new Phone(adb), Path.Join(TestPaths.Root, "video-" + Guid.NewGuid().ToString("N")), null, (remote, _, _) =>
+        {
+            adb.Files[remote] = TimeSpan.FromMinutes(1);
+            return recorders[adb.Files.Count == 1 && first.HasExited ? 1 : 0];
+        });
+        string? binned = null;
+        engine.Recycle = path =>
+        {
+            binned = path;
+            return true;
+        };
+        As("s1", () => Capture(engine, "start", 30));
+        // Still recording: never touched.
+        Assert.Contains("is recording", As("s2", () => Assert.Throws<InvalidOperationException>(() => Capture(engine, "start", 30)).Message));
+        (first.HasExited, first.ExitCode) = (true, 0);
+        recorders[0] = recorders[1];
+        Assert.Contains("Video started", As("s2", () => Capture(engine, "start", 30)));
+        var remote = Assert.Single(adb.Files.Keys);  // the first one left the phone
+        var told = As("s1", () => engine.Execute("capture", new JsonObject { ["action"] = late }))["content"]![0]!["text"]!.ToString();
+        var saved = Regex.Match(told, @"\S+\.mp4").Value;
+        Assert.True(File.Exists(saved), told);
+        Assert.Equal(late == "discard" ? saved : null, binned);
+        // The new one goes on, and its own client collects it.
+        Assert.Equal(remote, Assert.Single(adb.Files.Keys));
+        Assert.Contains("Video saved", As("s2", () => Capture(engine, "stop")));
+        Assert.Contains("No video recording", As("s1", () => Assert.Throws<InvalidOperationException>(() => Capture(engine, "stop")).Message));
+    }
+
+    [Fact]
+    public void AFinishedVideoThatCannotBeCopiedStaysAndStillRefuses()
+    {
+        var recorder = new Recorder();
+        var (engine, adb, started) = Start(recorder: recorder);
+        As("s1", () => Capture(engine, "start", 30));
+        (recorder.HasExited, recorder.ExitCode) = (true, 0);
+        adb.PullsLost = 1;
+        Assert.Contains("A finished video waits", As("s2", () => Assert.Throws<InvalidOperationException>(() => Capture(engine, "start", 30)).Message));
+        Assert.Single(started);
+        Assert.Contains("Video saved", As("s1", () => Capture(engine, "stop")));
+    }
+
+    /// <summary>The conversations of an AI app may share a session: the late stop of one is not for the recording of another.</summary>
+    [Fact]
+    public void ALateStopDoesNotEndTheVideoOfAnotherConversationOfTheSameClient()
+    {
+        var first = new Recorder();
+        var (engine, adb, started) = Start(recorder: first);
+        As("stateless-claude", () => Capture(engine, "start", 30));
+        (first.HasExited, first.ExitCode) = (true, 0);
+        Assert.Contains("Of the earlier one: Video saved", As("stateless-claude", () => Capture(engine, "start", 30)));
+        Assert.Equal(2, started.Count);
+        var late = As("stateless-claude", () => Capture(engine, "stop"));
+        Assert.Contains("stop again if that one is yours", late);
+        Assert.Single(adb.Files);
+        var own = As("stateless-claude", () => Capture(engine, "stop"));
+        Assert.StartsWith("Video saved", own, StringComparison.Ordinal);
+        Assert.NotEqual(Regex.Match(late, @"\S+\.mp4").Value, Regex.Match(own, @"\S+\.mp4").Value);
+        Assert.Empty(adb.Files);
+    }
+
+    /// <summary>The path of the earlier video was given at the start of the newer one: a discard is for neither without a word.</summary>
+    [Fact]
+    public void ADiscardErasesNoVideoAlreadyGivenAsSaved()
+    {
+        var first = new Recorder();
+        var (engine, adb, _) = Start(recorder: first);
+        var binned = 0;
+        engine.Recycle = _ => ++binned > 0;
+        string Discard() => As("stateless-claude", () => Capture(engine, "discard"));
+        As("stateless-claude", () => Capture(engine, "start", 30));
+        (first.HasExited, first.ExitCode) = (true, 0);
+        var saved = Regex.Match(As("stateless-claude", () => Capture(engine, "start", 30)), @"\S+\.mp4").Value;
+        (first.HasExited, first.ExitCode) = (false, null);
+        var refused = Assert.Throws<InvalidOperationException>(() => Discard()).Message;
+        Assert.Contains(saved, refused);
+        Assert.Contains("discard again if that one is yours", refused);
+        Assert.Single(adb.Files);
+        Assert.Contains("Video erased from the phone", Discard());
+        Assert.Empty(adb.Files);
+        Assert.Equal(0, binned);
+        Assert.True(File.Exists(saved));
+    }
+
+    /// <summary>The call that waits for the end of its video is the one that collects it.</summary>
+    [Fact]
+    public void AVideoThatItsRecordWaitsForIsNotPutAside()
+    {
+        var recorder = new Recorder();
+        var (engine, adb, started) = Start(recorder: recorder);
+        string? other = null;
+        recorder.Awaited = () =>
+        {
+            (recorder.HasExited, recorder.ExitCode) = (true, 0);
+            other = Assert.Throws<InvalidOperationException>(() => As("s2", () => Capture(engine, "start", 30))).Message;
+        };
+        Assert.StartsWith("Video saved", As("s1", () => Capture(engine, "record", 30)), StringComparison.Ordinal);
+        Assert.Contains("try again in a moment", other);
+        Assert.Single(started);
+        Assert.Empty(adb.Files);
+    }
+
+    /// <summary>Its video gone meanwhile, a record neither ends nor takes the one that another conversation of its client has started since.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARecordNeverTakesTheVideoOfAnother(bool cancelled)
+    {
+        var recorder = new Recorder { Ending = cancelled ? Task.FromCanceled(new CancellationToken(true)) : Task.CompletedTask };
+        var (engine, adb, started) = Start(recorder: recorder);
+        recorder.Awaited = () =>
+        {
+            Capture(engine, "discard");
+            recorder.HasExited = false;
+            Capture(engine, "start", 30);
+        };
+        var error = As("stateless-claude", () => Assert.ThrowsAny<Exception>(() => Capture(engine, "record", 30)));
+        Assert.Equal(cancelled, error is OperationCanceledException);
+        Assert.Equal(2, started.Count);
+        Assert.Single(adb.Files);
+        Assert.StartsWith("Video saved", As("stateless-claude", () => Capture(engine, "stop")), StringComparison.Ordinal);
+    }
+
+    /// <summary>A video of half an hour takes minutes to copy: the call that finds it in its way does not hold the phone so long.</summary>
+    [Fact]
+    public void ALongCopyIsLeftToTheClientOfTheVideo()
+    {
+        var recorder = new Recorder();
+        var adb = new Adb();
+        var phone = new Phone(adb);
+        var engine = new NativeEngine(adb, phone, Path.Join(TestPaths.Root, "video-" + Guid.NewGuid().ToString("N")), null, (remote, _, _) =>
+        {
+            adb.Files[remote] = TimeSpan.FromMinutes(1);
+            return recorder;
+        })
+        { AsideCopy = TimeSpan.FromMilliseconds(500) };
+        As("s1", () => Capture(engine, "start", 30));
+        (recorder.HasExited, recorder.ExitCode) = (true, 0);
+        var pulls = 0;
+        adb.Pulling = target =>
+        {
+            pulls++;
+            var until = Stopwatch.StartNew();
+            for (var size = 1; !NativeSafety.Cancellation.Value.IsCancellationRequested && until.Elapsed < TimeSpan.FromSeconds(6); size++)
+            {
+                File.WriteAllText(target, new string('x', size));
+                Thread.Sleep(50);
+            }
+            NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
+        };
+        for (var i = 0; i < 2; i++)
+            Assert.Contains("A finished video waits", As("s2", () => Assert.Throws<InvalidOperationException>(() => Capture(engine, "start", 30)).Message));
+        Assert.Equal(1, pulls);
+        adb.Pulling = null;
+        Assert.StartsWith("Video saved", As("s1", () => Capture(engine, "stop")), StringComparison.Ordinal);
     }
 
     /// <summary>The recorder ended between the list of processes and its signal: the video, whole, was erased.</summary>
@@ -263,7 +444,7 @@ public sealed class VideoTests
     {
         var (engine, adb, _) = Start();
         Capture(engine, "start", 30);
-        adb.PullsLost = 2;
+        adb.PullsLost = 3;  // the copy that the next start tries too
         Assert.Throws<IOException>(() => Capture(engine, "stop"));
         var waiting = Assert.Throws<InvalidOperationException>(() => Capture(engine, "start", 30)).Message;
         Assert.Contains("A finished video waits", waiting);
@@ -691,7 +872,7 @@ public sealed class VideoTests
         var (engine, adb, _) = Start(recorder: recorder);
         Capture(engine, "start", 600);
         (recorder.ExitCode, recorder.HasExited) = (exit, true);
-        adb.PullsLost = 1;
+        adb.PullsLost = 2;  // the copy that the next start tries too
         Assert.Contains("still on the phone", Assert.Throws<IOException>(() => Capture(engine, "stop")).Message);
         Assert.Contains("A finished video waits", Assert.Throws<InvalidOperationException>(() => Capture(engine, "start", 30)).Message);
         // The link is lost again, then the user opens their bank.

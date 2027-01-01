@@ -924,6 +924,11 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
     private bool hiddenInput, hiddenOpen;
     private int hiddenAsleep;
     private int hiddenDropped;
+    /// <summary>Under "one_holder", as on a phone: the screen that has the app keeps it from the others until it is closed.</summary>
+    public string? Holder;
+    private bool OneHolder => Unseen!["one_holder"]?.GetValue<bool>() == true;
+    /// <summary>Called as a gesture reaches the hidden screen.</summary>
+    public Action? HiddenTouched;
     public bool HasHidden => Unseen is not null;
     public string HiddenStart(string name, string package, IReadOnlyList<string> arguments)
     {
@@ -936,6 +941,9 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
             Unseen["busy_for"] = tries - 1;
             throw new HiddenElsewhereException(HiddenNames.FirstOrDefault() ?? "0123456789abcdef", 9);
         }
+        if (OneHolder && Holder is { } other && other != name)
+            throw new HiddenElsewhereException(other, 9);
+        Holder = name;
         HiddenNames.Add(name);
         HiddenCalls.Add("start " + package + " " + string.Join(' ', arguments));
         hiddenOpen = true;
@@ -943,7 +951,7 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
     }
     public NativeScreen HiddenScreen(string name, bool image)
     {
-        if (!hiddenOpen || Unseen!["gone"]?.GetValue<bool>() == true)
+        if (!hiddenOpen || OneHolder && Holder != name || Unseen!["gone"]?.GetValue<bool>() == true)
             throw new HiddenClosedException();
         return new("mWakefulness=Awake\nisKeyguardShowing=false\nmCurrentFocus=Window{hidden u0 " + (Unseen["package"]?.ToString() ?? "com.example.app") + "/.Main}",
             (hiddenInput ? Unseen["xml_after_input"]?.ToString() : null) ?? Unseen["xml"]?.ToString() ?? "<hierarchy/>", 1080, 2000, null);
@@ -953,6 +961,7 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
         if (hiddenAsleep++ < (Unseen!["asleep"]?.GetValue<int>() ?? 0))
             return false;
         HiddenCalls.Add(string.Join(' ', gesture));
+        HiddenTouched?.Invoke();
         if (gesture[0] == "scroll" && hiddenDropped++ < (Unseen["dropped"]?.GetValue<int>() ?? 0))
             throw new HiddenDroppedException();
         if (Unseen["unconfirmed"]?.GetValue<bool>() == true)
@@ -969,6 +978,9 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
     public void HiddenClose(string name)
     {
         HiddenCalls.Add("close");
+        if (OneHolder && Holder != name)
+            return;
+        Holder = null;
         hiddenOpen = false;
     }
     public List<Dictionary<string, string>> Query(string uri, string projection = "", string where = "", string sort = "")
@@ -989,11 +1001,14 @@ sealed class ConfiguredAdb(ConfiguredPhone phone) : AdbClient("fixture-adb.exe",
     public Action<string[]>? Copying;
     /// <summary>A command holding these words finds the link lost.</summary>
     public string? LostOn;
-    public override List<DeviceInfo> GetDevices() => [new("fixture-device", "device", "Fixture Phone", true)];
+    /// <summary>When the phone was last touched, by anyone: what "dumpsys power" says.</summary>
+    public Func<DateTimeOffset>? Touched;
+    public string Serial = "fixture-device";
+    public override List<DeviceInfo> GetDevices() => [new(Serial, "device", "Fixture Phone", true)];
     public override bool EnsureDevice() => PickDevice()?.State == "device";
     public override DeviceInfo? PickDevice()
     {
-        SelectedSerial = "fixture-device";
+        SelectedSerial = Serial;
         return GetDevices()[0];
     }
     public override string Shell(string command, int timeoutMs = 15000)
@@ -1001,6 +1016,8 @@ sealed class ConfiguredAdb(ConfiguredPhone phone) : AdbClient("fixture-adb.exe",
         Commands.Add(command);
         if (LostOn is { } words && command.Contains(words, StringComparison.Ordinal))
             throw new IOException("Link to the phone lost: nothing sent");
+        if (Touched is { } touched && command.Contains("lastUserActivityTime", StringComparison.Ordinal))
+            return $"lastUserActivityTime=1 ({(long)(DateTimeOffset.UtcNow - touched()).TotalMilliseconds} ms ago)";
         if (command.Contains("@@NEXUS-STATUS@@"))
         {
             var values = phone.Configuration["shell"]?.AsObject();

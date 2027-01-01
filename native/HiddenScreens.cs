@@ -22,28 +22,47 @@ public sealed partial class NativeEngine
     internal double HeldAppSeconds { get; init; } = 40;
     /// <summary>An app another conversation is at work in is waited for, the phone left to that one meanwhile: it comes once closed there,
     /// or left alone for the 30 s after which the phone gives it.</summary>
+    /// <remarks>The user holding their phone is waited for the same way, as long as nothing of the call has left.</remarks>
     private JsonObject RunOnceFree(string name, JsonObject args)
     {
         var held = System.Diagnostics.Stopwatch.StartNew();
+        System.Diagnostics.Stopwatch? owner = null;
+        void Wait(TimeSpan pause, System.Diagnostics.Stopwatch since)
+        {
+            NativeSafety.StopGuard();
+            NativeSafety.Cancellation.Value.WaitHandle.WaitOne(pause);
+            NativeSafety.StopGuard();
+            if (NativeJournal.Current.Value is { } call)
+                call.WaitedMs = since.Elapsed.TotalMilliseconds;
+        }
         try
         {
             while (true)
                 try
                 {
                     NativeSafety.NoAccordSpent();
+                    begun = false;
                     return Run(name, args.DeepClone().AsObject());
                 }
                 catch (HiddenElsewhereException e) when (held.Elapsed.TotalSeconds < HeldAppSeconds)
                 {
                     hiddenAgain = e.Asker;
-                    NativeSafety.StopGuard();
-                    NativeSafety.Cancellation.Value.WaitHandle.WaitOne(1000);
-                    NativeSafety.StopGuard();
-                    if (NativeJournal.Current.Value is { } call)
-                        call.WaitedMs = held.Elapsed.TotalMilliseconds;
+                    Wait(TimeSpan.FromSeconds(1), held);
+                }
+                catch (OwnerHoldsException e)
+                {
+                    // The user's yes to this very call still stands: it has done nothing.
+                    NativeSafety.GiveAccordBack();
+                    Wait(TimeSpan.FromMilliseconds(Math.Clamp(e.Next.TotalMilliseconds, 160, 1000)), owner ??= System.Diagnostics.Stopwatch.StartNew());
                 }
         }
-        finally { hiddenAgain = null; }
+        finally
+        {
+            hiddenAgain = null;
+            if (ownerUntil is not null)
+                Interlocked.Decrement(ref ownerAwaited);
+            ownerUntil = null;
+        }
     }
     /// <summary>The control the step was judged on: asleep, the phone takes its accessibility action in place of the touch.</summary>
     private UiElement? pressing;
@@ -131,7 +150,10 @@ public sealed partial class NativeEngine
         if (asked is not ("" or "background" or "phone") && !System.Text.RegularExpressions.Regex.IsMatch(asked, @"^b[a-z0-9]{6}\z"))
             throw new ArgumentException("screen: background, phone, or the name of a background screen as launch gave it");
         if (Stateless && asked.StartsWith('b') && asked != "background")
+        {
             hiddenId = asked;
+            TakeUp(asked);
+        }
         // Left aside, the call would go to the screen of this session, or to the user's.
         if (!Stateless && asked is not ("" or "background" or "phone"))
             throw new InvalidOperationException("A name of a background screen is for clients without sessions: this session has one background screen and gives no name. Leave screen out: launch(app) opens it, the other calls follow it there");
@@ -192,13 +214,16 @@ public sealed partial class NativeEngine
     {
         query.HiddenClose(HiddenName);
         KeepHidden(HiddenKey, open: false);
+        ForgetScreen(hiddenId);
+        leavesUnsent = leavesAsked = null;
     }
     /// <summary>The conversation is over: its apps go back behind the user's screen. On the phone in use alone; another one, or one that
     /// does not answer, closes them after its 20 minutes. Its entry stays: an expired session can come back under the same id, and must
     /// hear that its screen is closed.</summary>
-    private void CloseHiddenOf(string session)
+    private void CloseHiddenOf(string session) => CloseScreens(k => k.StartsWith(session + "\0", StringComparison.Ordinal));
+    private void CloseScreens(Func<string, bool> which)
     {
-        foreach (var key in HiddenOpen().Keys.Where(k => k.StartsWith(session + "\0", StringComparison.Ordinal)).ToList())
+        foreach (var key in HiddenOpen().Keys.Where(which).ToList())
         {
             try
             {
@@ -221,7 +246,7 @@ public sealed partial class NativeEngine
             {
                 NativeSafety.StopGuard();
                 NativeJournal.Via("helper:hidden");
-                var said = query.HiddenStart(HiddenName, package, [.. command.Skip(2)]);
+                var said = StartHidden(package, [.. command.Skip(2)]);
                 return (said, false, new("mWakefulness=Awake\nisKeyguardShowing=false", "<hierarchy/>", 0, 0, null));
             }
             catch (HiddenElsewhereException e)
@@ -248,6 +273,7 @@ public sealed partial class NativeEngine
             }
         var screen = Read();
         WaitForOwner(screen);
+        begun = true;
         screen = LiftTrustedLock(screen);
         KeepScreenAwake(screen);
         // Behind a lock screen that stays, no window is drawn: `am start -W` would hold the call until Android gives up,
@@ -271,25 +297,29 @@ public sealed partial class NativeEngine
             gesture = [.. gesture, "|", .. new[] { control.Left, control.Top, control.Right, control.Bottom }.Select(n => n.ToString(CultureInfo.InvariantCulture)), control.ClassName, control.ResourceId];
         try
         {
-            if (query.HiddenInput(HiddenName, gesture))
-                return;
-            adb.Shell("input keyevent KEYCODE_WAKEUP");
-            for (var until = DateTime.UtcNow.AddSeconds(2); DateTime.UtcNow < until;)
-            {
-                NativeSafety.StopGuard();
-                Thread.Sleep(120);
-                if (!query.HiddenInput(HiddenName, gesture))
-                    continue;
-                presenceWarning += " This gesture needs the phone awake: its screen was turned on.";
-                return;
-            }
-            throw new InvalidOperationException("The phone sleeps, drops this gesture and did not wake: nothing sent");
+            SendUnseen(() => SendHidden(gesture));
         }
         catch (Exception e) when (e is TimeoutException or IOException and not AndroidQuery.HelperUnreachableException)
         {
             NativeSafety.Cancellation.Value.ThrowIfCancellationRequested();
             throw new NativeSafety.LinkLost(e.Message, e);
         }
+    }
+    private void SendHidden(string[] gesture)
+    {
+        if (query.HiddenInput(HiddenName, gesture))
+            return;
+        adb.Shell("input keyevent KEYCODE_WAKEUP");
+        for (var until = DateTime.UtcNow.AddSeconds(2); DateTime.UtcNow < until;)
+        {
+            NativeSafety.StopGuard();
+            Thread.Sleep(120);
+            if (!query.HiddenInput(HiddenName, gesture))
+                continue;
+            presenceWarning += " This gesture needs the phone awake: its screen was turned on.";
+            return;
+        }
+        throw new InvalidOperationException("The phone sleeps, drops this gesture and did not wake: nothing sent");
     }
     /// <summary>A paste goes through the clipboard of the phone, the user's: not while they are using it. Their last touch cannot be
     /// told from ours on an awake phone, so any recent one counts.</summary>

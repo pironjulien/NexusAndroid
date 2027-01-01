@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.13] - 2027-01-01
+
+### Changed
+- `launch` in the background, with the Claude Code plugin: once a conversation has ended its turn, the app it opened there goes at once to
+  another conversation that asks for it, without the 30 s. The screen stays open, and the conversation takes it up again by using it. It is
+  closed when the conversation ends, not 20 minutes later. A text not sent yet (a search does not count), or an action that waits for your
+  yes, keeps the former rule, and so does a turn whose end does not say whether a sub-agent is still at work.
+  The plugin's hooks call the local service directly: they start no program.
+- `act`, `launch`, `draft`, `capture`: while a call waits for you to put the phone down (20 s at most), the other AI apps go on working
+  on it out of your sight; they were kept waiting, then refused. A call that has already sent something is never started again.
+- `files`: the phone stays free for the other calls while a file is copied. If it cannot be reached again at the end of a `push`, the whole copy
+  stays on it and the error gives its name.
+- `capture`: a finished video that its AI never came for no longer blocks other videos and other phones. It is copied to the folder chosen at
+  its start when another call needs the phone; a later `stop` gives its path, a later `discard` sends it to the Recycle Bin, unless its path
+  was already given by a newer `start`. A copy that would hold the phone for more than 20 s is left to its AI, as before.
+
 ## [1.6.12] - 2027-01-01
 
 ### Fixed
@@ -2596,7 +2612,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.12...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.13...HEAD
+[1.6.13]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.12...v1.6.13
 [1.6.12]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.11...v1.6.12
 [1.6.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.10...v1.6.11
 [1.6.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.9...v1.6.10

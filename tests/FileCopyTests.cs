@@ -47,6 +47,84 @@ public sealed class FileCopyTests
         Assert.Equal("whole", File.ReadAllText(Path.Join(folder, "photo (2).jpg")));
     }
 
+    /// <summary>Ten minutes of copy kept every other call away.</summary>
+    [Theory]
+    [InlineData("pull")]
+    [InlineData("push")]
+    public async Task TheOtherCallsGoOnDuringACopy(string way)
+    {
+        using var copying = new ManualResetEventSlim();
+        using var end = new ManualResetEventSlim();
+        string? with = null;
+        adb.Copying = arguments =>
+        {
+            with = AdbClient.CopySerial.Value;
+            if (way == "pull")
+                File.WriteAllText(arguments[3], "whole");
+            copying.Set();
+            end.Wait(TimeSpan.FromSeconds(20));
+        };
+        var copy = Task.Run(() => way == "pull" ? Pull("/sdcard/DCIM/video.mp4") : Push(), TestContext.Current.CancellationToken);
+        Assert.True(copying.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        try
+        {
+            var other = Task.Run(() => engine.Execute("files", new JsonObject { ["action"] = "list" }), TestContext.Current.CancellationToken);
+            await other.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.False(copy.IsCompleted);
+        }
+        finally { end.Set(); }
+        Assert.StartsWith("Copied to", await copy, StringComparison.Ordinal);
+        Assert.Equal("fixture-device", with);
+    }
+
+    [Fact]
+    public void AnotherPhoneAfterTheCopyReceivesNothing()
+    {
+        string? partial = null;
+        adb.Copying = arguments =>
+        {
+            partial = arguments[2];
+            adb.Serial = "another-device";
+        };
+        var message = Assert.ThrowsAny<Exception>(Push).Message;
+        Assert.Contains("whole on the phone, but under its temporary name: " + partial, message);
+        Assert.DoesNotContain(Commands, c => c.Contains("mv -n", StringComparison.Ordinal) || c.StartsWith("rm ", StringComparison.Ordinal));
+    }
+
+    private sealed class WifiAdb() : AdbClient("fixture-adb.exe", ConnectionFixtureState.New())
+    {
+        public int Disconnected;
+        public Action? Meanwhile;
+        public override (string Stdout, string Stderr) RunHost(string arguments, int timeoutMs = 15000)
+        {
+            Disconnected += arguments.StartsWith("disconnect ", StringComparison.Ordinal) ? 1 : 0;
+            return ("", "");
+        }
+        public override (string Stdout, string Stderr) RunAdbArgs(IReadOnlyList<string> arguments, int timeoutMs = 15000)
+        {
+            Meanwhile?.Invoke();
+            return ("", "");
+        }
+    }
+
+    [Fact]
+    public void AReadThatFailsDuringACopyLeavesItsLinkOpen()
+    {
+        const string Wifi = "192.0.2.9:40000";
+        var wifi = new WifiAdb { SelectedSerial = Wifi };
+        wifi.Meanwhile = () => Task.Run(() =>
+        {
+            AdbClient.KeepLink.Value = false;  // a call of its own
+            wifi.ConnectionLost(Wifi);
+        }).Wait();
+        wifi.Copy(Wifi, ["pull", "a", "b"], 1000);
+        Assert.Null(wifi.SelectedSerial);
+        Assert.Equal(0, wifi.Disconnected);
+        wifi.SelectedSerial = Wifi;
+        wifi.ConnectionLost(Wifi);
+        Assert.Equal(1, wifi.Disconnected);
+    }
+
     [Fact]
     public void AFolderIsPulledTheSameWay()
     {

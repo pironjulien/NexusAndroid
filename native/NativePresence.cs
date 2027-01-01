@@ -107,6 +107,46 @@ public sealed partial class NativeEngine
     // agent open an app over a conversation the user was reading (2026-11-06); after a look, 3 s keeps hand-overs fast.
     internal const double OwnerQuietSeconds = 15;
     internal const double OwnerActiveSeconds = 3;
+    /// <summary>The user is holding the phone and nothing of the call has left: RunOnceFree waits for them without the locks, then
+    /// runs the whole call again. Next: when they may have left it at the earliest.</summary>
+    private sealed class OwnerHoldsException(TimeSpan next) : Exception("The user is using the phone right now; no action sent")
+    {
+        public TimeSpan Next => next;
+    }
+    /// <summary>Something of this call has left for the phone, or a step of it is over: never run again from its start. Of the
+    /// call, not of the engine: another one that comes at the door says nothing of this one.</summary>
+    [ThreadStatic] private static bool begun;
+    /// <summary>When the wait of this call for the user ends, whatever the number of its tries; null before it waits.</summary>
+    [ThreadStatic] private static DateTime? ownerUntil;
+    /// <summary>The last look of the session as that wait began: what another conversation of the same client looks at meanwhile was not
+    /// seen by this one.</summary>
+    [ThreadStatic] private static DateTime ownerSeen;
+    /// <summary>Calls waiting for the user without the locks.</summary>
+    private int ownerAwaited;
+    // The phone dates a gesture on a background screen like a touch of the user's. While a call waits for them: when the last of
+    // those gestures went, and the last touch that was not one.
+    private readonly Dictionary<string, (DateTimeOffset From, DateTimeOffset To)> unseenInput = [];
+    private readonly Dictionary<string, DateTimeOffset> ownerTouch = [];
+    /// <summary>A moment of activity that a gesture on a background screen explains. The user's own touch just before it was read
+    /// before it left, and one that follows it shows at the next read.</summary>
+    private bool OfUnseenInput(DateTimeOffset touched) => unseenInput.TryGetValue(stateDevice, out var sent) && touched >= sent.From.AddMilliseconds(-Tuning.OwnInputMs) && touched <= sent.To.AddMilliseconds(2);  // the phone counts in milliseconds
+    private void SendUnseen(Action gesture)
+    {
+        if (Volatile.Read(ref ownerAwaited) == 0 || Idle() is not { } idle)
+        {
+            unseenInput.Remove(stateDevice);
+            gesture();
+            return;
+        }
+        var from = DateTimeOffset.UtcNow;
+        if (from.AddSeconds(-idle) is var touched && !OfUnseenInput(touched))
+            ownerTouch[stateDevice] = touched;
+        try
+        {
+            gesture();
+        }
+        finally { unseenInput[stateDevice] = (from, DateTimeOffset.UtcNow); }
+    }
     /// <summary>True when it had to wait: the screen read before is then the user's past, not what a gesture may aim at.</summary>
     private bool WaitForOwner(NativeScreen screen)
     {
@@ -127,7 +167,7 @@ public sealed partial class NativeEngine
     }
     private void HoldForOwner(NativeScreen screen, ref bool waited)
     {
-        var until = DateTime.UtcNow.AddSeconds(20);
+        var until = !begun && ownerUntil is { } ends ? ends : DateTime.UtcNow.AddSeconds(20);
         var fresh = screen.Idle is not null;
         while (true)
         {
@@ -147,12 +187,30 @@ public sealed partial class NativeEngine
             // The agent looked at the screen after the user's last touch: it acts on what it saw, so only a live touch
             // (3 s) holds it. Otherwise the user may be reading what the agent has not seen: 15 s.
             var touched = asked.AddSeconds(-idle.Value);
-            var quiet = new DateTimeOffset(lastSeen, TimeSpan.Zero) > touched ? OwnerActiveSeconds : OwnerQuietSeconds;
+            if (!OfUnseenInput(touched))
+                ownerTouch[stateDevice] = touched;
+            else if (ownerTouch.TryGetValue(stateDevice, out var theirs) && theirs < touched)
+                (touched, idle) = (theirs, (asked - theirs).TotalSeconds);
+            var quiet = new DateTimeOffset(!begun && ownerUntil is not null ? ownerSeen : lastSeen, TimeSpan.Zero) > touched ? OwnerActiveSeconds : OwnerQuietSeconds;
             if (idle >= quiet || touched <= own.AddSeconds(1))
                 return;
             if (DateTime.UtcNow >= until)
+            {
+                if (!begun)
+                    NativeSafety.GiveAccordBack();
                 throw new NativeSafety.UserActive("The user is using the phone right now; no action sent");
+            }
             NativeSafety.StopGuard();
+            if (!begun)
+            {
+                if (ownerUntil is null)
+                {
+                    Interlocked.Increment(ref ownerAwaited);
+                    ownerSeen = lastSeen;
+                }
+                ownerUntil = until;
+                throw new OwnerHoldsException(TimeSpan.FromSeconds(quiet - idle.Value));
+            }
             waited = true;
             Thread.Sleep(160);
         }

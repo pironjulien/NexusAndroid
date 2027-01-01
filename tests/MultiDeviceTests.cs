@@ -263,6 +263,19 @@ public sealed class MultiDeviceTests
     }
 
     [Fact]
+    public void AFinishedVideoOnOnePhoneIsCopiedFromItThenTheOtherAnswers()
+    {
+        var recorder = new RunningRecorder();
+        var (adb, engine, _) = VideoEngine(() => recorder);
+        engine.Execute("capture", new JsonObject { ["action"] = "start", ["seconds"] = 30, ["dest"] = Path.Join(TestPaths.Transfers, "multi-video"), ["confirm"] = true, ["device"] = "Redmi A5" });
+        recorder.Stopped = true;
+        engine.Execute("look", new JsonObject());
+        Assert.Equal("fixture-device", adb.SelectedSerial);
+        Assert.Equal("other-device", Assert.Single(adb.Sent, s => s.Command.StartsWith("pull ", StringComparison.Ordinal)).Serial);
+        Assert.Contains(".mp4", engine.Execute("capture", new JsonObject { ["action"] = "stop" })["structuredContent"]!["path"]!.ToString());
+    }
+
+    [Fact]
     public void TheIdleTimerNeverMovesTheSelectionUnderARunningVideo()
     {
         var recorder = new RunningRecorder();

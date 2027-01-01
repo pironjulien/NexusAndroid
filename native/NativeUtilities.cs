@@ -644,26 +644,35 @@ public sealed partial class NativeEngine
     {
         var action = Str(args, "action", "list");
         var path = Str(args, "path");
-        var confirm = Bool(args, "confirm");
         if (action == "list")
             return Text(FilesListing(Shell("ls", "-lAt", NativeSafety.PhonePath(path.Length > 0 ? path : null).TrimEnd('/') + "/")));
+        throw new ArgumentException("Unknown files action");
+    }
+    /// <summary>files pull and push. Minutes for a large video: judged with the phone held, copied with it left to the other calls, under a
+    /// temporary name, which the phone gives its own once held again.</summary>
+    private JsonObject FileCopy(JsonObject args)
+    {
+        var path = Str(args, "path");
+        var confirm = Bool(args, "confirm");
         if (path.Length == 0)
             throw new ArgumentException("path required");
         NativeSafety.StopGuard();
-        if (action == "pull")
+        string source, target, serial = "", hardware = "";
+        if (Str(args, "action") == "pull")
         {
-            var source = NativeSafety.PhonePath(path);
+            source = NativeSafety.PhonePath(path);
             var folder = NativeSafety.PcPath(Str(args, "dest", Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Telephone")), confirm);
+            Run("files", args, Chosen);
             Directory.CreateDirectory(folder);
             // Android accepts characters Windows refuses in a name ("Note 12:30.m4a").
             var name = string.Join('_', source[(source.LastIndexOf('/') + 1)..].Split(Path.GetInvalidFileNameChars()));
-            var target = NativeSafety.PcPath(Path.Join(folder, name), confirm);
+            target = NativeSafety.PcPath(Path.Join(folder, name), confirm);
             // A copy cut midway never stands under the name of the file: it gets that name once whole.
             var partial = Path.Join(Path.GetDirectoryName(target)!, PartialName());
             var whole = false;
             try
             {
-                adb.RunAdbArgs(["pull", "-a", source, partial], 600000);
+                adb.Copy(serial, ["pull", "-a", source, partial], 600000);
                 whole = true;
                 return Text("Copied to PC: " + MoveToFree(partial, target));
             }
@@ -676,34 +685,60 @@ public sealed partial class NativeEngine
                 throw;
             }
         }
-        if (action == "push")
+        else
         {
-            var source = NativeSafety.PcPath(path, confirm);
+            source = NativeSafety.PcPath(path, confirm);
             if (!File.Exists(source))
                 throw new IOException("Source file missing");
-            var target = NativeSafety.PhonePath(args["dest"]?.ToString()).TrimEnd('/') + "/" + Path.GetFileName(source);
-            var exists = Shell("sh", "-c", "if [ -e " + NativeSafety.Quote(target) + " ]; then echo exists; fi").Trim();
-            if (exists == "exists")
-                throw new IOException("Destination exists: never overwritten");
+            target = NativeSafety.PhonePath(args["dest"]?.ToString()).TrimEnd('/') + "/" + Path.GetFileName(source);
+            Run("files", args, () =>
+            {
+                var exists = Shell("sh", "-c", "if [ -e " + NativeSafety.Quote(target) + " ]; then echo exists; fi").Trim();
+                if (exists == "exists")
+                    throw new IOException("Destination exists: never overwritten");
+                return Chosen();
+            });
             var partial = target[..(target.LastIndexOf('/') + 1)] + PartialName();
+            var (whole, back) = (false, false);
             try
             {
-                adb.RunAdbArgs(["push", source, partial], 600000);
-                // mv -n says nothing when it keeps a file that appeared meanwhile: the copy is then still there.
-                var (from, to) = (NativeSafety.Quote(partial), NativeSafety.Quote(target));
-                if (Shell("sh", "-c", $"if [ -e {to} ]; then echo exists; else mv -n {from} {to} && if [ -e {from} ]; then echo exists; fi; fi").Trim() == "exists")
-                    throw new IOException("Destination exists: never overwritten");
+                adb.Copy(serial, ["push", source, partial], 600000);
+                whole = true;
+                return Run("files", args, () =>
+                {
+                    SamePhone();
+                    back = true;
+                    // mv -n says nothing when it keeps a file that appeared meanwhile: the copy is then still there.
+                    var (from, to) = (NativeSafety.Quote(partial), NativeSafety.Quote(target));
+                    if (Shell("sh", "-c", $"if [ -e {to} ]; then echo exists; else mv -n {from} {to} && if [ -e {from} ]; then echo exists; fi; fi").Trim() == "exists")
+                        throw new IOException("Destination exists: never overwritten");
+                    // Named: what fails from here no longer concerns the copy.
+                    partial = "";
+                    Shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://" + target);
+                    return Text("Copied to phone: " + target);
+                });
             }
-            catch (Exception e) when (NativeSafety.Recoverable(e))
+            catch (Exception e) when (NativeSafety.Recoverable(e) && partial.Length > 0)
             {
-                if (ErasePhonePartial(partial))
+                // Busy for long with other calls, or gone: minutes of transfer are not thrown away.
+                if (whole && !back && !NativeSafety.Cancellation.Value.IsCancellationRequested)
+                    throw new IOException($"{e.Message}. The copy is whole on the phone, but under its temporary name: {partial}", e);
+                if (ErasePhonePartial(partial, args, SamePhone))
                     throw;
                 throw new IOException($"{e.Message}. An incomplete copy may be left on the phone: {partial}", e);
             }
-            Shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://" + target);
-            return Text("Copied to phone: " + target);
         }
-        throw new ArgumentException("Unknown files action");
+        JsonObject Chosen()
+        {
+            (serial, hardware) = (adb.SelectedSerial ?? throw new IOException("No phone selected"), verifiedHardwareForOperation);
+            return [];
+        }
+        // By its own identity: its address may have changed meanwhile (USB, Wi-Fi).
+        void SamePhone()
+        {
+            if (verifiedHardwareForOperation != hardware || hardware.Length == 0 && adb.SelectedSerial != serial)
+                throw new IOException("Another phone answers now: nothing sent to it");
+        }
     }
     /// <summary>Letters only: an error can name it, and digits could be masked there as a code or a card number.</summary>
     private static string PartialName() => "nexus-" + System.Security.Cryptography.RandomNumberGenerator.GetString("abcdefghijklmnopqrstuvwxyz", 24) + ".partial";
@@ -748,15 +783,20 @@ public sealed partial class NativeEngine
         catch (Exception left) when (left is IOException or UnauthorizedAccessException) { NativeJournal.Engine("half a copy left on the PC: its folder does not answer", left); }
     }
     /// <summary>False when it may still be there (link lost: nothing is sent to whichever phone answers next).</summary>
-    private bool ErasePhonePartial(string partial)
+    private bool ErasePhonePartial(string partial, JsonObject args, Action samePhone)
     {
         var previous = NativeSafety.Cancellation.Value;
         try
         {
-            // The call may have been cancelled: the erasure has a time of its own.
-            using var erase = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            // The call may have been cancelled: the erasure has a time of its own, which another call may share.
+            using var erase = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             NativeSafety.Cancellation.Value = erase.Token;
-            adb.Shell("rm -f " + NativeSafety.Quote(partial), 5000);
+            Run("files", args, () =>
+            {
+                samePhone();
+                adb.Shell("rm -f " + NativeSafety.Quote(partial), 5000);
+                return [];
+            });
             return true;
         }
         catch (Exception left) when (NativeSafety.Recoverable(left))
@@ -2021,6 +2061,7 @@ public sealed partial class NativeEngine
         }
         else
             throw new ArgumentException("Unknown draft app");
+        leavesUnsent = true;
         var (output, held, screen) = StartActivity(command, expected);
         if (Regex.IsMatch(output, @"(?im)^\s*(Error|Exception|SecurityException)"))
             throw new IOException(NativeSafety.Mask(output));

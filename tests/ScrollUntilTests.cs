@@ -423,17 +423,14 @@ public sealed partial class ActReportTests
         var kept = Environment.GetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE");
         Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", null);
         using var back = new Restored(() => Environment.SetEnvironmentVariable("NEXUS_ANDROID_KEEP_AWAKE", kept));
-        var touched = false;
-        var (engine, phone, adb, _) = Start((_, _) => Screen(Open) with { Idle = touched ? 0.4 : 60, ReadAt = DateTimeOffset.UtcNow });
+        var held = DateTimeOffset.MinValue;  // until when they have it in hand
+        var (engine, phone, _, _) = Start((_, _) => Screen(Open) with { Idle = DateTimeOffset.UtcNow < held ? 0.4 : 60, ReadAt = DateTimeOffset.UtcNow });
         Act(engine, """[{"do": "tap", "target": "Open"}]""");
         Thread.Sleep(1200);
         Look(engine);
         Thread.Sleep(600);
-        touched = true;
-        adb.Idle = "lastUserActivityTime=1 (60000 ms ago)";
-        adb.Commands.Clear();
-        Act(engine, """[{"do": "tap", "target": "Open"}]""");
-        Assert.Contains(adb.Commands, c => c.Contains("lastUserActivityTime", StringComparison.Ordinal));  // asked again: it waited
+        held = DateTimeOffset.UtcNow.AddSeconds(3);
+        Assert.Matches(@"Waited \d s for the user", Act(engine, """[{"do": "tap", "target": "Open"}]"""));
         Assert.True(phone.Inputs > 0);
     }
 

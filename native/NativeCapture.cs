@@ -99,6 +99,10 @@ public sealed partial class NativeEngine
         public volatile bool Erased;
         /// <summary>The phone itself said that its recorder runs no more.</summary>
         public volatile bool Ended;
+        /// <summary>Its record is about to collect it: nobody else does.</summary>
+        public volatile bool Awaited;
+        /// <summary>Too long to copy while another call waits: left to its own client.</summary>
+        public bool TooLong;
     }
     // Read without the engine's lock by the HTTP server, which must not wait for a call in progress.
     private volatile VideoHold? videoHold;
@@ -125,7 +129,70 @@ public sealed partial class NativeEngine
         Unanswered(e) && (!listed || adb.SelectedSerial is null || AdbClient.LinkLost(e.Message)) ? VideoRefusal.LinkLost : VideoRefusal.Unreadable;
     /// <summary>Why no other video or phone goes before this one, and what to do about it.</summary>
     private string VideoInTheWay() => Filming(video!, videoHold) ? $"A video is recording on {videoName}; stop it first (capture action=stop)"
+        : videoHold?.Awaited == true ? $"The record that made the video on {videoName} is collecting it: try again in a moment"
         : $"A finished video waits on {videoName}: capture(action=stop) copies it to the PC (dest= for another folder), action=discard erases it";
+    /// <summary>The last finished video of each client that another call found in its way: where it was copied ("" when it could not be
+    /// delivered), and what its client is told when it comes for it. Announced: a start of that client gave it already.</summary>
+    private readonly Dictionary<string, (string Path, string Told, bool Announced)> videosAside = [];
+    /// <summary>How long the copy of a video in the way may hold the phone: the other calls wait 30 s for it, then give up.</summary>
+    internal TimeSpan AsideCopy { get; init; } = TimeSpan.FromSeconds(20);
+    /// <summary>Sends a file to the Recycle Bin, replaced in tests.</summary>
+    internal Func<string, bool> Recycle { get; set; } = RecycleBin.Send;
+    /// <summary>A finished video that nobody came for no longer blocks the others: collected as its own stop would, with the same checks, to
+    /// the file chosen at its start. False, and nothing changed: it still records, or could not be copied (a long video takes minutes).</summary>
+    private bool PutVideoAside()
+    {
+        if (videoHold is not { } hold || Filming(video!, hold) || hold.Awaited || hold.TooLong)
+            return false;
+        var clock = Stopwatch.StartNew();
+        var (session, requested, name) = (NativeSafety.Session.Value, adb.RequestedSerial, videoName);
+        try
+        {
+            adb.RequestedSerial = VideoPhoneNow()?.Serial;
+            if (!adb.EnsureDevice())
+                return false;
+            NativeSafety.Session.Value = hold.Owner;
+            var path = StopVideo(new JsonObject { ["action"] = "stop" }, AsideCopy)["structuredContent"]!["path"]!.ToString();
+            videosAside[hold.Owner] = (path, $"Video saved: {path} (copied from {name} once finished, because another call needed the phone)", false);
+            NativeJournal.Engine("finished video copied to the PC: it was in the way of another call");
+        }
+        catch (Exception e) when (NativeSafety.Recoverable(e))
+        {
+            NativeJournal.Engine("finished video in the way of another call: not copied", e);
+            hold.TooLong = clock.Elapsed >= AsideCopy;
+            if (video is null)
+                videosAside[hold.Owner] = ("", e.Message, false);
+        }
+        finally
+        {
+            NativeSafety.Session.Value = session;
+            adb.RequestedSerial = requested;
+        }
+        return video is null;
+    }
+    /// <summary>What a stop or a discard is answered when its video was put aside; null when it is for the video on the phone. A client whose
+    /// conversations share a session hears of the one put aside first: the newer video may be another conversation's, and goes on.</summary>
+    private JsonObject? LateStop(string action)
+    {
+        var me = NativeSafety.Session.Value ?? "stdio";
+        if (action is not ("stop" or "discard") || !videosAside.TryGetValue(me, out var aside))
+            return null;
+        var newest = video is not null && videoHold?.Owner == me;
+        if (newest && !Stateless)
+            return null;
+        videosAside.Remove(me);
+        var newer = newest ? $". A newer video of this client was started since and goes on: {action} again if that one is yours" : "";
+        if (aside.Path.Length == 0)
+            throw new InvalidOperationException(aside.Told + newer);
+        if (action == "stop")
+            return Text(aside.Told + newer, new JsonObject { ["path"] = aside.Path });
+        // Given as saved already: what is not wanted now may be the newer one, or another conversation's.
+        if (newest || aside.Announced)
+            throw new InvalidOperationException("Nothing discarded: the earlier video of this client is already on the PC and stays there, " + aside.Path + newer);
+        return Text((!File.Exists(aside.Path) ? "Nothing left to erase: the video had been copied to " + aside.Path + ", and is no longer there"
+            : Recycle(aside.Path) ? "Video discarded: it had been copied to " + aside.Path + ", and is now in the Recycle Bin"
+            : "Video not discarded, the Recycle Bin did not take it: " + aside.Path) + newer);
+    }
     private bool VideoPhoneConnected()
     {
         try
@@ -318,6 +385,7 @@ public sealed partial class NativeEngine
         NativeSafety.StopGuard();
         var screen = Read();
         WaitForOwner(screen);
+        begun = true;
         if (!Awake(screen))
         {
             Shell("input", "keyevent", "KEYCODE_WAKEUP");
@@ -374,7 +442,7 @@ public sealed partial class NativeEngine
         }
         if (action != "start")
             throw new ArgumentException("Unknown capture action");
-        if (video is not null)
+        if (video is not null && !PutVideoAside())
             throw new InvalidOperationException(VideoInTheWay() + ". Nothing started");
         if (ProtectedShown(screen, stateDevice).Count > 0)
             throw new InvalidOperationException("Video of protected apps and sites refused");
@@ -506,7 +574,19 @@ public sealed partial class NativeEngine
             catch (InvalidOperationException stopFailure) { NativeJournal.Engine("screenrecord failed: stop afterwards failed", stopFailure); /* best-effort stop; the screenrecord failure below is what gets reported */ }
             throw new IOException("screenrecord failed before recording: " + error);
         }
-        return Text($"Video started for at most {seconds}s (security codes are not masked). It is discarded if a sensitive app appears; capture(action=stop) saves it.");
+        return Text($"Video started for at most {seconds}s (security codes are not masked). It is discarded if a sensitive app appears; capture(action=stop) saves it." + Earlier());
+    }
+    /// <summary>The start is the last word on an earlier video for a client alone in its session: its next stop is for the new one.</summary>
+    private string Earlier()
+    {
+        var me = NativeSafety.Session.Value ?? "stdio";
+        if (!videosAside.TryGetValue(me, out var aside))
+            return "";
+        if (Stateless)
+            videosAside[me] = aside with { Announced = true };
+        else
+            videosAside.Remove(me);
+        return " Of the earlier one: " + aside.Told;
     }
     /// <summary>Whether this phone can hold a video longer than the usual limit: its screenrecord says so in its help (Android
     /// 14 and later), and the space left on it is twice what the video takes at most.</summary>
@@ -535,7 +615,8 @@ public sealed partial class NativeEngine
         return name;
     }
     /// <summary>Ends the video, then copies it to the PC ("stop") or only erases it ("discard").</summary>
-    private JsonObject StopVideo(JsonObject? args = null)
+    /// <param name="within">The time its copy may take, when another call waits for it.</param>
+    private JsonObject StopVideo(JsonObject? args = null, TimeSpan? within = null)
     {
         if (video is null)
             throw new InvalidOperationException("No video recording");
@@ -589,7 +670,7 @@ public sealed partial class NativeEngine
                 if (hold.Refusal is { } why)
                     throw new InvalidOperationException("Video discarded because " + why.Told);
                 over = true;
-                var target = CopyVideo(client);
+                var target = CopyVideo(within, client);
                 return Text("Video saved: " + target, new JsonObject { ["path"] = target });
             }
             // The recording itself is good: losing it to a Wi-Fi drop or a full disk would mean playing the whole scene again.
@@ -643,7 +724,7 @@ public sealed partial class NativeEngine
     /// <summary>Copies the finished video to the PC. Given up when nothing arrives any more, when the client cancels or on the
     /// user's emergency stop: the phone is not held for a copy that goes nowhere. Returns the file: another name when the
     /// one of the start was taken meanwhile.</summary>
-    private string CopyVideo(CancellationToken client)
+    private string CopyVideo(TimeSpan? within, CancellationToken client)
     {
         long size;
         try
@@ -652,7 +733,8 @@ public sealed partial class NativeEngine
         }
         catch (Exception e) when (AdbFailure.CauseOf(e)?.StartsWith("no such file", StringComparison.Ordinal) == true) { throw new VideoGone(); }
         // Two minutes, and one more second per megabyte for slow Wi-Fi.
-        var patience = TimeSpan.FromSeconds(120 + size / 1_000_000);
+        var patience = within ?? TimeSpan.FromSeconds(120 + size / 1_000_000);
+        var clock = Stopwatch.StartNew();
         using var copy = CancellationTokenSource.CreateLinkedTokenSource(client);
         NativeSafety.Cancellation.Value = copy.Token;
         Task? pull = null;
@@ -667,6 +749,8 @@ public sealed partial class NativeEngine
             while (Task.WaitAny([pull], 250, client) < 0)
             {
                 NativeSafety.StopGuard();
+                if (clock.Elapsed > within)
+                    throw new TimeoutException("Too long a copy while another call waits");
                 if (new FileInfo(target) is { Exists: true } file && file.Length != received)
                     (received, since) = (file.Length, Stopwatch.StartNew());
                 else if (since.Elapsed > CopyStall)
@@ -775,7 +859,8 @@ public sealed partial class NativeEngine
         }
         finally { NativeSafety.Cancellation.Value = prior; }
     }
-    private void DiscardVideo(string session)
+    /// <param name="only">This video alone, not another one of the same session.</param>
+    private void DiscardVideo(string session, VideoHold? only = null)
     {
         lock (gate)
         {
@@ -787,7 +872,7 @@ public sealed partial class NativeEngine
             try
             {
                 using var lease = new PhoneLease(phoneLockPath);
-                if (video is not null && videoHold is { } hold && hold.Owner == session)
+                if (video is not null && videoHold is { } hold && hold.Owner == session && (only is null || hold == only))
                 {
                     hold.Refuse(VideoRefusal.Abandoned);
                     try

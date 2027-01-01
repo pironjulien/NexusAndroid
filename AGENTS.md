@@ -24,6 +24,8 @@
   `javac.exe`.
 - `Microsoft.DotNet.ILCompiler` and `Microsoft.NET.ILLink.Tasks` follow the runtime of the SDK pinned by
   `global.json`: they move together and never to a new major alone (Dependabot ignores their majors).
+- The Claude Code hooks (HTTP, `/hook` of the service) are written in `plugin/.claude-plugin/plugin.json`, never in `plugin/hooks/hooks.json`: Codex
+  installs the same folder and reads that file. A hook never waits for the engine's lock, and a lost one leaves the 30 s and 20 minutes of the phone.
 - Android allows one accessibility automation client at a time: an empty UI tree on a real phone can mean another
   tool (mobile-mcp, Appium, uiautomator2...) holds it, not an engine bug.
 - Background screen (`phone/HiddenScreen.java`, `native/HiddenScreens.cs`), learnt on a Fold, Android 17:

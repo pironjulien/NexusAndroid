@@ -636,7 +636,7 @@ public sealed class McpServer
                 }
 
                 // MCP Streamable HTTP: an Origin header means a web page (DNS rebinding); the AI clients send none.
-                if (path == "/mcp" && headers.ContainsKey("origin"))
+                if (path is "/mcp" or "/hook" && headers.ContainsKey("origin"))
                 {
                     await WriteHttpResponseAsync(stream, 403, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Browser origins are not allowed"));
                     return;
@@ -656,6 +656,15 @@ public sealed class McpServer
                 if (!CheckAuth(headers, expectedToken))
                 {
                     await WriteHttpResponseAsync(stream, 401, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Token refused"));
+                    return;
+                }
+
+                // The hooks of the Claude Code plugin (plugin/.claude-plugin/plugin.json): the end of a turn or of a conversation.
+                if (path == "/hook" && method == "POST" && offset == contentLength)
+                {
+                    if (JsonNode.Parse(Encoding.UTF8.GetString(bodyBytes)) is JsonObject told)
+                        _ = _engine.ConversationEvent(told);
+                    await WriteHttpResponseAsync(stream, 204, "application/json", []);
                     return;
                 }
 

@@ -124,6 +124,7 @@ public sealed partial class NativeEngine
         if (!Mutating(args))
             return adb.Shell(string.Join(' ', args.Select(NativeSafety.Quote)));
         NativeSafety.StopGuard();
+        begun = true;
         NativeJournal.ViaDefault("adb:shell");
         try
         {
@@ -164,7 +165,8 @@ public sealed partial class NativeEngine
         }
         finally { NativeJournal.Current.Value = outer; }
     }
-    private JsonObject Run(string name, JsonObject args)
+    /// <param name="work">What to do once the phone of the call is held, in place of the tool: the end of a call that left it meanwhile.</param>
+    private JsonObject Run(string name, JsonObject args, Func<JsonObject>? work = null)
     {
         NativeSchemas.Validate(name == "phone_map" ? "map" : name, args);
         // The server's own journal is on the PC: read without the phone, its lock or a device.
@@ -177,19 +179,31 @@ public sealed partial class NativeEngine
             start["seconds"] = Num(args, "seconds", 30);
             if (Num(start, "seconds", 0) > VideoPlainSeconds)
                 throw new ArgumentException($"record waits for the end of the video, {VideoPlainSeconds} s at most: nothing recorded. For a longer one, start (up to {VideoMaxSeconds} s), then stop");
-            Run("capture", start);
-            var recording = video!;
+            (IVideoRecorder Recorder, VideoHold Hold)? begins = null;
+            Run("capture", start, () =>
+            {
+                var said = Capture(start);
+                begins = (video!, videoHold!);
+                videoHold!.Awaited = true;
+                return said;
+            });
+            var (recording, mine) = begins!.Value;
             try
             {
                 recording.WaitForExitAsync(NativeSafety.Cancellation.Value).GetAwaiter().GetResult();
-                return Run("capture", new JsonObject { ["action"] = "stop" });
+                var stop = new JsonObject { ["action"] = "stop" };
+                // Another conversation may share this session: its video is not this one.
+                return Run("capture", stop, () => videoHold == mine ? StopVideo(stop) : throw new InvalidOperationException("This video was ended by another call, or its phone has left: nothing to collect here"));
             }
             catch (OperationCanceledException)
             {
-                DiscardVideo(NativeSafety.Session.Value ?? "stdio");
+                DiscardVideo(NativeSafety.Session.Value ?? "stdio", mine);
                 throw;
             }
+            finally { mine.Awaited = false; }
         }
+        if (name == "files" && work is null && Str(args, "action") is "pull" or "push")
+            return FileCopy(args);
         var deadline = DateTime.UtcNow.AddSeconds(30);
         while (!Monitor.TryEnter(gate, 80))
         {
@@ -200,6 +214,8 @@ public sealed partial class NativeEngine
         try
         {
             using var lease = new PhoneLease(phoneLockPath);
+            if (name == "capture" && work is null && LateStop(Str(args, "action")) is { } saved)
+                return saved;
             var stopping = name == "capture" && Str(args, "action") is "stop" or "discard" && video is not null;
             // Stopping a video always goes to the phone it records, whatever device says, found again by its identity:
             // its USB or Wi-Fi address may have changed since the start.
@@ -209,9 +225,10 @@ public sealed partial class NativeEngine
             // wrong one. A recording whose phone left is abandoned, so that phone's absence never blocks the others.
             if (video is not null && key != videoKey)
             {
-                if (VideoPhoneConnected())
+                if (!VideoPhoneConnected())
+                    AbandonVideo();
+                else if (!PutVideoAside())
                     throw new InvalidOperationException(VideoInTheWay() + ". Nothing done");
-                AbandonVideo();
             }
             adb.RequestedSerial = target?.Serial;
             NativeSafety.Device.Value = target is null ? null : $"{target.Name} ({target.Serial})";
@@ -224,6 +241,8 @@ public sealed partial class NativeEngine
             verifiedHardwareForOperation = adb.VerifiedSelectedHardwareIdentity ?? "";
             if (name is not ("checkup" or "phone"))
                 RestoreExpiredAwake();
+            if (work is not null)
+                return work();
             return name switch
             {
                 "phone" => Phone(),
@@ -266,6 +285,7 @@ public sealed partial class NativeEngine
             if (NativeSafety.Cancellation.Value.IsCancellationRequested)
                 Current.Listed = null;
             verifiedHardwareForOperation = "";
+            NoteUnsent();
             wordless = spoken = hidden = false;
             hiddenId = "";
             pressing = null;
@@ -404,6 +424,7 @@ public sealed partial class NativeEngine
         {
             foreach (var key in sessions.Keys.Where(k => k.StartsWith(session + "\0", StringComparison.Ordinal)).ToList())
                 sessions.Remove(key);
+            videosAside.Remove(session);
             CloseHiddenOf(session);
         }
         NativeSafety.ForgetSession(session);
@@ -1285,9 +1306,9 @@ public sealed partial class NativeEngine
         // A frame of another site inside a page (payment, sign-in, advertisement) is closed to the page itself: what a press
         // does there cannot be judged.
         if (gesture is "tap" or "long_press" or "double_tap" && !Bool(step, "confirm") && pressed is { Web: >= 0, Clickable: true, Editable: false } && !HasName(label) && !Names(pressed).Any(HasName))
-            throw new NativeSafety.GuardRefusal("Button without a name on a web page: it may send or pay. confirm=true only on the user's explicit order for this press", "unnamed_send");
+            throw new NativeSafety.GuardRefusal("Button without a name on a web page: it may send or pay. confirm=true only on the user's explicit order for this press", "unnamed_send") { AsksUser = true };
         if (gesture is not ("scroll" or "zoom") && !Bool(step, "confirm") && new[] { target, destination }.Any(e => e?.ClassName == OtherSiteFrame))
-            throw new NativeSafety.GuardRefusal("Frame of another site inside the page, not readable: confirm=true only on the user's explicit order for this press", "protected_site");
+            throw new NativeSafety.GuardRefusal("Frame of another site inside the page, not readable: confirm=true only on the user's explicit order for this press", "protected_site") { AsksUser = true };
         if (target?.IsPassword == true && gesture is "type" or "clear")
             throw new NativeSafety.GuardRefusal("Password field: typing refused", "password_field");
         // Compose and RecyclerView rows put their words in child or overlapping views: an empty clickable container is
@@ -1491,8 +1512,10 @@ public sealed partial class NativeEngine
             {
                 if (!ActStep(step, action, templates[index]!.AsObject(), run, began, more: index < steps.Count - 1, patience: Patience(index < steps.Count - 1 ? steps[index + 1]!.AsObject() : null)))
                     break;
+                // A wait over, a page opened: none of it is done twice.
+                begun = true;
             }
-            catch (Exception ex) when (NativeSafety.Recoverable(ex))
+            catch (Exception ex) when (NativeSafety.Recoverable(ex) && ex is not OwnerHoldsException)
             {
                 // Step boundary: any failure is reported as ✗ and stops the batch, never crashes the host.
                 // An input left for the app and the step still failed: say so when the app crashed meanwhile.
@@ -1513,6 +1536,8 @@ public sealed partial class NativeEngine
                         call.StepError = ex;
                 }
                 run.AllVerified = false;
+                if (ex is NativeSafety.GuardRefusal { AsksUser: true })
+                    leavesAsked = true;
                 // A refusal by rule (accord or confirmation asked, user holding the phone, stop) says all there is to say.
                 run.ImageWanted = ex is not (NativeSafety.GuardRefusal or NativeSafety.UserActive or NativeSafety.EmergencyStop);
                 break;
@@ -1611,8 +1636,11 @@ public sealed partial class NativeEngine
         // Each step's line names the way that step used; a step stopped before sending names none.
         if (NativeJournal.Current.Value is { } call)
             call.Step = null;
-        var held = NativeJournal.Current.Value?.WaitedMs ?? 0;
+        // Before anything of the call left, the wait for the user was that of the call itself (RunOnceFree).
+        var held = begun ? NativeJournal.Current.Value?.WaitedMs ?? 0 : 0;
         var screen = Arrived(Observe(action));
+        // open_url waits for the user when its page is opened.
+        begun |= action is not ("wait" or "open_url");
         run.ToastMark ??= ToastMark();
         held = (NativeJournal.Current.Value?.WaitedMs ?? 0) - held;
         if (held > 2000)
@@ -1666,7 +1694,7 @@ public sealed partial class NativeEngine
         if (action != "scroll")
             Guard(screen, elements, step, aim.Element, guardGesture, authorize: action != "type", destination: aim.EndElement);
         if (action is "tap" or "long_press" or "double_tap" or "swipe" or "drag" && !Bool(step, "confirm") && (Unseen(screen, elements, aim.X, aim.Y) || action is "swipe" or "drag" && Unseen(screen, elements, aim.EndX, aim.EndY)))
-            throw new NativeSafety.GuardRefusal("This web page could not be read on its image (it keeps moving): what stands at this point is unknown, nothing sent. Look again once it stands still; confirm=true only on the user's explicit order for this press", "unread_page");
+            throw new NativeSafety.GuardRefusal("This web page could not be read on its image (it keeps moving): what stands at this point is unknown, nothing sent. Look again once it stands still; confirm=true only on the user's explicit order for this press", "unread_page") { AsksUser = true };
         if (action == "scroll" && step["until"] is not null)
         {
             run.Reports.Add(ScrollUntil(step, aim, screen, elements, run));
@@ -1676,6 +1704,9 @@ public sealed partial class NativeEngine
         }
         run.Sending = true;
         inputLeft = false;
+        // What is typed to search waits for nobody.
+        if (action == "type" && (aim.Element is null || ScreenParser.Composes(aim.Element)))
+            leavesUnsent = true;
         var named = aim.Element;
         (screen, elements) = SendStep(step, action, aim, screen, elements, keyCodes);
         run.Sent = true;
@@ -1702,6 +1733,11 @@ public sealed partial class NativeEngine
             run.ImageWanted = after.Xml == screen.Xml && after.Over == screen.Over;
             return false;
         }
+        if (step["accord"] is not null || keyCodes is ["66"])
+            leavesUnsent = leavesAsked = false;
+        // A yes to something else: a text typed there still waits.
+        else if (Bool(step, "confirm"))
+            leavesAsked = false;
         if (action is "type" or "clear")
             NoteEdited(step["target"], named, FollowField(aim.Element!, Elements(after)));
         RecordStep(step, template, aim, run, elements, screen);

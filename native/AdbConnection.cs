@@ -257,6 +257,27 @@ public partial class AdbClient
     /// <summary>Set by a background watch that reads again after a failure: a failed read of its own leaves the link open.</summary>
     internal static readonly AsyncLocal<bool> KeepLink = new();
 
+    /// <summary>The phone a copy goes on with, whichever one the calls select meanwhile.</summary>
+    internal static readonly AsyncLocal<string?> CopySerial = new();
+    private int copies;
+    /// <summary>adb pull or push, beside the calls: a read of theirs that fails meanwhile unselects the phone, but does not close the link under
+    /// the copy, nor does the copy close it under them.</summary>
+    public void Copy(string serial, IReadOnlyList<string> arguments, int timeoutMs)
+    {
+        var (phone, keep) = (CopySerial.Value, KeepLink.Value);
+        Interlocked.Increment(ref copies);
+        (CopySerial.Value, KeepLink.Value) = (serial, true);
+        try
+        {
+            RunAdbArgs(arguments, timeoutMs);
+        }
+        finally
+        {
+            (CopySerial.Value, KeepLink.Value) = (phone, keep);
+            Interlocked.Decrement(ref copies);
+        }
+    }
+
     public void ConnectionLost(string? serial = null)
     {
         if (KeepLink.Value)
@@ -272,7 +293,7 @@ public partial class AdbClient
             dropped = stale is not null;
             selectedExplicitly = false;
             absentUntil = 0;
-            if (stale is not null && IsWirelessSerial(stale))
+            if (stale is not null && IsWirelessSerial(stale) && Volatile.Read(ref copies) == 0)
                 DisconnectQuietly(stale);
         }
     }
