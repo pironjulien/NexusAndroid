@@ -628,7 +628,10 @@ public sealed partial class NativeEngine
         // Stateless clients share one session per AI app: another conversation may hold the last list or image, not this one.
         var alone = NativeSafety.Session.Value?.StartsWith("stateless-", StringComparison.Ordinal) != true;
         LoadIcons(elements);
-        string Listed() => ScreenParser.FormatCompactTree(filtered.Take(ListedElements), imageScale, Current.ScaleY, Icon) + (filtered.Count > ListedElements ? $"{filtered.Count - ListedElements} more elements not listed: narrow with query\n" : "");
+        // A list too long gives no place to what has none on the screen: a web app kept its former page, 240 elements without a size,
+        // and the page in front was cut off (shop of the MobileWorld bench, 01/01/2027).
+        var listed = filtered.Count <= ListedElements ? filtered : filtered.Where(e => e.Right > e.Left && e.Bottom > e.Top).Take(ListedElements).ToList();
+        string Listed() => ScreenParser.FormatCompactTree(listed, imageScale, Current.ScaleY, Icon) + (filtered.Count > listed.Count ? $"{filtered.Count - listed.Count} more elements not listed: narrow with query\n" : "");
         var tree = Listed();
         // Changes are worth less than the list when there is nothing to compare with or most of it is new.
         if (show == "changes" && previous.Count > 0 && before == Foreground(screen))
@@ -667,7 +670,7 @@ public sealed partial class NativeEngine
         var hints = LookHints(screen, elements);
         // Nothing of the app itself in the tree: its image cannot be masked, the list goes alone.
         var blind = elements.All(e => e.Window > 0) && !Bool(args, "confirm");
-        var output = Text($"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (hidden ? HiddenNote : Locked(screen) ? " · locked" : "") + hints + "\n" + Unreadable(screen) + "\n" + (image && screen.Image is not null && !blind ? "" : Told(tree)), codes: false);
+        var output = Text($"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (hidden ? HiddenNoteFor(elements) : Locked(screen) ? " · locked" : "") + hints + "\n" + Unreadable(screen) + "\n" + (image && screen.Image is not null && !blind ? "" : Told(tree)), codes: false);
         if (NativeSafety.InjectionNote(string.Join('\n', filtered.Select(e => e.Text + "\n" + e.ContentDesc))) is { } aimed)
             output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "text", ["text"] = aimed });
         if (moving)
@@ -709,7 +712,7 @@ public sealed partial class NativeEngine
             Current.ImageWidth = screen.Width;
             Current.ImageHeight = screen.Height;
             Current.CoordinatesValid = true;
-            var header = $"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (hidden ? HiddenNote : Locked(screen) ? " · locked" : "") + hints + (unchanged ? " · image unchanged since the last one sent (not sent again)" : "");
+            var header = $"{Foreground(screen)} · {screen.Width}×{screen.Height}" + (hidden ? HiddenNoteFor(elements) : Locked(screen) ? " · locked" : "") + hints + (unchanged ? " · image unchanged since the last one sent (not sent again)" : "");
             output["content"]![0]!["text"] = NativeSafety.Mask(header + "\n" + Unreadable(screen) + "\n" + Told(Listed()), codes: false);
             if (!unchanged)
                 output["content"]!.AsArray().Add((JsonNode?)new JsonObject { ["type"] = "image", ["mimeType"] = result.MimeType, ["data"] = Convert.ToBase64String(result.Bytes) });
@@ -1885,6 +1888,10 @@ public sealed partial class NativeEngine
             throw new InvalidOperationException("Target is not an editable field");
         if (ends)
             (aim.EndX, aim.EndY, aim.EndElement) = Resolve(step["to"], elements, action, end: true);
+        // Up and down, a finger passes over it; what stands over it in another window is not it.
+        if (hidden && BrightnessBar(elements) is { } bar && (action == "key" ? HasFocus(bar) && Regex.IsMatch(Str(step, "keys"), "left|right|plus|minus", RegexOptions.IgnoreCase)
+            : (action != "scroll" || Direction(step) is "left" or "right") && (aim.Element is null || aim.Element.Window == bar.Window) && aim.X >= bar.Left && aim.X < bar.Right && aim.Y >= bar.Top && aim.Y < bar.Bottom))
+            throw new NativeSafety.GuardRefusal("This slider sets the brightness of the background screen, not of the phone: nothing sent; " + PhoneBrightness, "hidden_brightness");
         // A named element whose press point lies under the keyboard: the press would land on a key. The keyboard is
         // closed first and the target found again. A point given as x,y there names a key, which the tree does not
         // hold: Enter or Send would go out judged on whatever lies behind the keyboard.
@@ -2178,6 +2185,7 @@ public sealed partial class NativeEngine
         try
         {
             // A list that loads its older rows as it goes stands still while they come: its end is two notches in a row that move nothing.
+            var dropped = 0;
             for (bool cut = false, still = false, ever = false; ;)
             {
                 var found = Sought(wanted, screen, elements, out var behind);
@@ -2203,6 +2211,17 @@ public sealed partial class NativeEngine
                 try
                 {
                     ScrollOnce(step, from, to, screen, elements);
+                }
+                // Not a notch that moved nothing: taken for one, it would tell the end of a list that goes on.
+                catch (HiddenDroppedException) when (++dropped <= 3)
+                {
+                    lastInput = DateTimeOffset.UtcNow;
+                    Thread.Sleep(Tuning.SettleNoChangeMs);
+                    screen = ReadWords();
+                    StillOurs(screen, run.Package);
+                    elements = Elements(screen);
+                    still = false;
+                    continue;
                 }
                 finally { notAPage = false; }
                 run.Sent = true;

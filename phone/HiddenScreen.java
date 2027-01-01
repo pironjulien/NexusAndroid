@@ -163,6 +163,8 @@ final class HiddenScreen {
                     default:
                         return NexusQuery.failure("Error: hidden start|screen|input|type|close");
                 }
+            } catch (Dropped e) {
+                return NexusQuery.failure("scroll-dropped: ");
             } catch (Asleep e) {
                 return NexusQuery.failure("asleep: " + e.getMessage());
             } catch (InvocationTargetException e) {
@@ -636,7 +638,29 @@ final class HiddenScreen {
                 focus.append(line).append('\n');
             }
         }
-        return "mWakefulness=Awake\nisKeyguardShowing=false\n" + focus;
+        return "mWakefulness=Awake\nisKeyguardShowing=false\n" + withApp(focus.toString(), id,
+                () -> NexusQuery.dump("activity", new String[] {"Display #", "topResumedActivity="}, "activities"));
+    }
+
+    interface Reading {
+        String read() throws Exception;
+    }
+
+    /** Android 14 names no app for this screen while a menu or a tip has its focus (mFocusedApp=null): the activity at work
+     *  here does. Asked only then, this dump is a second one. */
+    static String withApp(String focus, int id, Reading activities) throws Exception {
+        if (!focus.contains("mCurrentFocus=Window{") || focus.matches("(?s).*(mCurrentFocus|mFocusedApp)=[^\n]* [\\w.]+/.*")) {
+            return focus;
+        }
+        boolean ours = false;
+        for (String line : activities.read().split("\n")) {
+            if (line.contains("Display #")) {
+                ours = line.matches(".*Display #" + id + "(\\D.*)?");
+            } else if (ours && line.contains("topResumedActivity=ActivityRecord{")) {
+                return focus + "mFocusedApp=" + line.substring(line.indexOf('=') + 1) + "\n";
+            }
+        }
+        return focus;
     }
 
     /** What this screen holds at this moment, protected windows black, as in any capture. Asked of the window manager, which draws the
@@ -755,7 +779,13 @@ final class HiddenScreen {
                     return;
                 }
                 // Stops where the finger stops: a hold, then a last move on the spot.
-                slide(at[0], at[1], at[2], at[3], 0, 12, 150, 60);
+                try {
+                    slide(at[0], at[1], at[2], at[3], 0, 12, 150, 60);
+                } catch (Refused e) {
+                    // The page was drawn anew under the finger (the size of the texts just changed): Android drops the rest of it.
+                    // A scroll presses nothing: told apart, the PC reads the screen again and goes on.
+                    throw new Dropped();
+                }
                 return;
             case "draganddrop":
                 needAwake(awake, "drag");
@@ -967,6 +997,15 @@ final class HiddenScreen {
         }
     }
 
+    private static final class Dropped extends Exception {
+    }
+
+    private static final class Refused extends IllegalStateException {
+        Refused() {
+            super("Android refused the gesture");
+        }
+    }
+
     private void inject(InputEvent event, int mode) throws Exception {
         InputEvent.class.getMethod("setDisplayId", int.class).invoke(event, id);
         Class<?> type;
@@ -977,7 +1016,7 @@ final class HiddenScreen {
         }
         Object manager = type.getMethod("getInstance").invoke(null);
         if (!(boolean) type.getMethod("injectInputEvent", InputEvent.class, int.class).invoke(manager, event, mode)) {
-            throw new IllegalStateException("Android refused the gesture");
+            throw new Refused();
         }
     }
 }

@@ -49,6 +49,60 @@ public sealed class HiddenScreenTests
         UserLeftAlone(result);
     }
 
+    // Android 14 (a dialog of the system) and One UI (a row of its Settings): the slider is the background screen's own.
+    [Theory]
+    [InlineData("com.android.systemui", "slider", "id:slider")]
+    [InlineData("com.android.settings", "brightness_seekbar", "id:brightness_seekbar")]
+    [InlineData("com.android.settings", "brightness_seekbar", "300,130")]
+    public void TheBrightnessOfTheUnseenScreenIsNotThatOfThePhone(string package, string id, string target)
+    {
+        string Bar(string text) => $"<hierarchy><node package='{package}' class='android.widget.FrameLayout' bounds='[0,0][1080,2000]' enabled='true'><node package='{package}' class='android.widget.FrameLayout' resource-id='{package}:id/brightness_slider' bounds='[40,60][1040,200]' enabled='true'>"
+            + $"<node text='{text}' package='{package}' class='android.widget.SeekBar' resource-id='{package}:id/{id}' bounds='[50,80][1030,180]' clickable='true' focused='true' enabled='true'/></node>"
+            + $"<node text='Volume' package='{package}' class='android.widget.SeekBar' resource-id='{package}:id/volume' bounds='[50,800][1030,900]' clickable='true' enabled='true'/></node></hierarchy>";
+        var phone = Phone(new() { ["xml"] = Bar("0"), ["xml_after_input"] = Bar("80") });
+        Assert.Contains("not of the phone", Said(Run("look", "{}", phone, Opened)));
+        Assert.DoesNotContain("not of the phone", Said(Run("look", "{}", Phone(new() { ["xml"] = Page(Node("Hello", 100)) }), Opened)));
+        foreach (var step in new[] { $$"""{"do": "drag", "target": "{{target}}", "to": "900,130"}""", $$"""{"do": "tap", "target": "{{target}}"}""", $$"""{"do": "scroll", "direction": "right", "target": "{{target}}"}""", """{"do": "key", "keys": "right"}""" })
+        {
+            var result = Run("act", $$"""{"steps": [{{step}}]}""", phone, ("launch", new JsonObject { ["app"] = App, ["then"] = "both" }));
+            Assert.Contains("nothing sent", Said(result));
+            Assert.Contains("settings(name=", Said(result));
+            Assert.DoesNotContain(Hidden(result), c => !c.StartsWith("start ", StringComparison.Ordinal));
+        }
+        // On the user's own screen, it is the phone's.
+        var seen = Run("act", $$"""{"screen": "phone", "steps": [{"do": "tap", "target": "{{target}}"}]}""", new JsonObject { ["xml"] = Bar("0"), ["xml_after_input"] = Bar("80") }, ("look", new JsonObject { ["screen"] = "phone", ["show"] = "both" }));
+        Assert.DoesNotContain("not of the phone", Said(seen));
+        Assert.Contains("✓ tap", Said(seen));
+        Assert.Contains(Hidden(Run("act", """{"steps": [{"do": "tap", "target": "id:volume"}]}""", phone, Opened)), c => c.StartsWith("tap", StringComparison.Ordinal));
+    }
+
+    // MobileWorld bench, 01/01/2027: the page drawn anew under the finger, just after the size of the texts changed.
+    [Theory]
+    [InlineData(1, "✓ scroll: \"Security\" found", 2)]
+    [InlineData(9, "Android dropped this scroll", 4)]
+    public void ADroppedScrollIsNeitherTheEndOfAListNorASuccess(int times, string outcome, int sent)
+    {
+        static string List(string row) => Page($"<node class='androidx.recyclerview.widget.RecyclerView' package='{App}' bounds='[0,0][1080,2000]' scrollable='true' enabled='true'>{Node(row, 500)}</node>");
+        JsonObject Dropping() => Phone(new() { ["xml"] = List("Display"), ["xml_after_input"] = List("Security"), ["dropped"] = times });
+        var searched = Run("act", """{"steps": [{"do": "scroll", "until": "Security"}]}""", Dropping(), Opened);
+        Assert.Contains(outcome, Said(searched));
+        Assert.DoesNotContain("end of the list", Said(searched));
+        Assert.Equal(sent, Hidden(searched).Count(c => c.StartsWith("scroll ", StringComparison.Ordinal)));
+        var plain = Said(Run("act", """{"steps": [{"do": "scroll", "direction": "down"}]}""", Dropping(), Opened));
+        Assert.Contains("✗ scroll: Android dropped this scroll", plain);
+    }
+
+    [Fact]
+    public void AListTooLongKeepsWhatHasAPlace()
+    {
+        var gone = string.Concat(Enumerable.Range(0, 320).Select(i => $"<node text='former {i}' package='{App}' class='android.widget.TextView' bounds='[0,0][0,0]' enabled='true'/>"));
+        var said = Said(Run("look", "{}", Phone(new() { ["xml"] = Page(Node("Cart", 1800), gone, Node("Search", 100)) }), Opened));
+        Assert.Contains("Cart", said);
+        Assert.Contains("Search", said);
+        Assert.DoesNotContain("former", said);
+        Assert.Contains("320 more elements not listed", said);
+    }
+
     [Fact]
     public void AScrollGoesThereToo()
     {

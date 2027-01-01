@@ -923,6 +923,7 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
     public readonly List<string> HiddenCalls = [], HiddenNames = [];
     private bool hiddenInput, hiddenOpen;
     private int hiddenAsleep;
+    private int hiddenDropped;
     public bool HasHidden => Unseen is not null;
     public string HiddenStart(string name, string package, IReadOnlyList<string> arguments)
     {
@@ -952,6 +953,8 @@ sealed class ConfiguredPhone(JsonObject configuration) : IAndroidQuery
         if (hiddenAsleep++ < (Unseen!["asleep"]?.GetValue<int>() ?? 0))
             return false;
         HiddenCalls.Add(string.Join(' ', gesture));
+        if (gesture[0] == "scroll" && hiddenDropped++ < (Unseen["dropped"]?.GetValue<int>() ?? 0))
+            throw new HiddenDroppedException();
         if (Unseen["unconfirmed"]?.GetValue<bool>() == true)
             throw new IOException("Phone background screen: the app did not confirm the press, which may have acted");
         hiddenInput = true;

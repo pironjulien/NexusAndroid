@@ -96,6 +96,8 @@ public interface IAndroidQuery
 }
 /// <summary>This phone cannot open a hidden screen (Android 12 or older, or its maker refuses it): nothing started.</summary>
 public sealed class HiddenUnsupportedException(string message) : InvalidOperationException(message);
+/// <summary>Android let go of the finger of a scroll: it may have moved a little, and pressed nothing.</summary>
+public sealed class HiddenDroppedException() : InvalidOperationException("Android dropped this scroll, the page was being drawn anew; the list may have moved a little: look, then scroll again");
 /// <summary>The hidden screen is gone: closed, unused for too long, or the phone restarted.</summary>
 public sealed class HiddenClosedException() : InvalidOperationException("The background screen is closed (its app did not open, it was unused for 20 minutes, another conversation needed its app after 30 s without use, or the phone helper restarted): nothing sent; launch the app again (screen=\"phone\" for the user's own screen)");
 /// <summary>The app is open on another background screen. Holder: the name of that screen on the phone.</summary>
@@ -425,6 +427,7 @@ public sealed class AndroidQuery(AdbClient adb) : IAndroidQuery
             "in-use" => new InvalidOperationException("The user has this app in front of them: nothing started, it stays with them. Try again once they have left it"),
             "in-use elsewhere" => new HiddenElsewhereException(why.Split(':')[1], int.Parse(why.Split(':')[2], CultureInfo.InvariantCulture)),
             "asleep" => new HiddenAsleepException(),
+            "scroll-dropped" => new HiddenDroppedException(),
             _ => new IOException("Phone background screen: " + NativeSafety.Mask(why)),
         };
     }

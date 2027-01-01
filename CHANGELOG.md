@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.12] - 2027-01-01
+
+### Fixed
+- `look`, `act` and `launch` in the background: the system's brightness slider there is that of the background screen, since Android gives
+  each screen its own. It showed 0 %, and a drag was told done while the phone stayed as it was. The answer now says so, and a gesture on
+  it is refused with what to use instead: `settings` (brightness), or the app on the user's own screen.
+- `act` in the background on Android 14: the items of a menu, or the page under a tip, could not be pressed (« Foreground app unknown »).
+  Android names no app for that screen while a menu has its focus; it is now read from the activity at work there.
+- `scroll` with `until`, in the background: when Android drops the finger because the page is drawn anew (just after the size of the texts
+  changed), the screen is read again and the search goes on, instead of stopping on « effect unknown ». A plain `scroll` says what happened.
+- `look`, `act`, `launch`: a list cut at 300 elements first leaves out those without a size, which nobody can see or press. In an app
+  made of web pages, they could fill the list and hide the page in front.
+
 ## [1.6.11] - 2027-01-01
 
 ### Fixed
@@ -2583,7 +2596,8 @@ Everything goes through ADB, with no app on the phone.
 - `install.ps1`: environment outside the sources, registration in the three clients, tests and `-Live` run on the
   phone.
 
-[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.11...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.12...HEAD
+[1.6.12]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.11...v1.6.12
 [1.6.11]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.10...v1.6.11
 [1.6.10]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.9...v1.6.10
 [1.6.9]: https://github.com/pironjulien/NexusAndroid/compare/v1.6.8...v1.6.9

@@ -185,6 +185,13 @@ public sealed class PhoneHelperTests : IDisposable
                     Method dump = NexusQuery.class.getDeclaredMethod("dump", String.class, String[].class, String[].class);
                     dump.setAccessible(true);
                     System.out.println(dump.invoke(null, "device_state", new String[] {"x"}, new String[0]).equals(""));
+                    // Android 14, a menu of the background screen: its app is named by the activity at work there, never by the user's own.
+                    String menu = "  mCurrentFocus=Window{9e1f92f u0 PopupWindow:3c4b31f}\n  mFocusedApp=null\n";
+                    String activities = "Display #0 (x):\n topResumedActivity=ActivityRecord{1 u0 com.home/.Main t6}\nDisplay #3 (x):\n topResumedActivity=ActivityRecord{2 u0 com.files/com.docs.Files t10}\nDisplay #31 (x):\n topResumedActivity=ActivityRecord{3 u0 com.other/.Main t7}\n";
+                    System.out.println(HiddenScreen.withApp(menu, 3, () -> activities).endsWith("null\nmFocusedApp=ActivityRecord{2 u0 com.files/com.docs.Files t10}\n"));
+                    System.out.println(HiddenScreen.withApp(menu, 5, () -> activities).equals(menu));
+                    String named = "mCurrentFocus=Window{9 u0 PopupWindow:3}\nmFocusedApp=ActivityRecord{2 u0 com.files/.Files t10}\n";
+                    System.out.println(HiddenScreen.withApp(named, 3, () -> { throw new IllegalStateException(); }).equals(named));
                 }
             }
             """;
@@ -194,7 +201,7 @@ public sealed class PhoneHelperTests : IDisposable
         File.WriteAllText(Path.Join(folder, "ServiceManager.java"), "package android.os; public class ServiceManager { public static Object getService(String name) { return null; } }");
         var sources = Directory.EnumerateFiles(Path.Join(PhoneSources(), "stubs"), "*.java", SearchOption.AllDirectories).Concat(Directory.EnumerateFiles(PhoneSources(), "*.java")).Concat(Directory.EnumerateFiles(folder, "*.java"));
         Jdk("javac.exe", ["-nowarn", "-encoding", "UTF-8", "-d", folder, .. sources]);
-        Assert.Equal(["true", "true"], Jdk("java.exe", ["-cp", folder, "Check"]).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal(["true", "true", "true", "true", "true"], Jdk("java.exe", ["-cp", folder, "Check"]).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
     private static string PhoneSources([CallerFilePath] string source = "") => Path.GetFullPath(Path.Join(Path.GetDirectoryName(source)!, "..", "phone"));

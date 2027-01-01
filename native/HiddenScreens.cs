@@ -55,6 +55,13 @@ public sealed partial class NativeEngine
     private readonly Dictionary<string, DateTimeOffset> hiddenWritten = [];
     // An app started while the phone sleeps takes longer to draw its first page.
     private const int HiddenArrivalSeconds = 10;
+    /// <summary>The slider of the system's brightness: Android gives each screen its own, so there it moves that of the screen nobody
+    /// sees, starting from 0 %. The phone stayed as it was while the drag was told done (Android 14 and the Fold, 01/01/2027).</summary>
+    private static UiElement? BrightnessBar(List<UiElement> elements) =>
+        elements.FirstOrDefault(e => e.PackageName is "com.android.systemui" or "com.android.settings" && e.ClassName.EndsWith("SeekBar", StringComparison.Ordinal)
+            && (e.ResourceId == "com.android.systemui:id/slider" || e.ResourceId.Contains("brightness", StringComparison.OrdinalIgnoreCase)));
+    private const string PhoneBrightness = "use settings(name=\"brightness\", value=...), or launch with screen=\"phone\"";
+    private string HiddenNoteFor(List<UiElement> elements) => HiddenNote + (BrightnessBar(elements) is null ? "" : " · ⚠ the brightness slider here is that of this background screen, not of the phone: " + PhoneBrightness);
     private string HiddenNote => hiddenId.Length > 0 ? $" · background screen {hiddenId} (the user does not see it): give screen=\"{hiddenId}\" to every look, act, launch, draft, web and map of this work" : " · background screen (the user does not see it)";
     /// <summary>The same, in the words of an answer that may come without a view.</summary>
     private string HiddenGiven => hidden && hiddenId.Length > 0 ? $" Give screen=\"{hiddenId}\" to every look, act, launch, draft, web and map of this work." : "";
